@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  11.29.03：截屏改截插件下面的页面。大约30秒后直接删除，不再询问。
 //  11.29.02：截屏大约15秒后直接删除，不再询问。
 //  11.29.01：主界面状态卡右侧增加截屏。点一下保存到相册，大约15秒后删除这张。
 //  11.24.04：设备标识总开关和五个子项默认保持关闭。总一键随机不打开、不重新生成。
@@ -1989,7 +1990,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v11.29.02）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v11.29.03）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -5621,7 +5622,7 @@ static void bds_probe_enum_instance_methods(NSMutableString *out, NSString *cls,
                     title:(saved ? @"保存成功" : @"保存失败")];
 }
 
-static const NSTimeInterval BDSShotDeleteDelay = 15;
+static const NSTimeInterval BDSShotDeleteDelay = 30;
 static BOOL g_bdsShotBusy = NO;
 static BOOL g_bdsShotDeletePrompt = NO;
 static void (*orig_bds_presentVC)(id, SEL, UIViewController *, BOOL, void (^)(void));
@@ -5690,10 +5691,16 @@ static void BDSShotTell(NSString *message) {
 }
 
 static UIImage *BDSShotImage(void) {
-    UIWindow *window = nil;
-    for (UIWindow *candidate in UIApplication.sharedApplication.windows) {
-        if (candidate.hidden || candidate.alpha <= 0.01) continue;
-        if (!window || candidate.windowLevel >= window.windowLevel) window = candidate;
+    UIWindow *overlay = BDSFloatingOverlayWindow();
+    UIWindow *window = BDSMainWindow();
+    if (!window || window == overlay) {
+        window = nil;
+        for (UIWindow *candidate in UIApplication.sharedApplication.windows) {
+            if (candidate == overlay || candidate.hidden || candidate.alpha <= 0.01) continue;
+            if (candidate.windowLevel > UIWindowLevelNormal) continue;
+            window = candidate;
+            break;
+        }
     }
     if (!window || window.bounds.size.width < 1 || window.bounds.size.height < 1) return nil;
     UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
@@ -5743,7 +5750,7 @@ static void BDSShotSave(UIImage *image) {
             return;
         }
         NSString *savedId = [localId copy];
-        BDSShotTell(@"已保存到相册，大约15秒后自动删除。");
+        BDSShotTell(@"已保存到相册，大约30秒后自动删除。");
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(BDSShotDeleteDelay * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             BDSShotDelete(savedId);
@@ -5784,11 +5791,27 @@ static void BDSCaptureScreenToAlbum(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 11.29.02";
+    page.title=@"卐解 11.29.03";
     page.pageSummary=BDSConfigSummary();
     page.summaryProvider=^NSString *{ return BDSConfigSummary(); };
-    page.captureScreen = ^{ BDSCaptureScreenToAlbum(); };
     __weak BDSActionPage *weakPage=page;
+    page.captureScreen = ^{
+        UIWindow *overlay = BDSFloatingOverlayWindow();
+        void (^shoot)(void) = ^{
+            BOOL wasHidden = overlay.hidden;
+            overlay.hidden = YES;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.20 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                BDSCaptureScreenToAlbum();
+                overlay.hidden = wasHidden;
+            });
+        };
+        if (weakPage.presentingViewController) {
+            [weakPage dismissViewControllerAnimated:YES completion:shoot];
+        } else {
+            shoot();
+        }
+    };
     NSArray *titles=@[@"总一键随机",@"一键随机整套基础参数",@"一键随机整套高级参数",@"一键随机定向指纹参数",@"反关联项",@"诊断自检",@"恢复安全",@"设备标识",@"关闭"];
     page.rowGroups=@[@[@0],@[@1],@[@2],@[@3],@[@4,@5],@[@6,@7],@[@8]];
     NSMutableArray *items=[NSMutableArray array];
