@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  11.29.05：截图成功后不再弹提示。相册里删除仍会由系统询问。
 //  11.29.04：删除确认框自己点掉。点完就停，再点截屏才再来一轮。
 //  11.29.03：截屏改截插件下面的页面。大约30秒后直接删除，不再询问。
 //  11.29.02：截屏大约15秒后直接删除，不再询问。
@@ -1991,7 +1992,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v11.29.04）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v11.29.05）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -5840,7 +5841,6 @@ static void BDSShotSave(UIImage *image) {
             return;
         }
         NSString *savedId = [localId copy];
-        BDSShotTell(@"已保存到相册，大约30秒后自动删除。");
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(BDSShotDeleteDelay * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             BDSShotDelete(savedId);
@@ -5881,7 +5881,7 @@ static void BDSCaptureScreenToAlbum(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 11.29.04";
+    page.title=@"卐解 11.29.05";
     page.pageSummary=BDSConfigSummary();
     page.summaryProvider=^NSString *{ return BDSConfigSummary(); };
     __weak BDSActionPage *weakPage=page;
