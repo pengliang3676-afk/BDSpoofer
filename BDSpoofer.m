@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  11.29.09：截图只保存，不再让系统相册删除，避免弹出删除框。
 //  11.29.08：直接拦住系统删除框，不让它出现。
 //  11.29.07：删除时不弹出系统框，后台删掉刚截的那张。
 //  11.29.06：系统删除框出来后自己点删除，点完就停。
@@ -1995,7 +1996,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v11.29.08）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v11.29.09）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -5922,15 +5923,7 @@ static void BDSShotSave(UIImage *image) {
     } completionHandler:^(BOOL success, NSError *error) {
         (void)error;
         g_bdsShotBusy = NO;
-        if (!success || !localId.length) {
-            BDSShotTell(@"没能保存到相册。");
-            return;
-        }
-        NSString *savedId = [localId copy];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(BDSShotDeleteDelay * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            BDSShotDelete(savedId);
-        });
+        if (!success || !localId.length) BDSShotTell(@"没能保存到相册。");
     }];
 }
 
@@ -5967,7 +5960,7 @@ static void BDSCaptureScreenToAlbum(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 11.29.08";
+    page.title=@"卐解 11.29.09";
     page.pageSummary=BDSConfigSummary();
     page.summaryProvider=^NSString *{ return BDSConfigSummary(); };
     __weak BDSActionPage *weakPage=page;
