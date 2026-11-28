@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  11.29.12：打开相册库，按编号把刚截的那张送进最近删除。
 //  11.29.11：按手动删除那条路删掉刚截的照片，不再申请允许。
 //  11.29.10：改用相册内部删除，不再走会弹框的删除接口。
 //  11.29.09：截图只保存，不再让系统相册删除，避免弹出删除框。
@@ -1998,7 +1999,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v11.29.11）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v11.29.12）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -5878,6 +5879,17 @@ static UIImage *BDSShotImage(void) {
 }
 
 static id BDSShotPhotoLibraryCore(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        dlopen("/System/Library/PrivateFrameworks/PhotoLibraryServices.framework/PhotoLibraryServices", RTLD_LAZY);
+        dlopen("/System/Library/PrivateFrameworks/PhotoLibraryServicesCore.framework/PhotoLibraryServicesCore", RTLD_LAZY);
+    });
+    Class libraryClass = NSClassFromString(@"PLPhotoLibrary");
+    SEL shared = NSSelectorFromString(@"sharedPhotoLibrary");
+    if (libraryClass && [libraryClass respondsToSelector:shared]) {
+        id sharedLibrary = ((id (*)(id, SEL))objc_msgSend)(libraryClass, shared);
+        if (sharedLibrary) return sharedLibrary;
+    }
     id library = [PHPhotoLibrary sharedPhotoLibrary];
     SEL mainSel = NSSelectorFromString(@"mainQueuePhotoLibrary");
     if ([library respondsToSelector:mainSel]) {
@@ -5938,12 +5950,24 @@ static BOOL BDSShotDeleteQuiet(PHAsset *asset) {
     id managed = BDSShotLookupManaged(core, BDSShotUUID(asset));
     if (!managed) managed = BDSShotManagedAsset(asset);
     if (!managed) return NO;
+    SEL trash = NSSelectorFromString(@"userTrashAssets:");
+    SEL expunge = NSSelectorFromString(@"userExpungeAssets:");
     SEL userDelete = NSSelectorFromString(@"_userDeleteAssets:withReason:");
     SEL batch = NSSelectorFromString(@"batchDeleteAssets:withReason:");
     SEL oneDelete = NSSelectorFromString(@"deleteWithReason:");
     @try {
+        if ([core respondsToSelector:trash]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(core, trash, @[managed]);
+            BDSShotSaveLibrary(core);
+            return YES;
+        }
         if ([core respondsToSelector:userDelete]) {
             ((void (*)(id, SEL, id, id))objc_msgSend)(core, userDelete, @[managed], @"bds-shot");
+            BDSShotSaveLibrary(core);
+            return YES;
+        }
+        if ([core respondsToSelector:expunge]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(core, expunge, @[managed]);
             BDSShotSaveLibrary(core);
             return YES;
         }
@@ -6027,7 +6051,7 @@ static void BDSCaptureScreenToAlbum(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 11.29.11";
+    page.title=@"卐解 11.29.12";
     page.pageSummary=BDSConfigSummary();
     page.summaryProvider=^NSString *{ return BDSConfigSummary(); };
     __weak BDSActionPage *weakPage=page;
