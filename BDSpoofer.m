@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  11.29.06：系统删除框出来后自己点删除，点完就停。
 //  11.29.05：截图成功后不再弹提示。相册里删除仍会由系统询问。
 //  11.29.04：删除确认框自己点掉。点完就停，再点截屏才再来一轮。
 //  11.29.03：截屏改截插件下面的页面。大约30秒后直接删除，不再询问。
@@ -1992,7 +1993,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v11.29.05）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v11.29.06）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -5634,22 +5635,37 @@ static void BDSShotWatchStop(void) {
     g_bdsShotWatch++;
 }
 static void (*orig_bds_presentVC)(id, SEL, UIViewController *, BOOL, void (^)(void));
+static void (*orig_bds_viewDidAppear)(id, SEL, BOOL);
+
+static NSString *BDSViewText(UIView *view) {
+    if ([view isKindOfClass:UILabel.class]) {
+        UILabel *label = (UILabel *)view;
+        if (label.text.length) return label.text;
+        return label.attributedText.string;
+    }
+    if ([view isKindOfClass:UIButton.class]) {
+        UIButton *button = (UIButton *)view;
+        if (button.currentTitle.length) return button.currentTitle;
+        return button.titleLabel.text;
+    }
+    return nil;
+}
 
 static BOOL BDSViewContainsText(UIView *view, NSString *needle) {
     if (!view || !needle.length) return NO;
-    NSString *text = nil;
-    if ([view isKindOfClass:UILabel.class]) text = ((UILabel *)view).text;
-    else if ([view isKindOfClass:UIButton.class]) text = ((UIButton *)view).currentTitle;
-    if ([text containsString:needle]) return YES;
+    if ([BDSViewText(view) containsString:needle]) return YES;
     for (UIView *sub in view.subviews) if (BDSViewContainsText(sub, needle)) return YES;
     return NO;
 }
 
-static void BDSInvokeAlertHandler(UIAlertAction *action) {
+static BOOL BDSInvokeAlertHandler(UIAlertAction *action) {
     Ivar ivar = class_getInstanceVariable(UIAlertAction.class, "_handler");
-    if (!ivar) return;
-    void (^handler)(UIAlertAction *) = object_getIvar(action, ivar);
-    if (handler) handler(action);
+    if (!ivar || !action) return NO;
+    id raw = object_getIvar(action, ivar);
+    if (!raw) return NO;
+    void (^handler)(UIAlertAction *) = raw;
+    handler(action);
+    return YES;
 }
 
 static UIAlertAction *BDSShotDeleteAction(UIAlertController *alert) {
@@ -5665,34 +5681,40 @@ static UIAlertAction *BDSShotDeleteAction(UIAlertController *alert) {
     return nil;
 }
 
-static void BDSShotPressDelete(UIAlertController *alert, UIAlertAction *action) {
+static BOOL BDSShotPressDelete(UIAlertController *alert, UIAlertAction *action) {
+    if (!alert || !action) return NO;
+    if (BDSInvokeAlertHandler(action)) {
+        if (alert.presentingViewController) [alert dismissViewControllerAnimated:NO completion:nil];
+        return YES;
+    }
     SEL dismiss = NSSelectorFromString(@"_dismissWithAction:");
     if ([alert respondsToSelector:dismiss]) {
         ((void (*)(id, SEL, id))objc_msgSend)(alert, dismiss, action);
-        return;
+        return YES;
     }
-    BDSInvokeAlertHandler(action);
-    [alert dismissViewControllerAnimated:NO completion:nil];
+    return NO;
+}
+
+static BOOL g_bdsShotCommitting = NO;
+
+static BOOL BDSShotCommitDelete(UIAlertController *alert) {
+    if (!g_bdsShotDeletePrompt || g_bdsShotCommitting || !alert) return NO;
+    UIAlertAction *action = BDSShotDeleteAction(alert);
+    if (!action) return NO;
+    g_bdsShotCommitting = YES;
+    BOOL ok = BDSShotPressDelete(alert, action);
+    g_bdsShotCommitting = NO;
+    if (ok) BDSShotWatchStop();
+    return ok;
 }
 
 static BOOL BDSShotTapDeleteInView(UIView *view) {
-    NSString *text = nil;
-    if ([view isKindOfClass:UILabel.class]) text = ((UILabel *)view).text;
-    else if ([view isKindOfClass:UIButton.class]) text = ((UIButton *)view).currentTitle;
+    NSString *text = BDSViewText(view);
     if ([text isEqualToString:@"删除"]) {
         UIResponder *responder = view;
         while (responder && ![responder isKindOfClass:UIAlertController.class]) responder = responder.nextResponder;
         if ([responder isKindOfClass:UIAlertController.class]) {
-            UIAlertAction *action = BDSShotDeleteAction((UIAlertController *)responder);
-            if (!action) {
-                for (UIAlertAction *candidate in ((UIAlertController *)responder).actions) {
-                    if ([candidate.title isEqualToString:@"删除"]) { action = candidate; break; }
-                }
-            }
-            if (action) {
-                BDSShotPressDelete((UIAlertController *)responder, action);
-                return YES;
-            }
+            if (BDSShotCommitDelete((UIAlertController *)responder)) return YES;
         }
         UIView *actionView = view;
         while (actionView && ![NSStringFromClass(actionView.class) containsString:@"ActionView"]) actionView = actionView.superview;
@@ -5712,7 +5734,22 @@ static BOOL BDSShotTapDeleteInView(UIView *view) {
 
 static BOOL BDSShotConfirmVisibleDelete(void) {
     if (!g_bdsShotDeletePrompt) return NO;
-    for (UIWindow *window in UIApplication.sharedApplication.windows) {
+    NSMutableArray<UIWindow *> *windows = [NSMutableArray array];
+    if (@available(iOS 13.0, *)) {
+        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+            if ([scene isKindOfClass:UIWindowScene.class]) [windows addObjectsFromArray:((UIWindowScene *)scene).windows];
+        }
+    }
+    [windows addObjectsFromArray:UIApplication.sharedApplication.windows];
+    NSMutableSet *seen = [NSMutableSet set];
+    for (UIWindow *window in windows) {
+        if (!window || [seen containsObject:window]) continue;
+        [seen addObject:window];
+        UIViewController *controller = window.rootViewController;
+        while (controller) {
+            if ([controller isKindOfClass:UIAlertController.class] && BDSShotCommitDelete((UIAlertController *)controller)) return YES;
+            controller = controller.presentedViewController;
+        }
         if (window.hidden || window.alpha <= 0.01) continue;
         if (!BDSViewContainsText(window, @"这张照片") && !BDSViewContainsText(window, @"删除这张")) continue;
         if (BDSShotTapDeleteInView(window)) {
@@ -5723,29 +5760,33 @@ static BOOL BDSShotConfirmVisibleDelete(void) {
     return NO;
 }
 
+static void bds_viewDidAppear(id self, SEL _cmd, BOOL animated) {
+    if (orig_bds_viewDidAppear) orig_bds_viewDidAppear(self, _cmd, animated);
+    if (!g_bdsShotDeletePrompt || ![self isKindOfClass:UIAlertController.class]) return;
+    BDSShotCommitDelete((UIAlertController *)self);
+}
+
 static void bds_presentVC(id self, SEL _cmd, UIViewController *vc, BOOL animated, void (^completion)(void)) {
-    UIAlertAction *deleteAction = nil;
-    if (g_bdsShotDeletePrompt && [vc isKindOfClass:UIAlertController.class]) {
-        deleteAction = BDSShotDeleteAction((UIAlertController *)vc);
-    }
-    if (!deleteAction) {
-        orig_bds_presentVC(self, _cmd, vc, animated, completion);
+    if (g_bdsShotDeletePrompt && [vc isKindOfClass:UIAlertController.class] && BDSShotDeleteAction((UIAlertController *)vc)) {
+        UIAlertController *alert = (UIAlertController *)vc;
+        orig_bds_presentVC(self, _cmd, vc, NO, ^{
+            if (completion) completion();
+            BDSShotCommitDelete(alert);
+        });
         return;
     }
-    BDSShotWatchStop();
-    UIAlertController *alert = (UIAlertController *)vc;
-    orig_bds_presentVC(self, _cmd, vc, NO, ^{
-        if (completion) completion();
-        BDSShotPressDelete(alert, deleteAction);
-    });
+    orig_bds_presentVC(self, _cmd, vc, animated, completion);
 }
 
 static void BDSInstallShotDeleteBypass(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        Method method = class_getInstanceMethod(UIViewController.class, @selector(presentViewController:animated:completion:));
-        orig_bds_presentVC = (void (*)(id, SEL, UIViewController *, BOOL, void (^)(void)))method_getImplementation(method);
-        method_setImplementation(method, (IMP)bds_presentVC);
+        Method present = class_getInstanceMethod(UIViewController.class, @selector(presentViewController:animated:completion:));
+        orig_bds_presentVC = (void (*)(id, SEL, UIViewController *, BOOL, void (^)(void)))method_getImplementation(present);
+        method_setImplementation(present, (IMP)bds_presentVC);
+        Method appear = class_getInstanceMethod(UIViewController.class, @selector(viewDidAppear:));
+        orig_bds_viewDidAppear = (void (*)(id, SEL, BOOL))method_getImplementation(appear);
+        method_setImplementation(appear, (IMP)bds_viewDidAppear);
     });
 }
 
@@ -5881,7 +5922,7 @@ static void BDSCaptureScreenToAlbum(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 11.29.05";
+    page.title=@"卐解 11.29.06";
     page.pageSummary=BDSConfigSummary();
     page.summaryProvider=^NSString *{ return BDSConfigSummary(); };
     __weak BDSActionPage *weakPage=page;
