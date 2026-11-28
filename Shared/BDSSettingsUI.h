@@ -13,6 +13,7 @@ static UIColor *BDSRandomButtonColor(NSUInteger index) {
 @property(nonatomic,copy) NSArray<NSArray<NSNumber *> *> *rowGroups;
 @property(nonatomic,copy) NSString *pageSummary;
 @property(nonatomic,copy) NSString *(^summaryProvider)(void);
+@property(nonatomic,copy) void (^captureScreen)(void);
 @end
 @implementation BDSActionPage
 - (void)viewDidLoad {
@@ -61,6 +62,19 @@ static UIColor *BDSRandomButtonColor(NSUInteger index) {
     label.textColor=UIColor.labelColor;
     label.text=self.pageSummary;
     [card addSubview:label];
+    if(self.captureScreen) {
+        UIButton *shot=[UIButton buttonWithType:UIButtonTypeSystem];
+        shot.frame=CGRectMake(CGRectGetWidth(card.bounds)-16-72, CGRectGetHeight(card.bounds)-14-36, 72, 36);
+        shot.autoresizingMask=UIViewAutoresizingFlexibleLeftMargin|UIViewAutoresizingFlexibleTopMargin;
+        shot.backgroundColor=[UIColor colorWithRed:0.08 green:0.38 blue:0.84 alpha:1];
+        shot.layer.cornerRadius=8;
+        shot.layer.masksToBounds=YES;
+        shot.titleLabel.font=[UIFont boldSystemFontOfSize:15];
+        [shot setTitle:@"截屏" forState:UIControlStateNormal];
+        [shot setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        [shot addTarget:self action:@selector(captureScreenTapped) forControlEvents:UIControlEventTouchUpInside];
+        [card addSubview:shot];
+    }
     [header addSubview:card];
     return header;
 }
@@ -123,6 +137,9 @@ static UIColor *BDSRandomButtonColor(NSUInteger index) {
     if(sender.tag>=self.items.count) return;
     void (^action)(void)=self.items[sender.tag][@"action"];
     if(action) action();
+}
+- (void)captureScreenTapped {
+    if(self.captureScreen) self.captureScreen();
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     NSArray<NSNumber *> *group=[self resolvedRows][indexPath.row];

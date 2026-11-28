@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  11.29.01：主界面状态卡右侧增加截屏。点一下保存到相册，大约15秒后删除这张。
 //  11.24.04：设备标识总开关和五个子项默认保持关闭。总一键随机不打开、不重新生成。
 //  11.24.03：随机机型去掉 8、X、XR、XS、12 mini、13 mini、SE 第三代和 Air，补上 iPhone 18 Pro、18 Pro Max。
 //  11.24.02：橙色「总一键随机」放在一键基础上面。一次换基础参数、高级身份，并打开设备标识。
@@ -157,6 +158,7 @@ typedef CFDictionaryRef (*IOPSDescFn)(CFTypeRef, CFTypeRef);
 #import <dlfcn.h>
 #import <Contacts/Contacts.h>
 #import <EventKit/EventKit.h>
+#import <Photos/Photos.h>
 #import <os/lock.h>
 #import <math.h>
 #import "Shared/BDSSettingsUI.h"
@@ -1986,7 +1988,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v11.24.04）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v11.29.01）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -5618,15 +5620,113 @@ static void bds_probe_enum_instance_methods(NSMutableString *out, NSString *cls,
                     title:(saved ? @"保存成功" : @"保存失败")];
 }
 
+static const NSTimeInterval BDSShotDeleteDelay = 15;
+static BOOL g_bdsShotBusy = NO;
+
+static void BDSShotTell(NSString *message) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *presenter = BDSTopController();
+        if (!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"截屏"
+                                                                       message:message
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+        [presenter presentViewController:alert animated:YES completion:nil];
+    });
+}
+
+static UIImage *BDSShotImage(void) {
+    UIWindow *window = nil;
+    for (UIWindow *candidate in UIApplication.sharedApplication.windows) {
+        if (candidate.hidden || candidate.alpha <= 0.01) continue;
+        if (!window || candidate.windowLevel >= window.windowLevel) window = candidate;
+    }
+    if (!window || window.bounds.size.width < 1 || window.bounds.size.height < 1) return nil;
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.opaque = YES;
+    format.scale = UIScreen.mainScreen.scale;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:window.bounds.size format:format];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        (void)context;
+        [window drawViewHierarchyInRect:window.bounds afterScreenUpdates:YES];
+    }];
+}
+
+static void BDSShotDelete(NSString *localId) {
+    if (!localId.length) return;
+    PHFetchResult<PHAsset *> *assets = [PHAsset fetchAssetsWithLocalIdentifiers:@[localId] options:nil];
+    if (!assets.count) return;
+    [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
+        [PHAssetChangeRequest deleteAssets:assets];
+    } completionHandler:^(BOOL success, NSError *error) {
+        (void)error;
+        if (!success) BDSShotTell(@"这张截屏没能自动删除。");
+    }];
+}
+
+static void BDSShotSave(UIImage *image) {
+    if (!image) {
+        g_bdsShotBusy = NO;
+        BDSShotTell(@"没能截到画面。");
+        return;
+    }
+    __block NSString *localId = nil;
+    [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
+        PHAssetChangeRequest *request = [PHAssetChangeRequest creationRequestForAssetFromImage:image];
+        localId = request.placeholderForCreatedAsset.localIdentifier;
+    } completionHandler:^(BOOL success, NSError *error) {
+        (void)error;
+        g_bdsShotBusy = NO;
+        if (!success || !localId.length) {
+            BDSShotTell(@"没能保存到相册。");
+            return;
+        }
+        NSString *savedId = [localId copy];
+        BDSShotTell(@"已保存到相册，大约15秒后自动删除。");
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(BDSShotDeleteDelay * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            BDSShotDelete(savedId);
+        });
+    }];
+}
+
+static void BDSCaptureScreenToAlbum(void) {
+    if (g_bdsShotBusy) return;
+    g_bdsShotBusy = YES;
+    void (^saveNow)(void) = ^{
+        BDSShotSave(BDSShotImage());
+    };
+    PHAuthorizationStatus status = [PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelReadWrite];
+    if (status == PHAuthorizationStatusAuthorized || status == PHAuthorizationStatusLimited) {
+        saveNow();
+        return;
+    }
+    if (status == PHAuthorizationStatusNotDetermined) {
+        [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelReadWrite handler:^(PHAuthorizationStatus newStatus) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (newStatus == PHAuthorizationStatusAuthorized || newStatus == PHAuthorizationStatusLimited) saveNow();
+                else {
+                    g_bdsShotBusy = NO;
+                    BDSShotTell(@"没有相册权限，没法保存。");
+                }
+            });
+        }];
+        return;
+    }
+    g_bdsShotBusy = NO;
+    BDSShotTell(@"没有相册权限，没法保存。");
+}
+
 - (void)openPanel {
     // 卍解会直接更新当前容器的配置文件；打开面板前重新加载，避免显示旧机型。
     loadConfig();
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 11.24.04";
+    page.title=@"卐解 11.29.01";
     page.pageSummary=BDSConfigSummary();
     page.summaryProvider=^NSString *{ return BDSConfigSummary(); };
+    page.captureScreen = ^{ BDSCaptureScreenToAlbum(); };
     __weak BDSActionPage *weakPage=page;
     NSArray *titles=@[@"总一键随机",@"一键随机整套基础参数",@"一键随机整套高级参数",@"一键随机定向指纹参数",@"反关联项",@"诊断自检",@"恢复安全",@"设备标识",@"关闭"];
     page.rowGroups=@[@[@0],@[@1],@[@2],@[@3],@[@4,@5],@[@6,@7],@[@8]];
