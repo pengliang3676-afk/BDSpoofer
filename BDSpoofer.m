@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  11.29.08：直接拦住系统删除框，不让它出现。
 //  11.29.07：删除时不弹出系统框，后台删掉刚截的那张。
 //  11.29.06：系统删除框出来后自己点删除，点完就停。
 //  11.29.05：截图成功后不再弹提示。相册里删除仍会由系统询问。
@@ -1994,7 +1995,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v11.29.07）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v11.29.08）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -5636,7 +5637,10 @@ static void BDSShotWatchStop(void) {
     g_bdsShotWatch++;
 }
 static void (*orig_bds_presentVC)(id, SEL, UIViewController *, BOOL, void (^)(void));
-static void (*orig_bds_viewDidAppear)(id, SEL, BOOL);
+static void (*orig_bds_alertAddAction)(id, SEL, UIAlertAction *);
+static void (*orig_bds_alertWillAppear)(id, SEL, BOOL);
+static void (*orig_bds_alertDidLoad)(id, SEL);
+static __weak UIAlertController *g_bdsShotSwallowed = nil;
 
 static NSString *BDSViewText(UIView *view) {
     if ([view isKindOfClass:UILabel.class]) {
@@ -5761,22 +5765,56 @@ static BOOL BDSShotConfirmVisibleDelete(void) {
     return NO;
 }
 
-static void bds_viewWillAppear(id self, SEL _cmd, BOOL animated) {
-    if (g_bdsShotDeletePrompt && [self isKindOfClass:UIAlertController.class]) {
+static void BDSShotHideAlert(UIAlertController *alert) {
+    if (!alert.isViewLoaded) return;
+    alert.view.hidden = YES;
+    alert.view.alpha = 0;
+    UIView *container = alert.presentationController.containerView;
+    container.hidden = YES;
+    container.alpha = 0;
+}
+
+static void bds_alertAddAction(id self, SEL _cmd, UIAlertAction *action) {
+    if (orig_bds_alertAddAction) orig_bds_alertAddAction(self, _cmd, action);
+    if (!g_bdsShotDeletePrompt || ![self isKindOfClass:UIAlertController.class]) return;
+    NSString *title = action.title ?: @"";
+    if (![title isEqualToString:@"删除"] && [title caseInsensitiveCompare:@"Delete"] != NSOrderedSame) return;
+    if (!BDSShotDeleteAction((UIAlertController *)self)) return;
+    g_bdsShotSwallowed = (UIAlertController *)self;
+    BDSShotCommitDelete((UIAlertController *)self);
+}
+
+static void bds_alertDidLoad(id self, SEL _cmd) {
+    if (orig_bds_alertDidLoad) orig_bds_alertDidLoad(self, _cmd);
+    BOOL marked = (self == g_bdsShotSwallowed);
+    BOOL deleting = g_bdsShotDeletePrompt && [self isKindOfClass:UIAlertController.class] && BDSShotDeleteAction((UIAlertController *)self);
+    if (!marked && !deleting) return;
+    g_bdsShotSwallowed = (UIAlertController *)self;
+    BDSShotHideAlert((UIAlertController *)self);
+    if (g_bdsShotDeletePrompt) BDSShotCommitDelete((UIAlertController *)self);
+}
+
+static void bds_alertWillAppear(id self, SEL _cmd, BOOL animated) {
+    BOOL marked = (self == g_bdsShotSwallowed);
+    BOOL deleting = g_bdsShotDeletePrompt && [self isKindOfClass:UIAlertController.class] && BDSShotDeleteAction((UIAlertController *)self);
+    if (marked || deleting) {
         UIAlertController *alert = (UIAlertController *)self;
-        if (BDSShotDeleteAction(alert)) {
-            alert.view.hidden = YES;
-            if (BDSShotCommitDelete(alert)) {
-                if (orig_bds_viewDidAppear) orig_bds_viewDidAppear(self, _cmd, NO);
-                return;
-            }
-        }
+        g_bdsShotSwallowed = alert;
+        BDSShotHideAlert(alert);
+        if (g_bdsShotDeletePrompt) BDSShotCommitDelete(alert);
+        if (alert.presentingViewController) [alert dismissViewControllerAnimated:NO completion:nil];
+        return;
     }
-    if (orig_bds_viewDidAppear) orig_bds_viewDidAppear(self, _cmd, animated);
+    if (orig_bds_alertWillAppear) orig_bds_alertWillAppear(self, _cmd, animated);
 }
 
 static void bds_presentVC(id self, SEL _cmd, UIViewController *vc, BOOL animated, void (^completion)(void)) {
+    if (vc && vc == g_bdsShotSwallowed) {
+        if (completion) completion();
+        return;
+    }
     if (g_bdsShotDeletePrompt && [vc isKindOfClass:UIAlertController.class] && BDSShotDeleteAction((UIAlertController *)vc)) {
+        g_bdsShotSwallowed = (UIAlertController *)vc;
         BDSShotCommitDelete((UIAlertController *)vc);
         if (completion) completion();
         return;
@@ -5790,9 +5828,10 @@ static void BDSInstallShotDeleteBypass(void) {
         Method present = class_getInstanceMethod(UIViewController.class, @selector(presentViewController:animated:completion:));
         orig_bds_presentVC = (void (*)(id, SEL, UIViewController *, BOOL, void (^)(void)))method_getImplementation(present);
         method_setImplementation(present, (IMP)bds_presentVC);
-        Method appear = class_getInstanceMethod(UIViewController.class, @selector(viewWillAppear:));
-        orig_bds_viewDidAppear = (void (*)(id, SEL, BOOL))method_getImplementation(appear);
-        method_setImplementation(appear, (IMP)bds_viewWillAppear);
+        Class alert = UIAlertController.class;
+        orig_bds_alertAddAction = (void (*)(id, SEL, UIAlertAction *))class_replaceMethod(alert, @selector(addAction:), (IMP)bds_alertAddAction, "v@:@");
+        orig_bds_alertWillAppear = (void (*)(id, SEL, BOOL))class_replaceMethod(alert, @selector(viewWillAppear:), (IMP)bds_alertWillAppear, "v@:B");
+        orig_bds_alertDidLoad = (void (*)(id, SEL))class_replaceMethod(alert, @selector(viewDidLoad), (IMP)bds_alertDidLoad, "v@:");
     });
 }
 
@@ -5928,7 +5967,7 @@ static void BDSCaptureScreenToAlbum(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 11.29.07";
+    page.title=@"卐解 11.29.08";
     page.pageSummary=BDSConfigSummary();
     page.summaryProvider=^NSString *{ return BDSConfigSummary(); };
     __weak BDSActionPage *weakPage=page;
