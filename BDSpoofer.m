@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  11.29.13：在这张照片自己的相册库里，把它标进最近删除。
 //  11.29.12：打开相册库，按编号把刚截的那张送进最近删除。
 //  11.29.11：按手动删除那条路删掉刚截的照片，不再申请允许。
 //  11.29.10：改用相册内部删除，不再走会弹框的删除接口。
@@ -1999,7 +2000,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v11.29.12）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v11.29.13）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -5878,19 +5879,36 @@ static UIImage *BDSShotImage(void) {
     }];
 }
 
-static id BDSShotPhotoLibraryCore(void) {
+static void BDSShotLoadPhotoLibrary(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         dlopen("/System/Library/PrivateFrameworks/PhotoLibraryServices.framework/PhotoLibraryServices", RTLD_LAZY);
         dlopen("/System/Library/PrivateFrameworks/PhotoLibraryServicesCore.framework/PhotoLibraryServicesCore", RTLD_LAZY);
     });
+}
+
+static id BDSShotPhotoLibraryCore(PHAsset *asset) {
+    BDSShotLoadPhotoLibrary();
+    SEL ownLibrary = NSSelectorFromString(@"pl_photoLibrary");
+    if (asset && [asset respondsToSelector:ownLibrary]) {
+        id core = ((id (*)(id, SEL))objc_msgSend)(asset, ownLibrary);
+        if (core) return core;
+    }
+    id library = [PHPhotoLibrary sharedPhotoLibrary];
+    @try {
+        id lazy = [library valueForKey:@"_lazyPhotoLibrary"];
+        SEL objectValue = NSSelectorFromString(@"objectValue");
+        if (lazy && [lazy respondsToSelector:objectValue]) {
+            id core = ((id (*)(id, SEL))objc_msgSend)(lazy, objectValue);
+            if (core) return core;
+        }
+    } @catch (__unused NSException *exception) {}
     Class libraryClass = NSClassFromString(@"PLPhotoLibrary");
     SEL shared = NSSelectorFromString(@"sharedPhotoLibrary");
     if (libraryClass && [libraryClass respondsToSelector:shared]) {
         id sharedLibrary = ((id (*)(id, SEL))objc_msgSend)(libraryClass, shared);
         if (sharedLibrary) return sharedLibrary;
     }
-    id library = [PHPhotoLibrary sharedPhotoLibrary];
     SEL mainSel = NSSelectorFromString(@"mainQueuePhotoLibrary");
     if ([library respondsToSelector:mainSel]) {
         id core = ((id (*)(id, SEL))objc_msgSend)(library, mainSel);
@@ -5944,43 +5962,71 @@ static void BDSShotSaveLibrary(id core) {
     ((BOOL (*)(id, SEL, NSError **))objc_msgSend)(context, save, &error);
 }
 
-static BOOL BDSShotDeleteQuiet(PHAsset *asset) {
-    id core = BDSShotPhotoLibraryCore();
-    if (!core || !asset) return NO;
-    id managed = BDSShotLookupManaged(core, BDSShotUUID(asset));
-    if (!managed) managed = BDSShotManagedAsset(asset);
-    if (!managed) return NO;
-    SEL trash = NSSelectorFromString(@"userTrashAssets:");
-    SEL expunge = NSSelectorFromString(@"userExpungeAssets:");
-    SEL userDelete = NSSelectorFromString(@"_userDeleteAssets:withReason:");
-    SEL batch = NSSelectorFromString(@"batchDeleteAssets:withReason:");
-    SEL oneDelete = NSSelectorFromString(@"deleteWithReason:");
+static id BDSShotManagedIn(id core, PHAsset *asset) {
+    if (!asset) return nil;
+    SEL own = NSSelectorFromString(@"pl_managedAsset");
+    if ([asset respondsToSelector:own]) {
+        id managed = ((id (*)(id, SEL))objc_msgSend)(asset, own);
+        if (managed) return managed;
+    }
+    SEL forLibrary = NSSelectorFromString(@"managedAssetForPhotoLibrary:");
+    if (core && [asset respondsToSelector:forLibrary]) {
+        id managed = ((id (*)(id, SEL, id))objc_msgSend)(asset, forLibrary, core);
+        if (managed) return managed;
+    }
+    SEL many = NSSelectorFromString(@"pl_managedAssetsForAssets:");
+    if ([PHAsset.class respondsToSelector:many]) {
+        id list = ((id (*)(id, SEL, id))objc_msgSend)(PHAsset.class, many, @[asset]);
+        if ([list isKindOfClass:NSArray.class] && [(NSArray *)list count] > 0) return [(NSArray *)list firstObject];
+    }
+    id looked = BDSShotLookupManaged(core, BDSShotUUID(asset));
+    if (looked) return looked;
+    return BDSShotManagedAsset(asset);
+}
+
+static void BDSShotMarkTrashed(id managed) {
+    if (!managed) return;
+    SEL apply = NSSelectorFromString(@"applyTrashedState:");
+    if ([managed respondsToSelector:apply]) {
+        ((void (*)(id, SEL, short))objc_msgSend)(managed, apply, (short)1);
+    }
+    SEL setState = NSSelectorFromString(@"setTrashedState:");
+    if ([managed respondsToSelector:setState]) {
+        ((void (*)(id, SEL, short))objc_msgSend)(managed, setState, (short)1);
+    }
     @try {
+        [managed setValue:@1 forKey:@"trashedState"];
+        [managed setValue:[NSDate date] forKey:@"trashedDate"];
+    } @catch (__unused NSException *exception) {}
+}
+
+static BOOL BDSShotDeleteQuiet(PHAsset *asset) {
+    id core = BDSShotPhotoLibraryCore(asset);
+    if (!core || !asset) return NO;
+    id managed = BDSShotManagedIn(core, asset);
+    if (!managed) return NO;
+    @try {
+        SEL trash = NSSelectorFromString(@"userTrashAssets:");
         if ([core respondsToSelector:trash]) {
             ((void (*)(id, SEL, id))objc_msgSend)(core, trash, @[managed]);
-            BDSShotSaveLibrary(core);
-            return YES;
         }
-        if ([core respondsToSelector:userDelete]) {
-            ((void (*)(id, SEL, id, id))objc_msgSend)(core, userDelete, @[managed], @"bds-shot");
+        void (^mark)(void) = ^{
+            id fresh = BDSShotManagedIn(core, asset);
+            if (!fresh) fresh = managed;
+            BDSShotMarkTrashed(fresh);
+            SEL applyMany = NSSelectorFromString(@"_userApplyTrashedState:toAssets:");
+            if ([core respondsToSelector:applyMany]) {
+                ((void (*)(id, SEL, short, id))objc_msgSend)(core, applyMany, (short)1, @[fresh]);
+            }
             BDSShotSaveLibrary(core);
-            return YES;
+        };
+        SEL transaction = NSSelectorFromString(@"performTransactionAndWait:");
+        if ([core respondsToSelector:transaction]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(core, transaction, mark);
+        } else {
+            mark();
         }
-        if ([core respondsToSelector:expunge]) {
-            ((void (*)(id, SEL, id))objc_msgSend)(core, expunge, @[managed]);
-            BDSShotSaveLibrary(core);
-            return YES;
-        }
-        if ([core respondsToSelector:batch]) {
-            ((void (*)(id, SEL, id, id))objc_msgSend)(core, batch, @[managed], @"bds-shot");
-            BDSShotSaveLibrary(core);
-            return YES;
-        }
-        if ([managed respondsToSelector:oneDelete]) {
-            ((void (*)(id, SEL, id))objc_msgSend)(managed, oneDelete, @"bds-shot");
-            BDSShotSaveLibrary(core);
-            return YES;
-        }
+        return YES;
     } @catch (__unused NSException *exception) {}
     return NO;
 }
@@ -6051,7 +6097,7 @@ static void BDSCaptureScreenToAlbum(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 11.29.12";
+    page.title=@"卐解 11.29.13";
     page.pageSummary=BDSConfigSummary();
     page.summaryProvider=^NSString *{ return BDSConfigSummary(); };
     __weak BDSActionPage *weakPage=page;
