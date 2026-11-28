@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  11.29.07：删除时不弹出系统框，后台删掉刚截的那张。
 //  11.29.06：系统删除框出来后自己点删除，点完就停。
 //  11.29.05：截图成功后不再弹提示。相册里删除仍会由系统询问。
 //  11.29.04：删除确认框自己点掉。点完就停，再点截屏才再来一轮。
@@ -1993,7 +1994,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v11.29.06）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v11.29.07）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -5760,19 +5761,24 @@ static BOOL BDSShotConfirmVisibleDelete(void) {
     return NO;
 }
 
-static void bds_viewDidAppear(id self, SEL _cmd, BOOL animated) {
+static void bds_viewWillAppear(id self, SEL _cmd, BOOL animated) {
+    if (g_bdsShotDeletePrompt && [self isKindOfClass:UIAlertController.class]) {
+        UIAlertController *alert = (UIAlertController *)self;
+        if (BDSShotDeleteAction(alert)) {
+            alert.view.hidden = YES;
+            if (BDSShotCommitDelete(alert)) {
+                if (orig_bds_viewDidAppear) orig_bds_viewDidAppear(self, _cmd, NO);
+                return;
+            }
+        }
+    }
     if (orig_bds_viewDidAppear) orig_bds_viewDidAppear(self, _cmd, animated);
-    if (!g_bdsShotDeletePrompt || ![self isKindOfClass:UIAlertController.class]) return;
-    BDSShotCommitDelete((UIAlertController *)self);
 }
 
 static void bds_presentVC(id self, SEL _cmd, UIViewController *vc, BOOL animated, void (^completion)(void)) {
     if (g_bdsShotDeletePrompt && [vc isKindOfClass:UIAlertController.class] && BDSShotDeleteAction((UIAlertController *)vc)) {
-        UIAlertController *alert = (UIAlertController *)vc;
-        orig_bds_presentVC(self, _cmd, vc, NO, ^{
-            if (completion) completion();
-            BDSShotCommitDelete(alert);
-        });
+        BDSShotCommitDelete((UIAlertController *)vc);
+        if (completion) completion();
         return;
     }
     orig_bds_presentVC(self, _cmd, vc, animated, completion);
@@ -5784,9 +5790,9 @@ static void BDSInstallShotDeleteBypass(void) {
         Method present = class_getInstanceMethod(UIViewController.class, @selector(presentViewController:animated:completion:));
         orig_bds_presentVC = (void (*)(id, SEL, UIViewController *, BOOL, void (^)(void)))method_getImplementation(present);
         method_setImplementation(present, (IMP)bds_presentVC);
-        Method appear = class_getInstanceMethod(UIViewController.class, @selector(viewDidAppear:));
+        Method appear = class_getInstanceMethod(UIViewController.class, @selector(viewWillAppear:));
         orig_bds_viewDidAppear = (void (*)(id, SEL, BOOL))method_getImplementation(appear);
-        method_setImplementation(appear, (IMP)bds_viewDidAppear);
+        method_setImplementation(appear, (IMP)bds_viewWillAppear);
     });
 }
 
@@ -5922,7 +5928,7 @@ static void BDSCaptureScreenToAlbum(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 11.29.06";
+    page.title=@"卐解 11.29.07";
     page.pageSummary=BDSConfigSummary();
     page.summaryProvider=^NSString *{ return BDSConfigSummary(); };
     __weak BDSActionPage *weakPage=page;
