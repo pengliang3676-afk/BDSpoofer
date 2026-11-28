@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  11.29.10：改用相册内部删除，不再走会弹框的删除接口。
 //  11.29.09：截图只保存，不再让系统相册删除，避免弹出删除框。
 //  11.29.08：直接拦住系统删除框，不让它出现。
 //  11.29.07：删除时不弹出系统框，后台删掉刚截的那张。
@@ -1996,7 +1997,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v11.29.09）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v11.29.10）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -5875,39 +5876,60 @@ static UIImage *BDSShotImage(void) {
     }];
 }
 
+static id BDSShotPhotoLibraryCore(void) {
+    id library = [PHPhotoLibrary sharedPhotoLibrary];
+    SEL mainSel = NSSelectorFromString(@"mainQueuePhotoLibrary");
+    if ([library respondsToSelector:mainSel]) {
+        id core = ((id (*)(id, SEL))objc_msgSend)(library, mainSel);
+        if (core) return core;
+    }
+    SEL sel = NSSelectorFromString(@"photoLibrary");
+    if ([library respondsToSelector:sel]) return ((id (*)(id, SEL))objc_msgSend)(library, sel);
+    return nil;
+}
+
+static id BDSShotManagedAsset(PHAsset *asset) {
+    for (NSString *name in @[@"pl_managedAsset", @"managedAsset"]) {
+        SEL sel = NSSelectorFromString(name);
+        if (![asset respondsToSelector:sel]) continue;
+        id managed = ((id (*)(id, SEL))objc_msgSend)(asset, sel);
+        if (managed) return managed;
+    }
+    return nil;
+}
+
+static BOOL BDSShotDeleteQuiet(PHAsset *asset) {
+    id core = BDSShotPhotoLibraryCore();
+    if (!core || !asset) return NO;
+    SEL batch = NSSelectorFromString(@"batchDeleteAssets:withReason:");
+    id managed = BDSShotManagedAsset(asset);
+    if (managed && [core respondsToSelector:batch]) {
+        @try {
+            ((void (*)(id, SEL, id, id))objc_msgSend)(core, batch, @[managed], @"bds-shot");
+            return YES;
+        } @catch (__unused NSException *exception) {}
+    }
+    SEL predSel = NSSelectorFromString(@"batchDeleteAssetsWithPredicate:reason:error:");
+    if (![core respondsToSelector:predSel]) return NO;
+    NSString *uuid = asset.localIdentifier ?: @"";
+    NSRange slash = [uuid rangeOfString:@"/"];
+    if (slash.location != NSNotFound) uuid = [uuid substringToIndex:slash.location];
+    if (!uuid.length) return NO;
+    NSPredicate *predicate = [NSPredicate predicateWithFormat:@"uuid == %@", uuid];
+    NSError *error = nil;
+    @try {
+        return ((BOOL (*)(id, SEL, id, id, NSError **))objc_msgSend)(core, predSel, predicate, @"bds-shot", &error);
+    } @catch (__unused NSException *exception) {
+        return NO;
+    }
+}
+
 static void BDSShotDelete(NSString *localId) {
     if (!localId.length) return;
     PHFetchResult<PHAsset *> *assets = [PHAsset fetchAssetsWithLocalIdentifiers:@[localId] options:nil];
-    if (!assets.count) return;
-    BDSInstallShotDeleteBypass();
-    NSUInteger watch = ++g_bdsShotWatch;
-    g_bdsShotDeletePrompt = YES;
-    for (NSNumber *delay in @[@0.2, @0.45, @0.8, @1.2, @1.8, @2.6, @3.6]) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            if (watch != g_bdsShotWatch) return;
-            BDSShotConfirmVisibleDelete();
-        });
-    }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        if (watch != g_bdsShotWatch) return;
-        BDSShotWatchStop();
-    });
-    [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
-        [PHAssetChangeRequest deleteAssets:assets];
-    } completionHandler:^(BOOL success, NSError *error) {
-        (void)error;
-        if (!success) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (watch == g_bdsShotWatch) BDSShotConfirmVisibleDelete();
-            });
-            return;
-        }
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (watch == g_bdsShotWatch) BDSShotWatchStop();
-        });
-    }];
+    PHAsset *asset = assets.firstObject;
+    if (!asset) return;
+    BDSShotDeleteQuiet(asset);
 }
 
 static void BDSShotSave(UIImage *image) {
@@ -5923,7 +5945,15 @@ static void BDSShotSave(UIImage *image) {
     } completionHandler:^(BOOL success, NSError *error) {
         (void)error;
         g_bdsShotBusy = NO;
-        if (!success || !localId.length) BDSShotTell(@"没能保存到相册。");
+        if (!success || !localId.length) {
+            BDSShotTell(@"没能保存到相册。");
+            return;
+        }
+        NSString *savedId = [localId copy];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(BDSShotDeleteDelay * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            BDSShotDelete(savedId);
+        });
     }];
 }
 
@@ -5960,7 +5990,7 @@ static void BDSCaptureScreenToAlbum(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 11.29.09";
+    page.title=@"卐解 11.29.10";
     page.pageSummary=BDSConfigSummary();
     page.summaryProvider=^NSString *{ return BDSConfigSummary(); };
     __weak BDSActionPage *weakPage=page;
