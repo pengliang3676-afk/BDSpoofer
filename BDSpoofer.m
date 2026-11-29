@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  11.29.15：截屏写入相册，不记编号，不删除。
 //  11.29.14：截屏只截当前页面，不进相册，不记编号，不删除。
 //  11.29.13：在这张照片自己的相册库里，把它标进最近删除。
 //  11.29.12：打开相册库，按编号把刚截的那张送进最近删除。
@@ -171,6 +172,7 @@ typedef CFDictionaryRef (*IOPSDescFn)(CFTypeRef, CFTypeRef);
 #import <dlfcn.h>
 #import <Contacts/Contacts.h>
 #import <EventKit/EventKit.h>
+#import <Photos/Photos.h>
 #import <os/lock.h>
 #import <math.h>
 #import "Shared/BDSSettingsUI.h"
@@ -2000,7 +2002,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v11.29.14）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v11.29.15）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -5671,13 +5673,43 @@ static UIImage *BDSShotImage(void) {
     }];
 }
 
+static void BDSShotSave(UIImage *image) {
+    if (!image) {
+        BDSShotTell(@"没能截到画面。");
+        return;
+    }
+    [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
+        [PHAssetChangeRequest creationRequestForAssetFromImage:image];
+    } completionHandler:^(BOOL success, NSError *error) {
+        (void)error;
+        if (!success) BDSShotTell(@"没能保存到相册。");
+    }];
+}
+
 static void BDSCaptureScreen(void) {
     UIImage *image = BDSShotImage();
     if (!image) {
         BDSShotTell(@"没能截到画面。");
         return;
     }
-    UIPasteboard.generalPasteboard.image = image;
+    void (^saveNow)(void) = ^{
+        BDSShotSave(image);
+    };
+    PHAuthorizationStatus status = [PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelReadWrite];
+    if (status == PHAuthorizationStatusAuthorized || status == PHAuthorizationStatusLimited) {
+        saveNow();
+        return;
+    }
+    if (status == PHAuthorizationStatusNotDetermined) {
+        [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelReadWrite handler:^(PHAuthorizationStatus newStatus) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (newStatus == PHAuthorizationStatusAuthorized || newStatus == PHAuthorizationStatusLimited) saveNow();
+                else BDSShotTell(@"没有相册权限，没法保存。");
+            });
+        }];
+        return;
+    }
+    BDSShotTell(@"没有相册权限，没法保存。");
 }
 
 - (void)openPanel {
@@ -5686,7 +5718,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 11.29.14";
+    page.title=@"卐解 11.29.15";
     page.pageSummary=BDSConfigSummary();
     page.summaryProvider=^NSString *{ return BDSConfigSummary(); };
     __weak BDSActionPage *weakPage=page;
