@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  11.29.14：截屏只截当前页面，不进相册，不记编号，不删除。
 //  11.29.13：在这张照片自己的相册库里，把它标进最近删除。
 //  11.29.12：打开相册库，按编号把刚截的那张送进最近删除。
 //  11.29.11：按手动删除那条路删掉刚截的照片，不再申请允许。
@@ -170,7 +171,6 @@ typedef CFDictionaryRef (*IOPSDescFn)(CFTypeRef, CFTypeRef);
 #import <dlfcn.h>
 #import <Contacts/Contacts.h>
 #import <EventKit/EventKit.h>
-#import <Photos/Photos.h>
 #import <os/lock.h>
 #import <math.h>
 #import "Shared/BDSSettingsUI.h"
@@ -2000,7 +2000,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v11.29.13）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v11.29.14）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -5632,214 +5632,6 @@ static void bds_probe_enum_instance_methods(NSMutableString *out, NSString *cls,
                     title:(saved ? @"保存成功" : @"保存失败")];
 }
 
-static const NSTimeInterval BDSShotDeleteDelay = 30;
-static BOOL g_bdsShotBusy = NO;
-static BOOL g_bdsShotDeletePrompt = NO;
-static NSUInteger g_bdsShotWatch = 0;
-
-static void BDSShotWatchStop(void) {
-    g_bdsShotDeletePrompt = NO;
-    g_bdsShotWatch++;
-}
-static void (*orig_bds_presentVC)(id, SEL, UIViewController *, BOOL, void (^)(void));
-static void (*orig_bds_alertAddAction)(id, SEL, UIAlertAction *);
-static void (*orig_bds_alertWillAppear)(id, SEL, BOOL);
-static void (*orig_bds_alertDidLoad)(id, SEL);
-static __weak UIAlertController *g_bdsShotSwallowed = nil;
-
-static NSString *BDSViewText(UIView *view) {
-    if ([view isKindOfClass:UILabel.class]) {
-        UILabel *label = (UILabel *)view;
-        if (label.text.length) return label.text;
-        return label.attributedText.string;
-    }
-    if ([view isKindOfClass:UIButton.class]) {
-        UIButton *button = (UIButton *)view;
-        if (button.currentTitle.length) return button.currentTitle;
-        return button.titleLabel.text;
-    }
-    return nil;
-}
-
-static BOOL BDSViewContainsText(UIView *view, NSString *needle) {
-    if (!view || !needle.length) return NO;
-    if ([BDSViewText(view) containsString:needle]) return YES;
-    for (UIView *sub in view.subviews) if (BDSViewContainsText(sub, needle)) return YES;
-    return NO;
-}
-
-static BOOL BDSInvokeAlertHandler(UIAlertAction *action) {
-    Ivar ivar = class_getInstanceVariable(UIAlertAction.class, "_handler");
-    if (!ivar || !action) return NO;
-    id raw = object_getIvar(action, ivar);
-    if (!raw) return NO;
-    void (^handler)(UIAlertAction *) = raw;
-    handler(action);
-    return YES;
-}
-
-static UIAlertAction *BDSShotDeleteAction(UIAlertController *alert) {
-    NSString *blob = [NSString stringWithFormat:@"%@\n%@", alert.title ?: @"", alert.message ?: @""];
-    BOOL aboutPhoto = [blob containsString:@"照片"] || [blob containsString:@"相册"] || [blob containsString:@"iCloud"]
-        || [blob localizedCaseInsensitiveContainsString:@"photo"];
-    if (!aboutPhoto && alert.isViewLoaded) aboutPhoto = BDSViewContainsText(alert.view, @"这张照片");
-    if (!aboutPhoto) return nil;
-    for (UIAlertAction *action in alert.actions) {
-        NSString *title = action.title ?: @"";
-        if ([title isEqualToString:@"删除"] || [title caseInsensitiveCompare:@"Delete"] == NSOrderedSame) return action;
-    }
-    return nil;
-}
-
-static BOOL BDSShotPressDelete(UIAlertController *alert, UIAlertAction *action) {
-    if (!alert || !action) return NO;
-    if (BDSInvokeAlertHandler(action)) {
-        if (alert.presentingViewController) [alert dismissViewControllerAnimated:NO completion:nil];
-        return YES;
-    }
-    SEL dismiss = NSSelectorFromString(@"_dismissWithAction:");
-    if ([alert respondsToSelector:dismiss]) {
-        ((void (*)(id, SEL, id))objc_msgSend)(alert, dismiss, action);
-        return YES;
-    }
-    return NO;
-}
-
-static BOOL g_bdsShotCommitting = NO;
-
-static BOOL BDSShotCommitDelete(UIAlertController *alert) {
-    if (!g_bdsShotDeletePrompt || g_bdsShotCommitting || !alert) return NO;
-    UIAlertAction *action = BDSShotDeleteAction(alert);
-    if (!action) return NO;
-    g_bdsShotCommitting = YES;
-    BOOL ok = BDSShotPressDelete(alert, action);
-    g_bdsShotCommitting = NO;
-    if (ok) BDSShotWatchStop();
-    return ok;
-}
-
-static BOOL BDSShotTapDeleteInView(UIView *view) {
-    NSString *text = BDSViewText(view);
-    if ([text isEqualToString:@"删除"]) {
-        UIResponder *responder = view;
-        while (responder && ![responder isKindOfClass:UIAlertController.class]) responder = responder.nextResponder;
-        if ([responder isKindOfClass:UIAlertController.class]) {
-            if (BDSShotCommitDelete((UIAlertController *)responder)) return YES;
-        }
-        UIView *actionView = view;
-        while (actionView && ![NSStringFromClass(actionView.class) containsString:@"ActionView"]) actionView = actionView.superview;
-        SEL trigger = NSSelectorFromString(@"_triggerSelect");
-        if (actionView && [actionView respondsToSelector:trigger]) {
-            ((void (*)(id, SEL))objc_msgSend)(actionView, trigger);
-            return YES;
-        }
-        if ([view isKindOfClass:UIButton.class]) {
-            [(UIButton *)view sendActionsForControlEvents:UIControlEventTouchUpInside];
-            return YES;
-        }
-    }
-    for (UIView *sub in view.subviews) if (BDSShotTapDeleteInView(sub)) return YES;
-    return NO;
-}
-
-static BOOL BDSShotConfirmVisibleDelete(void) {
-    if (!g_bdsShotDeletePrompt) return NO;
-    NSMutableArray<UIWindow *> *windows = [NSMutableArray array];
-    if (@available(iOS 13.0, *)) {
-        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-            if ([scene isKindOfClass:UIWindowScene.class]) [windows addObjectsFromArray:((UIWindowScene *)scene).windows];
-        }
-    }
-    [windows addObjectsFromArray:UIApplication.sharedApplication.windows];
-    NSMutableSet *seen = [NSMutableSet set];
-    for (UIWindow *window in windows) {
-        if (!window || [seen containsObject:window]) continue;
-        [seen addObject:window];
-        UIViewController *controller = window.rootViewController;
-        while (controller) {
-            if ([controller isKindOfClass:UIAlertController.class] && BDSShotCommitDelete((UIAlertController *)controller)) return YES;
-            controller = controller.presentedViewController;
-        }
-        if (window.hidden || window.alpha <= 0.01) continue;
-        if (!BDSViewContainsText(window, @"这张照片") && !BDSViewContainsText(window, @"删除这张")) continue;
-        if (BDSShotTapDeleteInView(window)) {
-            BDSShotWatchStop();
-            return YES;
-        }
-    }
-    return NO;
-}
-
-static void BDSShotHideAlert(UIAlertController *alert) {
-    if (!alert.isViewLoaded) return;
-    alert.view.hidden = YES;
-    alert.view.alpha = 0;
-    UIView *container = alert.presentationController.containerView;
-    container.hidden = YES;
-    container.alpha = 0;
-}
-
-static void bds_alertAddAction(id self, SEL _cmd, UIAlertAction *action) {
-    if (orig_bds_alertAddAction) orig_bds_alertAddAction(self, _cmd, action);
-    if (!g_bdsShotDeletePrompt || ![self isKindOfClass:UIAlertController.class]) return;
-    NSString *title = action.title ?: @"";
-    if (![title isEqualToString:@"删除"] && [title caseInsensitiveCompare:@"Delete"] != NSOrderedSame) return;
-    if (!BDSShotDeleteAction((UIAlertController *)self)) return;
-    g_bdsShotSwallowed = (UIAlertController *)self;
-    BDSShotCommitDelete((UIAlertController *)self);
-}
-
-static void bds_alertDidLoad(id self, SEL _cmd) {
-    if (orig_bds_alertDidLoad) orig_bds_alertDidLoad(self, _cmd);
-    BOOL marked = (self == g_bdsShotSwallowed);
-    BOOL deleting = g_bdsShotDeletePrompt && [self isKindOfClass:UIAlertController.class] && BDSShotDeleteAction((UIAlertController *)self);
-    if (!marked && !deleting) return;
-    g_bdsShotSwallowed = (UIAlertController *)self;
-    BDSShotHideAlert((UIAlertController *)self);
-    if (g_bdsShotDeletePrompt) BDSShotCommitDelete((UIAlertController *)self);
-}
-
-static void bds_alertWillAppear(id self, SEL _cmd, BOOL animated) {
-    BOOL marked = (self == g_bdsShotSwallowed);
-    BOOL deleting = g_bdsShotDeletePrompt && [self isKindOfClass:UIAlertController.class] && BDSShotDeleteAction((UIAlertController *)self);
-    if (marked || deleting) {
-        UIAlertController *alert = (UIAlertController *)self;
-        g_bdsShotSwallowed = alert;
-        BDSShotHideAlert(alert);
-        if (g_bdsShotDeletePrompt) BDSShotCommitDelete(alert);
-        if (alert.presentingViewController) [alert dismissViewControllerAnimated:NO completion:nil];
-        return;
-    }
-    if (orig_bds_alertWillAppear) orig_bds_alertWillAppear(self, _cmd, animated);
-}
-
-static void bds_presentVC(id self, SEL _cmd, UIViewController *vc, BOOL animated, void (^completion)(void)) {
-    if (vc && vc == g_bdsShotSwallowed) {
-        if (completion) completion();
-        return;
-    }
-    if (g_bdsShotDeletePrompt && [vc isKindOfClass:UIAlertController.class] && BDSShotDeleteAction((UIAlertController *)vc)) {
-        g_bdsShotSwallowed = (UIAlertController *)vc;
-        BDSShotCommitDelete((UIAlertController *)vc);
-        if (completion) completion();
-        return;
-    }
-    orig_bds_presentVC(self, _cmd, vc, animated, completion);
-}
-
-static void BDSInstallShotDeleteBypass(void) {
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        Method present = class_getInstanceMethod(UIViewController.class, @selector(presentViewController:animated:completion:));
-        orig_bds_presentVC = (void (*)(id, SEL, UIViewController *, BOOL, void (^)(void)))method_getImplementation(present);
-        method_setImplementation(present, (IMP)bds_presentVC);
-        Class alert = UIAlertController.class;
-        orig_bds_alertAddAction = (void (*)(id, SEL, UIAlertAction *))class_replaceMethod(alert, @selector(addAction:), (IMP)bds_alertAddAction, "v@:@");
-        orig_bds_alertWillAppear = (void (*)(id, SEL, BOOL))class_replaceMethod(alert, @selector(viewWillAppear:), (IMP)bds_alertWillAppear, "v@:B");
-        orig_bds_alertDidLoad = (void (*)(id, SEL))class_replaceMethod(alert, @selector(viewDidLoad), (IMP)bds_alertDidLoad, "v@:");
-    });
-}
-
 static void BDSShotTell(NSString *message) {
     dispatch_async(dispatch_get_main_queue(), ^{
         UIViewController *presenter = BDSTopController();
@@ -5879,216 +5671,13 @@ static UIImage *BDSShotImage(void) {
     }];
 }
 
-static void BDSShotLoadPhotoLibrary(void) {
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        dlopen("/System/Library/PrivateFrameworks/PhotoLibraryServices.framework/PhotoLibraryServices", RTLD_LAZY);
-        dlopen("/System/Library/PrivateFrameworks/PhotoLibraryServicesCore.framework/PhotoLibraryServicesCore", RTLD_LAZY);
-    });
-}
-
-static id BDSShotPhotoLibraryCore(PHAsset *asset) {
-    BDSShotLoadPhotoLibrary();
-    SEL ownLibrary = NSSelectorFromString(@"pl_photoLibrary");
-    if (asset && [asset respondsToSelector:ownLibrary]) {
-        id core = ((id (*)(id, SEL))objc_msgSend)(asset, ownLibrary);
-        if (core) return core;
-    }
-    id library = [PHPhotoLibrary sharedPhotoLibrary];
-    @try {
-        id lazy = [library valueForKey:@"_lazyPhotoLibrary"];
-        SEL objectValue = NSSelectorFromString(@"objectValue");
-        if (lazy && [lazy respondsToSelector:objectValue]) {
-            id core = ((id (*)(id, SEL))objc_msgSend)(lazy, objectValue);
-            if (core) return core;
-        }
-    } @catch (__unused NSException *exception) {}
-    Class libraryClass = NSClassFromString(@"PLPhotoLibrary");
-    SEL shared = NSSelectorFromString(@"sharedPhotoLibrary");
-    if (libraryClass && [libraryClass respondsToSelector:shared]) {
-        id sharedLibrary = ((id (*)(id, SEL))objc_msgSend)(libraryClass, shared);
-        if (sharedLibrary) return sharedLibrary;
-    }
-    SEL mainSel = NSSelectorFromString(@"mainQueuePhotoLibrary");
-    if ([library respondsToSelector:mainSel]) {
-        id core = ((id (*)(id, SEL))objc_msgSend)(library, mainSel);
-        if (core) return core;
-    }
-    SEL sel = NSSelectorFromString(@"photoLibrary");
-    if ([library respondsToSelector:sel]) return ((id (*)(id, SEL))objc_msgSend)(library, sel);
-    return nil;
-}
-
-static id BDSShotManagedAsset(PHAsset *asset) {
-    for (NSString *name in @[@"pl_managedAsset", @"managedAsset"]) {
-        SEL sel = NSSelectorFromString(name);
-        if (![asset respondsToSelector:sel]) continue;
-        id managed = ((id (*)(id, SEL))objc_msgSend)(asset, sel);
-        if (managed) return managed;
-    }
-    return nil;
-}
-
-static NSString *BDSShotUUID(PHAsset *asset) {
-    NSString *uuid = asset.localIdentifier ?: @"";
-    NSRange slash = [uuid rangeOfString:@"/"];
-    if (slash.location != NSNotFound) uuid = [uuid substringToIndex:slash.location];
-    return uuid;
-}
-
-static id BDSShotLookupManaged(id core, NSString *uuid) {
-    if (!core || !uuid.length) return nil;
-    SEL one = NSSelectorFromString(@"assetWithUUID:");
-    if ([core respondsToSelector:one]) {
-        id found = ((id (*)(id, SEL, id))objc_msgSend)(core, one, uuid);
-        if (found) return found;
-    }
-    Class cls = NSClassFromString(@"PLManagedAsset");
-    SEL two = NSSelectorFromString(@"assetWithUUID:inLibrary:");
-    if (cls && [cls respondsToSelector:two]) {
-        return ((id (*)(id, SEL, id, id))objc_msgSend)(cls, two, uuid, core);
-    }
-    return nil;
-}
-
-static void BDSShotSaveLibrary(id core) {
-    if (!core) return;
-    SEL ctxSel = NSSelectorFromString(@"managedObjectContext");
-    if (![core respondsToSelector:ctxSel]) return;
-    id context = ((id (*)(id, SEL))objc_msgSend)(core, ctxSel);
-    SEL save = NSSelectorFromString(@"save:");
-    if (!context || ![context respondsToSelector:save]) return;
-    NSError *error = nil;
-    ((BOOL (*)(id, SEL, NSError **))objc_msgSend)(context, save, &error);
-}
-
-static id BDSShotManagedIn(id core, PHAsset *asset) {
-    if (!asset) return nil;
-    SEL own = NSSelectorFromString(@"pl_managedAsset");
-    if ([asset respondsToSelector:own]) {
-        id managed = ((id (*)(id, SEL))objc_msgSend)(asset, own);
-        if (managed) return managed;
-    }
-    SEL forLibrary = NSSelectorFromString(@"managedAssetForPhotoLibrary:");
-    if (core && [asset respondsToSelector:forLibrary]) {
-        id managed = ((id (*)(id, SEL, id))objc_msgSend)(asset, forLibrary, core);
-        if (managed) return managed;
-    }
-    SEL many = NSSelectorFromString(@"pl_managedAssetsForAssets:");
-    if ([PHAsset.class respondsToSelector:many]) {
-        id list = ((id (*)(id, SEL, id))objc_msgSend)(PHAsset.class, many, @[asset]);
-        if ([list isKindOfClass:NSArray.class] && [(NSArray *)list count] > 0) return [(NSArray *)list firstObject];
-    }
-    id looked = BDSShotLookupManaged(core, BDSShotUUID(asset));
-    if (looked) return looked;
-    return BDSShotManagedAsset(asset);
-}
-
-static void BDSShotMarkTrashed(id managed) {
-    if (!managed) return;
-    SEL apply = NSSelectorFromString(@"applyTrashedState:");
-    if ([managed respondsToSelector:apply]) {
-        ((void (*)(id, SEL, short))objc_msgSend)(managed, apply, (short)1);
-    }
-    SEL setState = NSSelectorFromString(@"setTrashedState:");
-    if ([managed respondsToSelector:setState]) {
-        ((void (*)(id, SEL, short))objc_msgSend)(managed, setState, (short)1);
-    }
-    @try {
-        [managed setValue:@1 forKey:@"trashedState"];
-        [managed setValue:[NSDate date] forKey:@"trashedDate"];
-    } @catch (__unused NSException *exception) {}
-}
-
-static BOOL BDSShotDeleteQuiet(PHAsset *asset) {
-    id core = BDSShotPhotoLibraryCore(asset);
-    if (!core || !asset) return NO;
-    id managed = BDSShotManagedIn(core, asset);
-    if (!managed) return NO;
-    @try {
-        SEL trash = NSSelectorFromString(@"userTrashAssets:");
-        if ([core respondsToSelector:trash]) {
-            ((void (*)(id, SEL, id))objc_msgSend)(core, trash, @[managed]);
-        }
-        void (^mark)(void) = ^{
-            id fresh = BDSShotManagedIn(core, asset);
-            if (!fresh) fresh = managed;
-            BDSShotMarkTrashed(fresh);
-            SEL applyMany = NSSelectorFromString(@"_userApplyTrashedState:toAssets:");
-            if ([core respondsToSelector:applyMany]) {
-                ((void (*)(id, SEL, short, id))objc_msgSend)(core, applyMany, (short)1, @[fresh]);
-            }
-            BDSShotSaveLibrary(core);
-        };
-        SEL transaction = NSSelectorFromString(@"performTransactionAndWait:");
-        if ([core respondsToSelector:transaction]) {
-            ((void (*)(id, SEL, id))objc_msgSend)(core, transaction, mark);
-        } else {
-            mark();
-        }
-        return YES;
-    } @catch (__unused NSException *exception) {}
-    return NO;
-}
-
-static void BDSShotDelete(NSString *localId) {
-    if (!localId.length) return;
-    PHFetchResult<PHAsset *> *assets = [PHAsset fetchAssetsWithLocalIdentifiers:@[localId] options:nil];
-    PHAsset *asset = assets.firstObject;
-    if (!asset) return;
-    BDSShotDeleteQuiet(asset);
-}
-
-static void BDSShotSave(UIImage *image) {
+static void BDSCaptureScreen(void) {
+    UIImage *image = BDSShotImage();
     if (!image) {
-        g_bdsShotBusy = NO;
         BDSShotTell(@"没能截到画面。");
         return;
     }
-    __block NSString *localId = nil;
-    [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
-        PHAssetChangeRequest *request = [PHAssetChangeRequest creationRequestForAssetFromImage:image];
-        localId = request.placeholderForCreatedAsset.localIdentifier;
-    } completionHandler:^(BOOL success, NSError *error) {
-        (void)error;
-        g_bdsShotBusy = NO;
-        if (!success || !localId.length) {
-            BDSShotTell(@"没能保存到相册。");
-            return;
-        }
-        NSString *savedId = [localId copy];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(BDSShotDeleteDelay * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            BDSShotDelete(savedId);
-        });
-    }];
-}
-
-static void BDSCaptureScreenToAlbum(void) {
-    if (g_bdsShotBusy) return;
-    g_bdsShotBusy = YES;
-    void (^saveNow)(void) = ^{
-        BDSShotSave(BDSShotImage());
-    };
-    PHAuthorizationStatus status = [PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelReadWrite];
-    if (status == PHAuthorizationStatusAuthorized || status == PHAuthorizationStatusLimited) {
-        saveNow();
-        return;
-    }
-    if (status == PHAuthorizationStatusNotDetermined) {
-        [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelReadWrite handler:^(PHAuthorizationStatus newStatus) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (newStatus == PHAuthorizationStatusAuthorized || newStatus == PHAuthorizationStatusLimited) saveNow();
-                else {
-                    g_bdsShotBusy = NO;
-                    BDSShotTell(@"没有相册权限，没法保存。");
-                }
-            });
-        }];
-        return;
-    }
-    g_bdsShotBusy = NO;
-    BDSShotTell(@"没有相册权限，没法保存。");
+    UIPasteboard.generalPasteboard.image = image;
 }
 
 - (void)openPanel {
@@ -6097,7 +5686,7 @@ static void BDSCaptureScreenToAlbum(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 11.29.13";
+    page.title=@"卐解 11.29.14";
     page.pageSummary=BDSConfigSummary();
     page.summaryProvider=^NSString *{ return BDSConfigSummary(); };
     __weak BDSActionPage *weakPage=page;
@@ -6108,7 +5697,7 @@ static void BDSCaptureScreenToAlbum(void) {
             overlay.hidden = YES;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.20 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
-                BDSCaptureScreenToAlbum();
+                BDSCaptureScreen();
                 overlay.hidden = wasHidden;
             });
         };
