@@ -230,6 +230,31 @@ static NSString *BDSRandomCommonSSID(void) {
     NSArray *fixed = BDSCommonSSIDPool();
     return fixed[arc4random_uniform((uint32_t)fixed.count)];
 }
+// 家用路由器地址。前三字节用常见厂商号，后三字节随机。跟 SSID 一起写入配置，重开不换。
+static NSString *BDSRandomBSSID(void) {
+    static const char *ouis[] = {
+        "50:c7:bf", "14:cc:20", "30:b5:c2", "b0:95:8e",
+        "48:ad:08", "04:f9:38", "00:e0:fc",
+        "28:6c:07", "64:09:80", "50:64:2b",
+        "c8:3a:35"
+    };
+    const char *oui = ouis[arc4random_uniform((uint32_t)(sizeof(ouis) / sizeof(ouis[0])))];
+    return [NSString stringWithFormat:@"%s:%02x:%02x:%02x",
+            oui, arc4random_uniform(256), arc4random_uniform(256), arc4random_uniform(256)];
+}
+static BOOL BDSBSSIDLooksReal(NSString *bssid) {
+    if (bssid.length != 17) return NO;
+    if ([bssid isEqualToString:@"00:00:00:00:00:00"]) return NO;
+    for (NSUInteger i = 0; i < 17; i++) {
+        unichar c = [bssid characterAtIndex:i];
+        if (i % 3 == 2) {
+            if (c != ':') return NO;
+        } else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+            return NO;
+        }
+    }
+    return YES;
+}
 
 
 // ---- 随机设备名（一键基础时自动配一个）----

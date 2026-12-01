@@ -335,6 +335,7 @@ static NSMutableDictionary *BDSCreateConfigForDevice(NSDictionary *existing,
         // WiFi SSID 一起随机，规则与卐解一致：配一个常见名字，
         // 让 CNCopyCurrentNetworkInfo 钩子返回伪造值而不是 NULL。
         config[@"wifiSSID"] = BDSRandomCommonSSID();
+        config[@"wifiBSSID"] = BDSRandomBSSID();
         NSArray<NSArray<NSDictionary *> *> *groups = BDSSettingGroups();
         for (NSString *key in BDSFirstEnabledKeys(groups[0], 6)) config[key] = @YES;
         for (NSString *key in BDSFirstEnabledKeys(groups[1], 3)) config[key] = @YES;
@@ -609,7 +610,7 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.2.01";
+    self.title = @"卍解 12.2.02";
     self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.selectedContainerIDs = [NSMutableSet set];
     self.targetedSelectionKeys = [NSMutableSet set];

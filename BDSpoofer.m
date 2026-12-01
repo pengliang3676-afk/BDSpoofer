@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.2.02：每个容器一个路由器地址，跟 Wi-Fi 名字绑在一起。再点一键才换。
 //  12.2.01：广告来问已装 App 时按容器名单回答。微信、支付宝固定已安装，其余主流 App 各容器抽一份。
 //  12.1.02：电量开着按使用降、关掉按待机降，只降不升。充电状态固定报未充电。
 //  12.1.01：内存、芯片族、机型另一条口、内核版本按当前机型对齐，自检能看原始和当前。
@@ -207,6 +208,7 @@ static char g_hwModel[32] = "D49AP";
 static char g_kernOSVersion[16] = "19E258";
 static char g_kernHostname[65] = "iPhone";
 static char g_wifiSSID[64] = "";
+static char g_wifiBSSID[18] = "";
 
 // 伪造的启动时间（constructor 中初始化为当前时间减去随机 1-7 天）
 static struct timeval g_fakeBootTime = {0, 0};
@@ -290,6 +292,7 @@ static NSDictionary *BDSDefaultConfig(void) {
             @"blockStatCashTelemetry": @YES,
             @"blockLaunchTimeUpload": @YES,
             @"wifiSSID": @"",
+            @"wifiBSSID": @"",
             // 伪造的本地 IP（常见家庭网段，一键基础随机生成）。
             // 留空则钩子不改动，退回“查不到本地 IP”的旧行为。
             // 时区固定按内地。默认开启，与“语言与地区”一起生效。
@@ -527,6 +530,12 @@ static void bds_update_c_cache(void) {
         g_wifiSSID[0] = '\0';
     } else {
         memcpy(g_wifiSSID, wifiUTF8, wifiLength + 1);
+    }
+    v = cfgStr(@"wifiBSSID", @"");
+    if (BDSBSSIDLooksReal(v)) {
+        snprintf(g_wifiBSSID, sizeof(g_wifiBSSID), "%s", v.UTF8String);
+    } else {
+        g_wifiBSSID[0] = '\0';
     }
     bds_disk_size_set((long long)cfgInt(@"diskSize", 64) * 1024LL * 1024LL * 1024LL);
 }
@@ -2166,7 +2175,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.2.01）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.2.02）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -4665,10 +4674,17 @@ static CFDictionaryRef bds_my_CNCopyCurrentNetworkInfo(CFStringRef interfaceName
             BDS_DIAG_RECORD(g_diagWiFi, BDSDiagStateBlocked);
             return NULL;
         }
+        if (!g_wifiBSSID[0]) {
+            NSString *made = BDSRandomBSSID();
+            saveConfigValues(@{@"wifiBSSID": made});
+        }
+        NSString *bssid = g_wifiBSSID[0]
+            ? [NSString stringWithUTF8String:g_wifiBSSID]
+            : BDSRandomBSSID();
         NSData *ssidData = [ssid dataUsingEncoding:NSUTF8StringEncoding];
         NSDictionary *fake = @{
             (__bridge NSString *)kCNNetworkInfoKeySSID: ssid,
-            (__bridge NSString *)kCNNetworkInfoKeyBSSID: @"00:00:00:00:00:00",
+            (__bridge NSString *)kCNNetworkInfoKeyBSSID: bssid,
             (__bridge NSString *)kCNNetworkInfoKeySSIDData: ssidData
         };
         BDS_DIAG_RECORD(g_diagWiFi, BDSDiagStateChanged);
@@ -5585,6 +5601,7 @@ static NSMutableDictionary *BDSRandomBaseValuesForPair(NSDictionary *device,
     // WiFi SSID 也一起随机：CNCopyCurrentNetworkInfo 钩子只在 wifiSSID 非空时
     // 返回伪造值，留空则返回 NULL。配一个常见名字，让结果更像普通用户。
     values[@"wifiSSID"] = BDSRandomCommonSSID();
+    values[@"wifiBSSID"] = BDSRandomBSSID();
     [values addEntriesFromDictionary:BDSRandomCarrierValues()];
     // 电池：只有一键基础才换新。总一键会走到这里。
     // 起始 40~95%，下限在起始下方 15~45 个点（不低于 8%）。
@@ -6111,7 +6128,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.2.01";
+    page.title=@"卐解 12.2.02";
     page.pageSummary=BDSConfigSummary();
     page.summaryProvider=^NSString *{ return BDSConfigSummary(); };
     __weak BDSActionPage *weakPage=page;
@@ -6760,7 +6777,7 @@ static NSDictionary *BDSProfileApplyValues(NSDictionary *device) {
     UIViewController *presenter = BDSTopController();
     if (!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"伪造 WiFi SSID"
-                                                                   message:@"留空时返回 NULL（相当于获取不到 WiFi 信息）；填写后返回伪造的 SSID 和全零 BSSID。"
+                                                                   message:@"留空时返回 NULL（相当于获取不到 WiFi 信息）；填写后返回这个名字，路由器地址用已经保存的那一个。"
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
         field.text = cfgStr(@"wifiSSID", @"");
@@ -7197,20 +7214,26 @@ static NSString *BDSAlignmentSelfCheck(void) {
 
     // Wi-Fi SSID：真值走原函数（可能为 nil，表示当前不在 Wi-Fi 或系统限制）
     NSString *realSSID = @"(无 / 未连接)";
+    NSString *realBSSID = @"(无 / 未连接)";
     if (orig_CNCopyCurrentNetworkInfo) {
         CFDictionaryRef realInfo = orig_CNCopyCurrentNetworkInfo(kCNNetworkInfoKeySSID);
         if (realInfo) {
             NSString *s = (__bridge NSString *)CFDictionaryGetValue(realInfo, kCNNetworkInfoKeySSID);
             if ([s isKindOfClass:NSString.class] && s.length) realSSID = s;
+            NSString *b = (__bridge NSString *)CFDictionaryGetValue(realInfo, kCNNetworkInfoKeyBSSID);
+            if ([b isKindOfClass:NSString.class] && b.length) realBSSID = b;
             CFRelease(realInfo);
         }
     }
     NSString *currentSSID = @"(无 / 未连接)";
+    NSString *currentBSSID = @"(无 / 未连接)";
     {
         CFDictionaryRef info = CNCopyCurrentNetworkInfo(kCNNetworkInfoKeySSID);
         if (info) {
             NSString *s = (__bridge NSString *)CFDictionaryGetValue(info, kCNNetworkInfoKeySSID);
             if ([s isKindOfClass:NSString.class] && s.length) currentSSID = s;
+            NSString *b = (__bridge NSString *)CFDictionaryGetValue(info, kCNNetworkInfoKeyBSSID);
+            if ([b isKindOfClass:NSString.class] && b.length) currentBSSID = b;
             CFRelease(info);
         }
     }
@@ -7267,6 +7290,7 @@ static NSString *BDSAlignmentSelfCheck(void) {
          @"屏幕(points / scale)\n原始 %.0fx%.0f / %.2f\n配置 %ldx%ld / %ld\n当前 %.0fx%.0f / %.2f\n\n"
          @"时区\n原始 %@\n配置 %@\n当前 %@\n\n"
          @"Wi-Fi SSID\n原始 %@\n配置 %@\n当前 %@\n\n"
+         @"Wi-Fi 路由器地址\n原始 %@\n配置 %@\n当前 %@\n\n"
          @"本地 IP\n原始 %@\n配置 %@\n当前 %@\n\n"
          @"开机时间\n真机 %@\n配置偏移 %@\nApp 实际读到 %@\n两条路一致 %@",
         cfgBool(@"enabled", NO) ? @"基础功能已开启" : @"基础功能已关闭",
@@ -7281,6 +7305,7 @@ static NSString *BDSAlignmentSelfCheck(void) {
         CGRectGetWidth(currentBounds), CGRectGetHeight(currentBounds), currentScale,
         realTimeZone, cfgStr(@"localTimeZone", @"Asia/Shanghai"), currentTimeZone,
         realSSID, (cfgStr(@"wifiSSID", @"").length ? cfgStr(@"wifiSSID", @"") : @"(未配置，返回空)"), currentSSID,
+        realBSSID, (BDSBSSIDLooksReal(cfgStr(@"wifiBSSID", @"")) ? cfgStr(@"wifiBSSID", @"") : @"(未配置)"), currentBSSID,
         realLocalIP, (cfgBool(@"spoofLocalIP", NO) ? @"已拦截" : @"未拦截"), currentLocalIP,
         bootRealText,
         bds_format_duration((NSTimeInterval)cfgInt(@"bootTimeOffsetSeconds", 0)),
