@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.2.01：广告来问已装 App 时按容器名单回答。微信、支付宝固定已安装，其余主流 App 各容器抽一份。
 //  12.1.02：电量开着按使用降、关掉按待机降，只降不升。充电状态固定报未充电。
 //  12.1.01：内存、芯片族、机型另一条口、内核版本按当前机型对齐，自检能看原始和当前。
 //  11.29.15：截屏写入相册，不记编号，不删除。
@@ -2165,7 +2166,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.1.02）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.2.01）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -4101,8 +4102,152 @@ static BOOL new_fileExistsAtPathIsDir(id self, SEL _cmd, NSString *path, BOOL *i
     return NO;
 }
 
+#pragma mark - 广告询问的已装 App
+//
+// 只包住百度广告的 getInstallList:。它内部用 canOpenURL 逐个问 scheme。
+// 询问期间按本容器的名单回答。询问之外，打开微信、支付宝仍走真机。
+// 微信、支付宝固定报已安装。其余主流 App 在一键基础时抽一半多，写进配置。
+static NSArray<NSString *> *g_installOn = nil;
+static IMP orig_getInstallList = NULL;
+
+static NSArray<NSDictionary *> *bds_install_pool(void) {
+    static NSArray *pool;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        pool = @[
+            @{@"key": @"douyin", @"name": @"抖音", @"schemes": @[@"snssdk1128"]},
+            @{@"key": @"douyinlite", @"name": @"抖音极速版", @"schemes": @[@"snssdk2329"]},
+            @{@"key": @"huoshan", @"name": @"抖音火山版", @"schemes": @[@"snssdk1112", @"snssdk8663"]},
+            @{@"key": @"douyinmall", @"name": @"抖音商城", @"schemes": @[@"snssdk561124"]},
+            @{@"key": @"toutiao", @"name": @"今日头条", @"schemes": @[@"snssdk141"]},
+            @{@"key": @"toutiaolite", @"name": @"头条极速版", @"schemes": @[@"snssdk35", @"snssdk143"]},
+            @{@"key": @"xigua", @"name": @"西瓜视频", @"schemes": @[@"snssdk32"]},
+            @{@"key": @"fanqie", @"name": @"番茄小说", @"schemes": @[@"snssdk1180", @"dragon1967"]},
+            @{@"key": @"fanqiefm", @"name": @"番茄畅听", @"schemes": @[@"novelfm3040", @"novelfm"]},
+            @{@"key": @"hongguo", @"name": @"红果短剧", @"schemes": @[@"hongguo"]},
+            @{@"key": @"jianying", @"name": @"剪映", @"schemes": @[@"videocut", @"jianying"]},
+            @{@"key": @"qishui", @"name": @"汽水音乐", @"schemes": @[@"awememusic", @"luna"]},
+            @{@"key": @"wukong", @"name": @"悟空浏览器", @"schemes": @[@"snssdk6589"]},
+            @{@"key": @"doubao", @"name": @"豆包", @"schemes": @[@"doubao"]},
+            @{@"key": @"taobao", @"name": @"淘宝", @"schemes": @[@"taobao", @"tbopen"]},
+            @{@"key": @"jd", @"name": @"京东", @"schemes": @[@"openjd", @"openapp.jdmobile"]},
+            @{@"key": @"pdd", @"name": @"拼多多", @"schemes": @[@"pinduoduo"]},
+            @{@"key": @"meituan", @"name": @"美团", @"schemes": @[@"imeituan"]},
+            @{@"key": @"kuaishou", @"name": @"快手", @"schemes": @[@"kwai"]},
+            @{@"key": @"xhs", @"name": @"小红书", @"schemes": @[@"xhsdiscover"]},
+            @{@"key": @"bili", @"name": @"哔哩哔哩", @"schemes": @[@"bilibili"]},
+            @{@"key": @"weibo", @"name": @"微博", @"schemes": @[@"sinaweibo"]},
+            @{@"key": @"qq", @"name": @"QQ", @"schemes": @[@"mqq", @"mqqapi"]},
+            @{@"key": @"amap", @"name": @"高德", @"schemes": @[@"iosamap"]},
+            @{@"key": @"netease", @"name": @"网易云", @"schemes": @[@"orpheus", @"orpheuswidget"]},
+            @{@"key": @"dingtalk", @"name": @"钉钉", @"schemes": @[@"dingtalk"]},
+        ];
+    });
+    return pool;
+}
+
+static NSDictionary<NSString *, NSString *> *bds_install_scheme_map(void) {
+    static NSDictionary *map;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableDictionary *built = [NSMutableDictionary dictionary];
+        for (NSDictionary *app in bds_install_pool()) {
+            for (NSString *scheme in app[@"schemes"]) built[scheme] = app[@"key"];
+        }
+        map = [built copy];
+    });
+    return map;
+}
+
+static NSArray<NSString *> *BDSRandomInstallList(void) {
+    NSMutableArray<NSString *> *keys = [NSMutableArray array];
+    for (NSDictionary *app in bds_install_pool()) [keys addObject:app[@"key"]];
+    for (NSUInteger i = keys.count; i > 1; i--) {
+        [keys exchangeObjectAtIndex:i - 1 withObjectAtIndex:arc4random_uniform((uint32_t)i)];
+    }
+    NSUInteger lo = keys.count / 2 + 1;
+    NSUInteger span = keys.count / 4;
+    if (span < 1) span = 1;
+    NSUInteger take = lo + arc4random_uniform((uint32_t)span);
+    if (take > keys.count) take = keys.count;
+    return [keys subarrayWithRange:NSMakeRange(0, take)];
+}
+
+static void bds_install_ensure(void) {
+    id cur = g_config[@"installListOn"];
+    if ([cur isKindOfClass:NSArray.class]) {
+        g_installOn = cur;
+        return;
+    }
+    if (g_installOn) return;
+    NSArray<NSString *> *drawn = BDSRandomInstallList();
+    g_installOn = drawn;
+    saveConfigValues(@{@"installListOn": drawn});
+}
+
+static NSString *bds_install_summary(void) {
+    bds_install_ensure();
+    NSMutableArray<NSString *> *names = [NSMutableArray arrayWithObjects:@"微信", @"支付宝", nil];
+    NSArray *on = g_installOn ?: @[];
+    for (NSDictionary *app in bds_install_pool()) {
+        if ([on containsObject:app[@"key"]]) [names addObject:app[@"name"]];
+    }
+    return [names componentsJoinedByString:@"、"];
+}
+
+static BOOL bds_install_probing(void) {
+    return [NSThread.currentThread.threadDictionary[@"bdsInstallProbe"] boolValue];
+}
+
+static NSString *bds_url_scheme(NSURL *url) {
+    NSString *scheme = url.scheme.lowercaseString;
+    if (scheme.length) return scheme;
+    NSString *abs = url.absoluteString.lowercaseString;
+    NSRange colon = [abs rangeOfString:@":"];
+    if (colon.location != NSNotFound && colon.location > 0) return [abs substringToIndex:colon.location];
+    return abs ?: @"";
+}
+
+// 1 已安装，0 未安装，-1 不在这份名单里，交给原来的判断。
+static int bds_install_answer(NSString *scheme) {
+    if (!scheme.length) return -1;
+    if ([scheme isEqualToString:@"weixin"] || [scheme isEqualToString:@"wechat"] ||
+        [scheme isEqualToString:@"alipay"] || [scheme isEqualToString:@"alipays"]) {
+        return 1;
+    }
+    NSString *key = bds_install_scheme_map()[scheme];
+    if (!key.length) return -1;
+    bds_install_ensure();
+    return [g_installOn containsObject:key] ? 1 : 0;
+}
+
+static id new_getInstallList(id self, SEL _cmd, id arg);
+static void bds_install_hook_ad(void) {
+    if (orig_getInstallList) return;
+    Class ad = objc_getClass("BaiduMobAdDeviceInfo");
+    if (!ad) return;
+    hookClass(ad, @selector(getInstallList:), (IMP)new_getInstallList, &orig_getInstallList);
+}
+
+static id new_getInstallList(id self, SEL _cmd, id arg) {
+    bds_install_ensure();
+    NSMutableDictionary *td = NSThread.currentThread.threadDictionary;
+    td[@"bdsInstallProbe"] = @YES;
+    id result = nil;
+    @try {
+        if (orig_getInstallList) result = ((id (*)(id, SEL, id))orig_getInstallList)(self, _cmd, arg);
+    } @finally {
+        [td removeObjectForKey:@"bdsInstallProbe"];
+    }
+    return result;
+}
+
 static IMP orig_canOpenURL = NULL;
 static BOOL new_canOpenURL(id self, SEL _cmd, NSURL *url) {
+    if (bds_install_probing()) {
+        int answer = bds_install_answer(bds_url_scheme(url));
+        if (answer >= 0) return answer == 1;
+    }
     if (cfgBool(@"bypassJailbreakDetect", NO)) {
         NSString *scheme = url.scheme.lowercaseString;
         if (scheme && [bds_jailbreakSchemes() containsObject:scheme]) {
@@ -5459,6 +5604,7 @@ static NSMutableDictionary *BDSRandomBaseValuesForPair(NSDictionary *device,
         values[@"batteryLastMilli"] = @((NSInteger)basePct * 100);
         values[@"batteryLastTime"] = @(now);
     }
+    values[@"installListOn"] = BDSRandomInstallList();
     return values;
 }
 
@@ -5965,7 +6111,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.1.02";
+    page.title=@"卐解 12.2.01";
     page.pageSummary=BDSConfigSummary();
     page.summaryProvider=^NSString *{ return BDSConfigSummary(); };
     __weak BDSActionPage *weakPage=page;
@@ -7262,6 +7408,11 @@ static NSString *BDSAlignmentSelfCheck(void) {
         }
         [advanced appendString:@"\n  充电状态：未充电"];
     }
+    bds_install_hook_ad();
+    [advanced appendFormat:@"\n已装 App（只在广告来问时使用）：%@", bds_install_summary()];
+    if (!orig_getInstallList) {
+        [advanced appendString:@"\n  广告方法未接上"];
+    }
 
     message = [message stringByAppendingString:BDSAlignmentSelfCheck()];
     message = [message stringByAppendingString:advanced];
@@ -7650,9 +7801,6 @@ hookInst(cls, @selector(systemUptime), (IMP)new_systemUptime, &orig_systemUptime
             hookInst(cls, @selector(fileExistsAtPath:), (IMP)new_fileExistsAtPath, &orig_fileExistsAtPath);
             hookInst(cls, @selector(fileExistsAtPath:isDirectory:), (IMP)new_fileExistsAtPathIsDir, &orig_fileExistsAtPathIsDir);
 
-            cls = objc_getClass("UIApplication");
-            hookInst(cls, @selector(canOpenURL:), (IMP)new_canOpenURL, &orig_canOpenURL);
-
             // D: NSBundle 遍历过滤
             cls = objc_getClass("NSBundle");
             hookClass(cls, @selector(allFrameworks), (IMP)new_allFrameworks, &orig_allFrameworks);
@@ -7662,6 +7810,11 @@ hookInst(cls, @selector(systemUptime), (IMP)new_systemUptime, &orig_systemUptime
                 hookClass(cls, @selector(loadedBundles), (IMP)new_loadedBundles, &orig_loadedBundles);
             }
         }
+
+        // 已装 App 只在广告 getInstallList 询问时改口。canOpenURL 平时仍走原来的判断。
+        cls = objc_getClass("UIApplication");
+        hookInst(cls, @selector(canOpenURL:), (IMP)new_canOpenURL, &orig_canOpenURL);
+        bds_install_hook_ad();
 
         // P3: App Group 共享容器隔离
         if (cfgBool(@"spoofAppGroup", NO)) {
