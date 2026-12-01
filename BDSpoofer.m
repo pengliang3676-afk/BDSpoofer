@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.2.03：自检写出广告有没有来问已装 App，以及来问了几次。
 //  12.2.02：每个容器一个路由器地址，跟 Wi-Fi 名字绑在一起。再点一键才换。
 //  12.2.01：广告来问已装 App 时按容器名单回答。微信、支付宝固定已安装，其余主流 App 各容器抽一份。
 //  12.1.02：电量开着按使用降、关掉按待机降，只降不升。充电状态固定报未充电。
@@ -914,6 +915,7 @@ static BDSDiagCounter g_diagWebKitCookie;
 static BDSDiagCounter g_diagBattery;
 static BDSDiagCounter g_diagBaiduTargeted;
 static BDSDiagCounter g_diagBlockLaunchTime;
+static BDSDiagCounter g_diagInstallList;
 
 #define BDS_DIAG_RECORD(counter, state) do { \
     __atomic_fetch_add(&(counter).hits, 1, __ATOMIC_RELAXED); \
@@ -953,7 +955,8 @@ static void bds_diag_reset_all(void) {
         &g_diagBootTime, &g_diagCPU, &g_diagLocation, &g_diagProxy,
         &g_diagStatfs, &g_diagDlopen, &g_diagUbiquity, &g_diagPrivacy,
         &g_diagWebKitCookie,
-        &g_diagBattery, &g_diagBaiduTargeted, &g_diagBlockLaunchTime
+        &g_diagBattery, &g_diagBaiduTargeted, &g_diagBlockLaunchTime,
+        &g_diagInstallList
     };
     for (size_t i = 0; i < sizeof(counters) / sizeof(counters[0]); i++) {
         bds_diag_reset_counter(counters[i]);
@@ -2175,7 +2178,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.2.02）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.2.03）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -4235,10 +4238,38 @@ static void bds_install_hook_ad(void) {
     if (orig_getInstallList) return;
     Class ad = objc_getClass("BaiduMobAdDeviceInfo");
     if (!ad) return;
-    hookClass(ad, @selector(getInstallList:), (IMP)new_getInstallList, &orig_getInstallList);
+    SEL sel = @selector(getInstallList:);
+    if (class_getClassMethod(ad, sel)) {
+        hookClass(ad, sel, (IMP)new_getInstallList, &orig_getInstallList);
+    } else if (class_getInstanceMethod(ad, sel)) {
+        hookInst(ad, sel, (IMP)new_getInstallList, &orig_getInstallList);
+    }
+}
+
+// 广告库可能晚于插件加载。镜像进来时再挂一次，来问才能被数到。
+static volatile int g_installHookQueued = 0;
+static void bds_install_image_cb(const struct mach_header *mh, intptr_t slide) {
+    (void)mh; (void)slide;
+    if (orig_getInstallList) return;
+    if (__sync_lock_test_and_set(&g_installHookQueued, 1)) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __sync_lock_release(&g_installHookQueued);
+        bds_install_hook_ad();
+    });
+}
+static int g_installRetry = 0;
+static void bds_install_retry(void) {
+    if (orig_getInstallList || g_installRetry >= 30) return;
+    g_installRetry++;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        bds_install_hook_ad();
+        bds_install_retry();
+    });
 }
 
 static id new_getInstallList(id self, SEL _cmd, id arg) {
+    BDS_DIAG_RECORD(g_diagInstallList, BDSDiagStateChanged);
     bds_install_ensure();
     NSMutableDictionary *td = NSThread.currentThread.threadDictionary;
     td[@"bdsInstallProbe"] = @YES;
@@ -6128,7 +6159,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.2.02";
+    page.title=@"卐解 12.2.03";
     page.pageSummary=BDSConfigSummary();
     page.summaryProvider=^NSString *{ return BDSConfigSummary(); };
     __weak BDSActionPage *weakPage=page;
@@ -7057,6 +7088,7 @@ static NSDictionary *BDSProfileApplyValues(NSDictionary *device) {
     BDSAppendDiagLine(message, @"隐私权限", &g_diagPrivacy);
     BDSAppendDiagLine(message, @"WebKit Cookie", &g_diagWebKitCookie);
     BDSAppendDiagLine(message, @"电池电量", &g_diagBattery);
+    BDSAppendDiagLine(message, @"已装 App", &g_diagInstallList);
     BDSAppendDiagLine(message, @"启动时间上报拦截", &g_diagBlockLaunchTime);
 
     UIViewController *presenter = BDSTopController();
@@ -7436,7 +7468,14 @@ static NSString *BDSAlignmentSelfCheck(void) {
     bds_install_hook_ad();
     [advanced appendFormat:@"\n已装 App（只在广告来问时使用）：%@", bds_install_summary()];
     if (!orig_getInstallList) {
-        [advanced appendString:@"\n  广告方法未接上"];
+        [advanced appendString:@"\n  广告来问：方法还没出现，看不到有没有在读"];
+    } else {
+        uint64_t asks = bds_diag_load64(&g_diagInstallList.hits);
+        if (asks == 0) {
+            [advanced appendString:@"\n  广告来问：这次打开还没来问"];
+        } else {
+            [advanced appendFormat:@"\n  广告来问：已来问 %llu 次", (unsigned long long)asks];
+        }
     }
 
     message = [message stringByAppendingString:BDSAlignmentSelfCheck()];
@@ -7840,6 +7879,8 @@ hookInst(cls, @selector(systemUptime), (IMP)new_systemUptime, &orig_systemUptime
         cls = objc_getClass("UIApplication");
         hookInst(cls, @selector(canOpenURL:), (IMP)new_canOpenURL, &orig_canOpenURL);
         bds_install_hook_ad();
+        _dyld_register_func_for_add_image(bds_install_image_cb);
+        bds_install_retry();
 
         // P3: App Group 共享容器隔离
         if (cfgBool(@"spoofAppGroup", NO)) {
