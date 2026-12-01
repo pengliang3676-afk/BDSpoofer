@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.1.02：电量开着按使用降、关掉按待机降，只降不升。充电状态固定报未充电。
 //  12.1.01：内存、芯片族、机型另一条口、内核版本按当前机型对齐，自检能看原始和当前。
 //  11.29.15：截屏写入相册，不记编号，不删除。
 //  11.29.14：截屏只截当前页面，不进相册，不记编号，不删除。
@@ -293,12 +294,15 @@ static NSDictionary *BDSDefaultConfig(void) {
             // 时区固定按内地。默认开启，与“语言与地区”一起生效。
             @"spoofTimeZone": @YES,
             @"localTimeZone": @"Asia/Shanghai",
-            // 电池基准值：只有一键基础才换新，重开 App 不跳变。
-            // 0 表示尚未配置，运行时会自行随机一组并存档。
+            // 电池基准值：只有一键基础才换新。0 表示还没抽过。
+            // batterySecondsPerPct 是开着时每掉 1% 的秒数，batteryIdleSecondsPerPct 是关掉时的秒数。
             @"batteryBasePct": @0,
             @"batteryFloorPct": @8,
-            @"batterySecondsPerPct": @180,
+            @"batterySecondsPerPct": @0,
+            @"batteryIdleSecondsPerPct": @0,
             @"batteryBaseTime": @0,
+            @"batteryLastMilli": @0,
+            @"batteryLastTime": @0,
             @"bootTimeOffsetSeconds": @0,
             @"deviceProfileName": @"iPhone SE (3rd generation)",
             @"systemVersion": @"15.4.1",
@@ -1312,96 +1316,198 @@ static NSString *new_systemName(id self, SEL _cmd) {
 
 #pragma mark - 电池电量伪装
 //
-// 用户要求：
-//   状态固定“未充电”（插着电但报未充电，用户明确选择）
-//   电量随时间缓慢下降，但**不能固定区间**
-//
-// 所以：起始值 40~95% 每台各自随机；
-// 下降速度也随机（每 1% 需 100~280 秒）；
-// 下限同样随机（起始值下方 15~45 个点，最低不低于 8%）。
-// 这样 70 台设备的电量轨迹各不相同，不会出现“全部从 85 掉到 65”
-// 这种一眼看得出来的整齐。
-//
-// 完全按“距起始时刻经过的时间”计算，
-// 不依赖定时器或后台线程，结果单调且可重复。
-// 用户要求：重开 App 时电量不能跳变，只有「一键基础」才换一组新参数。
-// 所以基准值（起始电量 / 下限 / 速度 / 基准时刻）都存进配置，
-// 运行时按“距基准时刻经过的时间”算出当前电量 —— 关掉 App 期间的时间同样计入，
-// 重开后接着往下走，不会跳回起始值。
-static volatile float g_fakeBatteryBasePct = -1.0f;   // 基准电量（0~1）
-static float g_batteryFloorPct = 0.08f;               // 下限（0~1）
-static double g_batterySecondsPerPct = 180.0;         // 每掉 1% 需要的秒数
-static CFAbsoluteTime g_batteryBaseTime = 0;          // 基准时刻
-static dispatch_once_t g_batteryOnce;
+// 状态固定未充电。电量只降不升，降到这台自己的下限就停住。
+// 起始 40~95%，下限在起始下方 15~45 个点（不低于 8%），每台各自随机。
+// 极速开着时按使用降，大约每 3~8 分钟掉 1%。关掉或挂起按待机降，大约每 40~90 分钟掉 1%。
+// 只有一键基础（总一键里也包含它）才换一组新的起始电量和两档速度。
+// 电量用万分比记在配置里，重开接着往下走。
+static float g_fakeBatteryBasePct = -1.0f;
+static float g_batteryFloorPct = 0.08f;
+static double g_batterySecondsPerPct = 300.0;
+static double g_batteryIdleSecondsPerPct = 3600.0;
+static float g_batteryLevel = -1.0f;
+static CFAbsoluteTime g_batteryLastTick = 0;
+static long long g_batteryLoadedBaseTime = 0;
+static BOOL g_batteryReady = NO;
+static BOOL g_batteryForeground = NO;
+static NSInteger g_batteryShownPct = -1;
+
+static id bds_battery_sync(void) {
+    static id token;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ token = [NSObject new]; });
+    return token;
+}
+
+static void bds_battery_clamp(void) {
+    if (g_batteryLevel < g_batteryFloorPct) g_batteryLevel = g_batteryFloorPct;
+    if (g_batteryLevel > g_fakeBatteryBasePct) g_batteryLevel = g_fakeBatteryBasePct;
+}
+
+// 进程没在跑的那段，以及挂起超过 3 分钟的那段，都按待机速度扣。
+static void bds_battery_apply(BOOL active) {
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    double gap = now - g_batteryLastTick;
+    if (gap < 0) gap = 0;
+    BOOL useActive = active && gap > 0 && gap <= 180.0;
+    double sp = useActive ? g_batterySecondsPerPct : g_batteryIdleSecondsPerPct;
+    if (sp < 1) sp = useActive ? 300.0 : 3600.0;
+    if (gap > 0) {
+        g_batteryLevel -= (float)(gap / sp / 100.0);
+        bds_battery_clamp();
+    }
+    g_batteryLastTick = now;
+}
+
+static void bds_battery_persist(BOOL force) {
+    long long cfgBase = (long long)cfgInt(@"batteryBaseTime", 0);
+    if (cfgBase > g_batteryLoadedBaseTime) return;
+    NSInteger milli = (NSInteger)lroundf(g_batteryLevel * 10000.0f);
+    if (milli < 0) milli = 0;
+    if (milli > 10000) milli = 10000;
+    NSInteger shown = (NSInteger)lroundf(g_batteryLevel * 100.0f);
+    long long now = (long long)NSDate.date.timeIntervalSince1970;
+    BOOL pctChanged = shown != g_batteryShownPct;
+    if (!force && !pctChanged) return;
+    g_batteryShownPct = shown;
+    saveConfigValues(@{
+        @"batteryBasePct": @((NSInteger)lroundf(g_fakeBatteryBasePct * 100.0f)),
+        @"batteryFloorPct": @((NSInteger)lroundf(g_batteryFloorPct * 100.0f)),
+        @"batterySecondsPerPct": @((NSInteger)lround(g_batterySecondsPerPct)),
+        @"batteryIdleSecondsPerPct": @((NSInteger)lround(g_batteryIdleSecondsPerPct)),
+        @"batteryBaseTime": @(g_batteryLoadedBaseTime),
+        @"batteryLastMilli": @(milli),
+        @"batteryLastTime": @(now),
+    });
+}
+
+static float bds_battery_legacy_level(NSInteger base) {
+    NSInteger fl = cfgInt(@"batteryFloorPct", 8);
+    float floor = (float)MAX(8.0, MIN((double)fl, (double)base)) / 100.0f;
+    NSInteger sp = cfgInt(@"batterySecondsPerPct", 180);
+    double spp = (sp >= 20 && sp <= 3600) ? (double)sp : 180.0;
+    long long bt = (long long)cfgInt(@"batteryBaseTime", 0);
+    if (bt <= 0) bt = (long long)NSDate.date.timeIntervalSince1970;
+    CFAbsoluteTime baseTime = (CFAbsoluteTime)bt - kCFAbsoluteTimeIntervalSince1970;
+    double elapsed = CFAbsoluteTimeGetCurrent() - baseTime;
+    if (elapsed < 0) elapsed = 0;
+    float drop = (float)((NSUInteger)(elapsed / spp));
+    float level = (float)base / 100.0f - drop / 100.0f;
+    if (level < floor) level = floor;
+    if (level > (float)base / 100.0f) level = (float)base / 100.0f;
+    return level;
+}
+
+static void bds_battery_ensure(void) {
+    long long baseTime = (long long)cfgInt(@"batteryBaseTime", 0);
+    if (g_batteryReady && baseTime == g_batteryLoadedBaseTime && baseTime > 0) return;
+
+    NSInteger base = cfgInt(@"batteryBasePct", 0);
+    if (base <= 0) {
+        base = 40 + (NSInteger)arc4random_uniform(56);
+        NSInteger floor = base - (NSInteger)(15 + arc4random_uniform(31));
+        if (floor < 8) floor = 8;
+        NSInteger active = 180 + (NSInteger)arc4random_uniform(301);
+        NSInteger idle = 2400 + (NSInteger)arc4random_uniform(3001);
+        long long now = (long long)NSDate.date.timeIntervalSince1970;
+        g_fakeBatteryBasePct = (float)base / 100.0f;
+        g_batteryFloorPct = (float)floor / 100.0f;
+        g_batterySecondsPerPct = (double)active;
+        g_batteryIdleSecondsPerPct = (double)idle;
+        g_batteryLevel = g_fakeBatteryBasePct;
+        g_batteryLastTick = CFAbsoluteTimeGetCurrent();
+        g_batteryLoadedBaseTime = now;
+        g_batteryReady = YES;
+        bds_battery_persist(YES);
+        return;
+    }
+
+    g_fakeBatteryBasePct = (float)base / 100.0f;
+    NSInteger fl = cfgInt(@"batteryFloorPct", 8);
+    if (fl < 8) fl = 8;
+    if (fl > base) fl = base;
+    g_batteryFloorPct = (float)fl / 100.0f;
+    NSInteger active = cfgInt(@"batterySecondsPerPct", 0);
+    if (active < 180 || active > 480) active = 180 + (NSInteger)arc4random_uniform(301);
+    g_batterySecondsPerPct = (double)active;
+    NSInteger idle = cfgInt(@"batteryIdleSecondsPerPct", 0);
+    if (idle < 2400 || idle > 5400) idle = 2400 + (NSInteger)arc4random_uniform(3001);
+    g_batteryIdleSecondsPerPct = (double)idle;
+
+    NSInteger milli = cfgInt(@"batteryLastMilli", 0);
+    long long lastUnix = (long long)cfgInt(@"batteryLastTime", 0);
+    if (milli > 0 && lastUnix >= baseTime && baseTime > 0) {
+        g_batteryLevel = (float)milli / 10000.0f;
+        g_batteryLastTick = (CFAbsoluteTime)lastUnix - kCFAbsoluteTimeIntervalSince1970;
+    } else {
+        g_batteryLevel = bds_battery_legacy_level(base);
+        g_batteryLastTick = CFAbsoluteTimeGetCurrent();
+    }
+    bds_battery_clamp();
+    bds_battery_apply(NO);
+    g_batteryLoadedBaseTime = baseTime > 0 ? baseTime : (long long)NSDate.date.timeIntervalSince1970;
+    g_batteryReady = YES;
+    bds_battery_persist(YES);
+}
+
+static void bds_battery_schedule(void) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (!cfgBool(@"spoofBattery", NO)) return;
+        @synchronized (bds_battery_sync()) {
+            bds_battery_ensure();
+            if (g_batteryForeground) {
+                bds_battery_apply(YES);
+                bds_battery_persist(YES);
+            }
+        }
+        bds_battery_schedule();
+    });
+}
+
+static void bds_battery_start(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+            [nc addObserverForName:UIApplicationWillResignActiveNotification object:nil
+                             queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+                (void)note;
+                @synchronized (bds_battery_sync()) {
+                    if (!g_batteryReady || !g_batteryForeground) return;
+                    bds_battery_apply(YES);
+                    g_batteryForeground = NO;
+                    bds_battery_persist(YES);
+                }
+            }];
+            [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil
+                             queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+                (void)note;
+                @synchronized (bds_battery_sync()) {
+                    bds_battery_ensure();
+                    if (!g_batteryForeground) bds_battery_apply(NO);
+                    g_batteryForeground = YES;
+                    bds_battery_persist(YES);
+                }
+            }];
+            @synchronized (bds_battery_sync()) {
+                bds_battery_ensure();
+                if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
+                    g_batteryForeground = YES;
+                }
+            }
+            bds_battery_schedule();
+        });
+    });
+}
 
 static float bds_battery_level(void) {
-    dispatch_once(&g_batteryOnce, ^{
-        double base = cfgInt(@"batteryBasePct", 0);
-        if (base <= 0) {
-            // 没配过（老配置或用户手填了 0）：给一组随机值并按当前时刻存档，
-            // 保证本次与后续重开都连续。
-            base = 40 + arc4random_uniform(56);
-            g_batteryFloorPct = (float)(MAX(8.0, base - (15 + arc4random_uniform(31)))) / 100.0f;
-            g_batterySecondsPerPct = 100.0 + (double)arc4random_uniform(181);
-            NSTimeInterval now = NSDate.date.timeIntervalSince1970;
-            NSMutableDictionary *cfg = [g_config mutableCopy] ?: [NSMutableDictionary dictionary];
-            cfg[@"batteryBasePct"] = @((NSInteger)base);
-            cfg[@"batteryFloorPct"] = @((NSInteger)lroundf(g_batteryFloorPct * 100.0f));
-            cfg[@"batterySecondsPerPct"] = @((NSInteger)g_batterySecondsPerPct);
-            cfg[@"batteryBaseTime"] = @((long long)now);
-            if ([BDSConfigForPersistentStorage(cfg) writeToFile:configPath() atomically:YES]) {
-                g_config = [cfg copy];
-            }
-            g_fakeBatteryBasePct = (float)base / 100.0f;
-            g_batteryBaseTime = (CFAbsoluteTime)now - kCFAbsoluteTimeIntervalSince1970;
-        } else {
-            g_fakeBatteryBasePct = (float)base / 100.0f;
-            NSInteger fl = cfgInt(@"batteryFloorPct", 8);
-            g_batteryFloorPct = (float)MAX(1.0, MIN((double)fl, base)) / 100.0f;
-            NSInteger sp = cfgInt(@"batterySecondsPerPct", 180);
-            g_batterySecondsPerPct = (sp >= 20 && sp <= 3600) ? (double)sp : 180.0;
-            long long bt = (long long)cfgInt(@"batteryBaseTime", 0);
-            if (bt <= 0) bt = (long long)NSDate.date.timeIntervalSince1970;
-            g_batteryBaseTime = (CFAbsoluteTime)bt - kCFAbsoluteTimeIntervalSince1970;
-        }
-    });
-    double elapsed = CFAbsoluteTimeGetCurrent() - g_batteryBaseTime;
-    if (elapsed < 0) elapsed = 0;
-    float drop = (float)((NSUInteger)(elapsed / g_batterySecondsPerPct));
-    float level = g_fakeBatteryBasePct - drop / 100.0f;
-    // 自动充电：电量掉到下限时，本次冷启动 70% 概率模拟“充过电”，
-    // 电量跳回 80~100%、基准时刻重置，之后继续缓慢下降。
-    // 决策每次启动只做一次，避免同一次运行内反复随机。
-    // batteryState 保持 Unplugged：充满后刚拔掉充电器，电量满、状态未充电，合理。
-    static BOOL chargeDecisionMade = NO;
-    static BOOL shouldCharge = NO;
-    if (!chargeDecisionMade) {
-        shouldCharge = (arc4random_uniform(100) < 70);
-        chargeDecisionMade = YES;
+    @synchronized (bds_battery_sync()) {
+        bds_battery_ensure();
+        bds_battery_apply(g_batteryForeground);
+        bds_battery_persist(NO);
+        return g_batteryLevel;
     }
-    if (level <= g_batteryFloorPct && shouldCharge) {
-        NSInteger newBase = 80 + arc4random_uniform(21);       // 80~100
-        NSInteger newFloor = newBase - (15 + arc4random_uniform(31));
-        if (newFloor < 8) newFloor = 8;
-        NSInteger newSp = 100 + arc4random_uniform(181);       // 每 1% 需 100~280 秒
-        NSTimeInterval now = NSDate.date.timeIntervalSince1970;
-        NSMutableDictionary *cfg = [g_config mutableCopy] ?: [NSMutableDictionary dictionary];
-        cfg[@"batteryBasePct"] = @(newBase);
-        cfg[@"batteryFloorPct"] = @(newFloor);
-        cfg[@"batterySecondsPerPct"] = @(newSp);
-        cfg[@"batteryBaseTime"] = @((long long)now);
-        if ([BDSConfigForPersistentStorage(cfg) writeToFile:configPath() atomically:YES]) {
-            g_config = [cfg copy];
-        }
-        g_fakeBatteryBasePct = (float)newBase / 100.0f;
-        g_batteryFloorPct = (float)newFloor / 100.0f;
-        g_batterySecondsPerPct = (double)newSp;
-        g_batteryBaseTime = (CFAbsoluteTime)now - kCFAbsoluteTimeIntervalSince1970;
-        level = g_fakeBatteryBasePct;
-    }
-    if (level < g_batteryFloorPct) level = g_batteryFloorPct;
-    if (level > g_fakeBatteryBasePct) level = g_fakeBatteryBasePct;
-    return level;
 }
 static IMP orig_batteryLevel = NULL;
 static float new_batteryLevel(id self, SEL _cmd) {
@@ -2059,7 +2165,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.1.01）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.1.02）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -4561,28 +4667,23 @@ static CFDictionaryRef bds_my_IOPSGetPowerSourceDescription(CFTypeRef blob, CFTy
     if (![(__bridge id)orig isKindOfClass:NSDictionary.class]) return orig;
     // 严格遵守 CF 的 Get 规则：这个 API 返回的对象调用方不拥有。
     // 直接把 NSMutableDictionary 桥接出去会带 +1 引用，可能导致泄漏或过度释放；
-    // 所以用 CFDictionaryCreateCopy 造一份新对象，再用 CFBridgingRelease 交给 ARC，
-    // 最终返回的是一个“不拥有”的引用，与 API 约定一致。
+    // 所以用 CFDictionaryCreateCopy 造一份新对象，再 CFAutorelease 交出去。
     NSMutableDictionary *d = [(__bridge NSDictionary *)orig mutableCopy];
     NSInteger pct = (NSInteger)lroundf(bds_battery_level() * 100.0f);
     if (pct < 1) pct = 1;
     if (pct > 100) pct = 100;
     d[@"Current Capacity"] = @(pct);
     d[@"Max Capacity"] = @100;
-    d[@"Is Charging"] = @NO;                 // 用户要求固定“未充电”
+    d[@"Is Charging"] = @NO;
     d[@"Is Charged"] = @NO;
-    d[@"Power Source State"] = @"Battery Power";   // 与未充电保持一致
-    // 剩余可用时间：按当前电量粗估，避免出现“满电却 0 分钟”这种矛盾
+    d[@"External Connected"] = @NO;
+    d[@"Power Source State"] = @"Battery Power";
     d[@"Time to Empty"] = @(pct * 6 * 60);
     [d removeObjectForKey:@"Time to Full Charge"];
-    // 所有权处理：CFDictionaryCreateCopy 得到的是 +1 引用，而
-    // IOPSGetPowerSourceDescription 按 CF 的 Get 规则应返回“不拥有”的引用。
-    // ARC 下 CFRelease 会把这 +1 归还给 ARC，返回值因此仍是 +0，
-    // 对象由当前 autorelease pool 保证在调用方使用期间存活。
+    // Get 规则返回的是调用方不拥有的引用。CFAutorelease 让它活到当前自动释放池结束。
     CFDictionaryRef out = CFDictionaryCreateCopy(kCFAllocatorDefault, (__bridge CFDictionaryRef)d);
     if (!out) return orig;
-    CFRelease(out);
-    return out;
+    return CFAutorelease(out);
 }
 
 #pragma mark - P8: 代理/VPN 检测绕过（fishhook）
@@ -5340,17 +5441,23 @@ static NSMutableDictionary *BDSRandomBaseValuesForPair(NSDictionary *device,
     // 返回伪造值，留空则返回 NULL。配一个常见名字，让结果更像普通用户。
     values[@"wifiSSID"] = BDSRandomCommonSSID();
     [values addEntriesFromDictionary:BDSRandomCarrierValues()];
-    // 电池：只有一键基础才换新参数（用户要求重开 App 不跳变）。
-    // 起始 40~95%、下限在起始值下方 15~45 个点（不低于 8%）、每 1% 需 100~280 秒，
-    // 基准时刻取“现在”，所以换完就从这个电量开始往下走。
+    // 电池：只有一键基础才换新。总一键会走到这里。
+    // 起始 40~95%，下限在起始下方 15~45 个点（不低于 8%）。
+    // 开着每 1% 用 180~480 秒，关掉每 1% 用 2400~5400 秒。时间从这次点击重算。
     {
         NSUInteger basePct = 40 + arc4random_uniform(56);
         NSInteger floorPct = (NSInteger)basePct - (NSInteger)(15 + arc4random_uniform(31));
         if (floorPct < 8) floorPct = 8;
+        NSInteger activeSp = 180 + (NSInteger)arc4random_uniform(301);
+        NSInteger idleSp = 2400 + (NSInteger)arc4random_uniform(3001);
+        long long now = (long long)NSDate.date.timeIntervalSince1970;
         values[@"batteryBasePct"] = @(basePct);
         values[@"batteryFloorPct"] = @(floorPct);
-        values[@"batterySecondsPerPct"] = @(100 + arc4random_uniform(181));
-        values[@"batteryBaseTime"] = @((long long)NSDate.date.timeIntervalSince1970);
+        values[@"batterySecondsPerPct"] = @(activeSp);
+        values[@"batteryIdleSecondsPerPct"] = @(idleSp);
+        values[@"batteryBaseTime"] = @(now);
+        values[@"batteryLastMilli"] = @((NSInteger)basePct * 100);
+        values[@"batteryLastTime"] = @(now);
     }
     return values;
 }
@@ -5858,7 +5965,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.1.01";
+    page.title=@"卐解 12.1.02";
     page.pageSummary=BDSConfigSummary();
     page.summaryProvider=^NSString *{ return BDSConfigSummary(); };
     __weak BDSActionPage *weakPage=page;
@@ -7141,12 +7248,19 @@ static NSString *BDSAlignmentSelfCheck(void) {
     [advanced appendFormat:@"\nWebKit Cookie：%@", cfgBool(@"spoofWebKitCookie", NO) ? @"开" : @"关"];
     [advanced appendFormat:@"\n电池电量：%@", cfgBool(@"spoofBattery", NO) ? @"开" : @"关"];
     if (cfgBool(@"spoofBattery", NO)) {
-        // 直接取当前值（随时间递减）。
-        // 不能在这里重复 dispatch_once 初始化，那会把已算好的起始值覆盖成固定值。
         float level = bds_battery_level();
-        if (level >= 0) {
-            [advanced appendFormat:@"\n  当前返回：%.0f%%（开机起缓慢下降）", level * 100];
+        NSInteger shown = (NSInteger)lroundf(level * 100.0f);
+        NSInteger base = cfgInt(@"batteryBasePct", 0);
+        NSInteger floor = cfgInt(@"batteryFloorPct", 8);
+        NSInteger active = cfgInt(@"batterySecondsPerPct", 0);
+        NSInteger idle = cfgInt(@"batteryIdleSecondsPerPct", 0);
+        [advanced appendFormat:@"\n  当前 %ld%%，起始 %ld%%，下限 %ld%%",
+            (long)shown, (long)base, (long)floor];
+        if (active > 0 && idle > 0) {
+            [advanced appendFormat:@"\n  从这次一键开始降。开着大约每 %ld 分钟掉 1%%，关掉大约每 %ld 分钟掉 1%%",
+                (long)((active + 30) / 60), (long)((idle + 30) / 60)];
         }
+        [advanced appendString:@"\n  充电状态：未充电"];
     }
 
     message = [message stringByAppendingString:BDSAlignmentSelfCheck()];
@@ -7435,6 +7549,7 @@ static void bds_initialize() {
             hookInst(cls, @selector(batteryLevel), (IMP)new_batteryLevel, &orig_batteryLevel);
             hookInst(cls, @selector(batteryState), (IMP)new_batteryState, &orig_batteryState);
             hookInst(cls, @selector(batteryMonitoringEnabled), (IMP)new_batteryMonitoringEnabled, &orig_batteryMonitoringEnabled);
+            bds_battery_start();
         }
 
         if (basicEnabled && cfgBool(@"spoofAdvertisingIdentifiers", NO)) {

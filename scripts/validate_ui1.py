@@ -43,7 +43,7 @@ assert 'closeApp' not in manager and 'NSSelectorFromString(@"suspend")' not in m
 assert 'config[@"deviceProfileName"] ?: config[@"hwMachine"]' in manager
 assert 'config[@"targetedDeviceProfileName"] ?: config[@"targetedHwMachine"]' in manager
 assert 'NSString *currentSuffix = @"（当前）"' in manager and 'UIColor.systemRedColor' in manager
-assert 'page.title=@"卐解 12.1.01"' in plugin
+assert 'page.title=@"卐解 12.1.02"' in plugin
 assert 'hw.memsize' in plugin and 'hw.cpufamily' in plugin and 'MGCopyAnswer' in plugin
 assert 'ProductType' in plugin and 'HWModelStr' in plugin and 'kern.osrelease' in plugin
 assert 'BDSAlignmentSelfCheck' in plugin
@@ -79,8 +79,8 @@ assert 'y_mission_withdraw' in blocker and 'c_pv_withdraw' in blocker
 assert 'BDSInstallCashTelemetryBlocking();' in plugin
 assert plugin.count('loadConfig();') >= 3
 assert '0.50' not in release and '触发风控' not in release
-assert 'BDSpoofer_1.8.1_UI1.3_12.1.01.dylib' in build and 'UI1.1.dylib' not in build
-assert 'BDSpooferCraneManager_1.0.3-ui1_12.1.01_RootHide.deb' in build
+assert 'BDSpoofer_1.8.1_UI1.3_12.1.02.dylib' in build and 'UI1.1.dylib' not in build
+assert 'BDSpooferCraneManager_1.0.3-ui1_12.1.02_RootHide.deb' in build
 assert 'bds_cuidPurgeMTJPasteboard' in plugin and 'com.baidu.mtj.pasteboard.cuid.name' in plugin and 'setItems:@[]' in plugin
 # 10.27.04：CUID 隔离改为 X 面板单独控制（总开关 + 5 子开关）；M 一键基础不自动开
 assert '@"key":@"cuidIsolation"' in policy and '设备标识(CUID)隔离' in policy
@@ -97,7 +97,7 @@ assert 'cfgBool(@"cuidIsolation", NO) || !bds_cuidSlotChildActive(slot) || !orig
 assert 'BDSLoginDeviceDict' in plugin and 'ssologin' in plugin
 assert 'BDSPassEncryptedDi' in plugin and 'deviceInfoForLogin' in plugin
 assert 'BDSPassEnsureDVIF' in plugin and 'bds_my_uname' in plugin and '{"uname"' in plugin
-assert 'self.title = @"卍解 12.1.01"' in manager
+assert 'self.title = @"卍解 12.1.02"' in manager
 assert '[verified isEqualToDictionary:config]' in manager
 assert 'targetedScreenHwMachine' in plugin and 'targetedScreenHwMachine' in manager
 def function(text,name):
@@ -171,7 +171,7 @@ for name in ['bds_my_stat','bds_my_lstat','bds_my_access','bds_my_fopen','bds_my
     assert strip_guards(plugin,name)==strip_guards(base,name),name
 for path in ['bdspoofer_config.plist','CraneManager/Info.plist','CraneManager/BDSCraneManager.entitlements','CraneManager/BDSCraneManager.libSandy.plist']:plistlib.loads((root/path).read_bytes())
 manager_info=plistlib.loads((root/'CraneManager/Info.plist').read_bytes())
-assert manager_info['CFBundleVersion']=='12.1.01' and manager_info['CFBundleShortVersionString']=='1.0.3-12.1.01'
+assert manager_info['CFBundleVersion']=='12.1.02' and manager_info['CFBundleShortVersionString']=='1.0.3-12.1.02'
 assert 'CPU iPhone OS ' in plugin and 'setCustomUserAgent:' in plugin
 assert 'if (hw.length && f.count > 3) f[3] = hw;' in plugin
 assert 'if (sv.length && f.count > 4) f[4] = sv;' in plugin
@@ -320,14 +320,17 @@ assert 'realTimeZone' in plugin and 'currentTimeZone' in plugin
 assert 'realSSID' in plugin and 'currentSSID' in plugin
 assert 'realLocalIP' in plugin and 'currentLocalIP' in plugin
 
-# 10.01.01 电池：状态固定“未充电”，电量随时间缓慢下降且**区间/速度/下限全随机**
-# （用户明确要求：不能每台都 85->65）
+# 电池：状态固定未充电。开着按使用降，关掉按待机降，只降不升。
 assert 'static float bds_battery_level(void)' in plugin
 assert 'g_batteryFloor' in plugin and 'g_batterySecondsPerPct' in plugin
+assert 'g_batteryIdleSecondsPerPct' in plugin
 assert 'return 1; // UIDeviceBatteryStateUnplugged' in plugin
 assert 'arc4random_uniform(56)' in plugin, '起始值必须随机'
-assert 'arc4random_uniform(181)' in plugin, '下降速度必须随机'
+assert 'arc4random_uniform(301)' in plugin, '使用速度必须随机'
+assert 'arc4random_uniform(3001)' in plugin, '待机速度必须随机'
 assert 'arc4random_uniform(31)' in plugin, '下限跨度必须随机'
+assert 'shouldCharge' not in plugin
+assert 'External Connected' in plugin
 # 旧的“固定 30~85% 且永不变化”逻辑必须已清除
 assert plugin.count('0.30f + (float)(arc4random_uniform(56))') == 0
 # batteryMonitoringEnabled 前置属性必须一起钩
@@ -341,6 +344,7 @@ assert 'UIDeviceBatteryStateCharging' not in plugin
 # 重开 App 不得跳变：基准值必须来自配置，只有一键基础才换新
 assert 'batteryBasePct' in plugin and 'batteryBaseTime' in plugin
 assert 'batteryFloorPct' in plugin and 'batterySecondsPerPct' in plugin
+assert 'batteryIdleSecondsPerPct' in plugin and 'batteryLastMilli' in plugin
 assert 'values[@"batteryBasePct"]' in plugin, '一键基础必须写入电池基准'
 assert '@"batteryBasePct": @0' in plugin, '默认配置需含电池基准键'
 assert 'kCFAbsoluteTimeIntervalSince1970' in plugin, '基准时刻需换算成 CFAbsoluteTime'
@@ -407,4 +411,4 @@ sync=function(plugin,'BDSBaiduScreenSyncValues')
 for bad in ['spoofBaiduTargetedModel','spoofBaiduTargetedSystem',
             'spoofBaiduTargetedPush','spoofBaiduTargeted"']:
     assert bad not in sync, bad
-print('PASS UI1.3 12.1.01: orange total random keeps the three separate random buttons, four rare actions are two rows, runtime switch honored by the cash blocker, X/M advanced-random parity, SE2 out of the random pool, boundary-matched dlopen paths, measured C-hook self-check, 9 baseline jailbreak functions unchanged')
+print('PASS UI1.3 12.1.02: orange total random keeps the three separate random buttons, four rare actions are two rows, runtime switch honored by the cash blocker, X/M advanced-random parity, SE2 out of the random pool, boundary-matched dlopen paths, measured C-hook self-check, 9 baseline jailbreak functions unchanged')
