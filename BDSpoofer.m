@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.1.01：内存、芯片族、机型另一条口、内核版本按当前机型对齐，自检能看原始和当前。
 //  11.29.15：截屏写入相册，不记编号，不删除。
 //  11.29.14：截屏只截当前页面，不进相册，不记编号，不删除。
 //  11.29.13：在这张照片自己的相册库里，把它标进最近删除。
@@ -208,10 +209,16 @@ static char g_wifiSSID[64] = "";
 // 伪造的启动时间（constructor 中初始化为当前时间减去随机 1-7 天）
 static struct timeval g_fakeBootTime = {0, 0};
 
-// 当前支持的 A11-A15 设备均为 6 个物理 CPU 核心。
+// 当前机型池都是 6 核。芯片族按机型另填，0 表示这款还没有收录，不改真机值。
 static int g_fakeNcpu = 6;
 static int g_fakePhysicalCPU = 6;
 static int g_fakeActiveCPU = 6;
+static uint32_t g_fakeCPUFamily = 0;
+static char g_cpuPlatform[16] = "";
+static char g_kernOSRelease[32] = "";
+static char g_unameVersion[160] = "";
+static uint64_t g_fakeMemBytes = 4096ULL * 1024ULL * 1024ULL;
+static int g_spoofMemC = 0;
 
 // 磁盘大小（字节），C hook 使用，constructor 和 saveConfigValues 中更新
 static long long g_fakeDiskSizeBytes = 64LL * 1024 * 1024 * 1024;
@@ -338,6 +345,7 @@ static BOOL BDSHasEnabledCHookFeature(void) {
            cfgBool(@"spoofLocalIP", NO) ||
            cfgBool(@"spoofBootTime", NO) ||
            cfgBool(@"spoofCPU", NO) ||
+           cfgBool(@"spoofProcessHardware", NO) ||
            cfgBool(@"spoofProxyDetection", YES) ||
            cfgBool(@"spoofStatfs", NO) ||
            cfgBool(@"spoofDlopen", NO);
@@ -449,12 +457,60 @@ static double bds_boot_consistency_delta(NSTimeInterval *outFakeUp,
     return fabs(fakeUp - fromBoot);
 }
 
+static int bds_darwin_major(const char *iosVersion) {
+    int major = 0;
+    if (!iosVersion || sscanf(iosVersion, "%d", &major) != 1) return 0;
+    if (major >= 15 && major <= 18) return major + 6;
+    if (major == 26) return 25;
+    if (major == 27) return 26;
+    return 0;
+}
+
+static void bds_apply_machine_chip(const char *machine) {
+    g_fakeCPUFamily = 0;
+    g_cpuPlatform[0] = '\0';
+    const char *platform = NULL;
+    if (!machine || !machine[0]) return;
+    if (strncmp(machine, "iPhone12,", 9) == 0) {
+        g_fakeCPUFamily = 0x462504d2u; platform = "T8030";
+    } else if (strncmp(machine, "iPhone13,", 9) == 0) {
+        g_fakeCPUFamily = 0x1b588bb3u; platform = "T8101";
+    } else if (strncmp(machine, "iPhone14,", 9) == 0) {
+        g_fakeCPUFamily = 0xda33d83du; platform = "T8110";
+    } else if (strncmp(machine, "iPhone15,", 9) == 0) {
+        g_fakeCPUFamily = 0x8765edeau; platform = "T8120";
+    } else if (strncmp(machine, "iPhone16,", 9) == 0) {
+        g_fakeCPUFamily = 0x2876f5b5u; platform = "T8130";
+    } else if (strncmp(machine, "iPhone17,1", 10) == 0 || strncmp(machine, "iPhone17,2", 10) == 0) {
+        g_fakeCPUFamily = 0x75d4acb9u; platform = "T8142";
+    } else if (strncmp(machine, "iPhone17,", 9) == 0) {
+        g_fakeCPUFamily = 0x204526d0u; platform = "T8140";
+    }
+    if (platform) snprintf(g_cpuPlatform, sizeof(g_cpuPlatform), "%s", platform);
+}
+
 static void bds_update_c_cache(void) {
     NSString *v;
     v = cfgStr(@"hwMachine", @"iPhone14,6");
     snprintf(g_hwMachine, sizeof(g_hwMachine), "%s", v.UTF8String);
+    bds_apply_machine_chip(g_hwMachine);
     v = cfgStr(@"hwModel", @"D49AP");
     snprintf(g_hwModel, sizeof(g_hwModel), "%s", v.UTF8String);
+    g_fakeMemBytes = (uint64_t)cfgInt(@"memorySize", 4096) * 1024ULL * 1024ULL;
+    int darwin = bds_darwin_major(cfgStr(@"systemVersion", @"15.4.1").UTF8String);
+    if (darwin > 0) {
+        snprintf(g_kernOSRelease, sizeof(g_kernOSRelease), "%d.0.0", darwin);
+        if (g_cpuPlatform[0]) {
+            snprintf(g_unameVersion, sizeof(g_unameVersion),
+                     "Darwin Kernel Version %d.0.0: root:xnu/RELEASE_ARM64_%s", darwin, g_cpuPlatform);
+        } else {
+            snprintf(g_unameVersion, sizeof(g_unameVersion),
+                     "Darwin Kernel Version %d.0.0: root:xnu/RELEASE_ARM64", darwin);
+        }
+    } else {
+        g_kernOSRelease[0] = '\0';
+        g_unameVersion[0] = '\0';
+    }
     v = cfgStr(@"kernOSVersion", @"19E258");
     snprintf(g_kernOSVersion, sizeof(g_kernOSVersion), "%s", v.UTF8String);
     v = cfgStr(@"kernHostname", @"iPhone");
@@ -787,6 +843,7 @@ static BOOL saveConfigValues(NSDictionary *values) {
         BDS_ATOMIC_SET(g_spoofProxyC, cfgBool(@"spoofProxyDetection", YES) ? 1 : 0);
         BDS_ATOMIC_SET(g_spoofBootTimeC, cfgBool(@"spoofBootTime", NO) ? 1 : 0);
         BDS_ATOMIC_SET(g_spoofCPUC, cfgBool(@"spoofCPU", NO) ? 1 : 0);
+        BDS_ATOMIC_SET(g_spoofMemC, (cfgBool(@"enabled", NO) && cfgBool(@"spoofProcessHardware", NO)) ? 1 : 0);
         BDS_ATOMIC_SET(g_spoofStatfsC, cfgBool(@"spoofStatfs", NO) ? 1 : 0);
         BDS_ATOMIC_SET(g_spoofDlopenC, cfgBool(@"spoofDlopen", NO) ? 1 : 0);
         if (values[@"blockStatCashTelemetry"] && bds_push_cash_switch) {
@@ -2002,7 +2059,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v11.29.15）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.1.01）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -3305,6 +3362,8 @@ static int bds_my_sysctlbyname(const char *name, void *oldp, size_t *oldlenp,
             fakeStr = g_hwModel;
         } else if (strcmp(name, "kern.osversion") == 0) {
             fakeStr = g_kernOSVersion;
+        } else if (strcmp(name, "kern.osrelease") == 0 && g_kernOSRelease[0]) {
+            fakeStr = g_kernOSRelease;
         } else if (strcmp(name, "kern.hostname") == 0) {
             fakeStr = g_kernHostname;
         }
@@ -3323,6 +3382,23 @@ static int bds_my_sysctlbyname(const char *name, void *oldp, size_t *oldlenp,
             return -1;
         }
         memcpy(oldp, fakeStr, fakeLen);
+        *oldlenp = fakeLen;
+        return 0;
+    }
+
+    if (BDS_ATOMIC_GET(g_spoofMemC) && strcmp(name, "hw.memsize") == 0 && g_fakeMemBytes > 0) {
+        BDS_DIAG_RECORD(g_diagSysctl, BDSDiagStateChanged);
+        size_t fakeLen = sizeof(g_fakeMemBytes);
+        if (oldp == NULL) {
+            if (oldlenp) *oldlenp = fakeLen;
+            return 0;
+        }
+        if (*oldlenp < fakeLen) {
+            *oldlenp = fakeLen;
+            errno = ENOMEM;
+            return -1;
+        }
+        memcpy(oldp, &g_fakeMemBytes, fakeLen);
         *oldlenp = fakeLen;
         return 0;
     }
@@ -3355,6 +3431,21 @@ static int bds_my_sysctlbyname(const char *name, void *oldp, size_t *oldlenp,
             fakeInt = g_fakeActiveCPU; isCPUKey = 1;
         } else if (strcmp(name, "hw.physicalcpu") == 0) {
             fakeInt = g_fakePhysicalCPU; isCPUKey = 1;
+        } else if (strcmp(name, "hw.cpufamily") == 0 && g_fakeCPUFamily != 0) {
+            BDS_DIAG_RECORD(g_diagCPU, BDSDiagStateChanged);
+            size_t fakeLen = sizeof(g_fakeCPUFamily);
+            if (oldp == NULL) {
+                if (oldlenp) *oldlenp = fakeLen;
+                return 0;
+            }
+            if (*oldlenp < fakeLen) {
+                *oldlenp = fakeLen;
+                errno = ENOMEM;
+                return -1;
+            }
+            memcpy(oldp, &g_fakeCPUFamily, fakeLen);
+            *oldlenp = fakeLen;
+            return 0;
         }
         if (isCPUKey) {
             BDS_DIAG_RECORD(g_diagCPU, BDSDiagStateChanged);
@@ -3388,6 +3479,16 @@ static int bds_my_uname(struct utsname *buf) {
     size_t n = sizeof(buf->machine);
     strncpy(buf->machine, g_hwMachine, n - 1);
     buf->machine[n - 1] = '\0';
+    if (g_kernOSRelease[0]) {
+        size_t rn = sizeof(buf->release);
+        strncpy(buf->release, g_kernOSRelease, rn - 1);
+        buf->release[rn - 1] = '\0';
+    }
+    if (g_unameVersion[0]) {
+        size_t vn = sizeof(buf->version);
+        strncpy(buf->version, g_unameVersion, vn - 1);
+        buf->version[vn - 1] = '\0';
+    }
     return r;
 }
 
@@ -4657,14 +4758,53 @@ static int bds_my_dlopen_preflight(const char *path) {
 
 #pragma mark - C 函数 hook 安装（fishhook）
 
+static CFTypeRef (*orig_MGCopyAnswer)(CFStringRef) = NULL;
+static CFTypeRef (*orig_MGCopyAnswerWithError)(CFStringRef, int *) = NULL;
+
+static CFStringRef bds_mg_override(CFStringRef key) {
+    if (!key || CFGetTypeID(key) != CFStringGetTypeID()) return NULL;
+    if (!BDS_ATOMIC_GET(g_enabledC) || !BDS_ATOMIC_GET(g_spoofSysctlC)) return NULL;
+    const char *value = NULL;
+    if (CFStringCompare(key, CFSTR("ProductType"), 0) == kCFCompareEqualTo) value = g_hwMachine;
+    else if (CFStringCompare(key, CFSTR("HWModelStr"), 0) == kCFCompareEqualTo) value = g_hwModel;
+    if (!value || !value[0]) return NULL;
+    return CFStringCreateWithCString(NULL, value, kCFStringEncodingUTF8);
+}
+
+static CFTypeRef bds_my_MGCopyAnswer(CFStringRef key) {
+    CFStringRef replaced = bds_mg_override(key);
+    if (replaced) {
+        BDS_DIAG_RECORD(g_diagSysctl, BDSDiagStateChanged);
+        return replaced;
+    }
+    if (!orig_MGCopyAnswer) return NULL;
+    BDS_DIAG_RECORD(g_diagSysctl, BDSDiagStatePassed);
+    return orig_MGCopyAnswer(key);
+}
+
+static CFTypeRef bds_my_MGCopyAnswerWithError(CFStringRef key, int *error) {
+    CFStringRef replaced = bds_mg_override(key);
+    if (replaced) {
+        BDS_DIAG_RECORD(g_diagSysctl, BDSDiagStateChanged);
+        if (error) *error = 0;
+        return replaced;
+    }
+    if (!orig_MGCopyAnswerWithError) return NULL;
+    BDS_DIAG_RECORD(g_diagSysctl, BDSDiagStatePassed);
+    return orig_MGCopyAnswerWithError(key, error);
+}
+
 static void installCHooks(void) {
     // IOKit 的电源接口只有在 IOKit.framework 已加载时才存在于符号表里。
     // 显式加载一次，保证下面的 rebinding 一定能找到它（否则钩子会静默失效）。
     // 此时我们自己的 dlopen 钩子还没装好，所以这里就是系统实现。
     dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW);
+    dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_LAZY);
     struct bds_rebinding rebindings[] = {
         {"sysctlbyname", (void *)bds_my_sysctlbyname, (void **)&orig_sysctlbyname},
         {"uname", (void *)bds_my_uname, (void **)&orig_uname},
+        {"MGCopyAnswer", (void *)bds_my_MGCopyAnswer, (void **)&orig_MGCopyAnswer},
+        {"MGCopyAnswerWithError", (void *)bds_my_MGCopyAnswerWithError, (void **)&orig_MGCopyAnswerWithError},
         {"SecItemCopyMatching", (void *)bds_my_SecItemCopyMatching, (void **)&orig_SecItemCopyMatching},
         {"_dyld_get_image_name", (void *)bds_my_dyld_get_image_name, (void **)&orig_dyld_get_image_name},
         {"stat", (void *)bds_my_stat, (void **)&orig_stat},
@@ -5718,7 +5858,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 11.29.15";
+    page.title=@"卐解 12.1.01";
     page.pageSummary=BDSConfigSummary();
     page.summaryProvider=^NSString *{ return BDSConfigSummary(); };
     __weak BDSActionPage *weakPage=page;
@@ -6670,6 +6810,87 @@ static NSDictionary *BDSProfileApplyValues(NSDictionary *device) {
     [presenter presentViewController:alert animated:YES completion:nil];
 }
 
+static NSString *bds_sysctl_text(int (*fn)(const char *, void *, size_t *, void *, size_t), const char *name) {
+    if (!fn) return @"(未接上)";
+    char buf[256];
+    memset(buf, 0, sizeof(buf));
+    size_t len = sizeof(buf);
+    if (fn(name, buf, &len, NULL, 0) != 0 || !buf[0]) return @"(读不到)";
+    return [NSString stringWithUTF8String:buf] ?: @"(读不到)";
+}
+
+static NSString *bds_sysctl_mem_mb(int (*fn)(const char *, void *, size_t *, void *, size_t)) {
+    if (!fn) return @"(未接上)";
+    uint64_t bytes = 0;
+    size_t len = sizeof(bytes);
+    if (fn("hw.memsize", &bytes, &len, NULL, 0) != 0) return @"(读不到)";
+    return [NSString stringWithFormat:@"%llu MB", (unsigned long long)(bytes / (1024ULL * 1024ULL))];
+}
+
+static NSString *bds_sysctl_family(int (*fn)(const char *, void *, size_t *, void *, size_t)) {
+    if (!fn) return @"(未接上)";
+    uint32_t family = 0;
+    size_t len = sizeof(family);
+    if (fn("hw.cpufamily", &family, &len, NULL, 0) != 0) return @"(读不到)";
+    return [NSString stringWithFormat:@"0x%08x", family];
+}
+
+static NSString *bds_mg_text(CFTypeRef (*fn)(CFStringRef), CFStringRef key) {
+    if (!fn) return @"(未接上)";
+    CFTypeRef value = fn(key);
+    if (!value) return @"(读不到)";
+    NSString *text = @"(非文本)";
+    if (CFGetTypeID(value) == CFStringGetTypeID()) text = [(__bridge NSString *)value copy];
+    CFRelease(value);
+    return text;
+}
+
+static void bds_align_row(NSMutableString *text, NSString *title, NSString *original, NSString *expected, NSString *current) {
+    NSString *effect = @"否";
+    if ([current isEqualToString:@"(未接上)"] || [current isEqualToString:@"(读不到)"] ||
+        [original isEqualToString:@"(未接上)"]) effect = @"未接上";
+    else if ([expected isEqualToString:@"保持真机"]) effect = [current isEqualToString:original] ? @"是（保持真机）" : @"否";
+    else if (expected.length && [current isEqualToString:expected]) effect = @"是";
+    [text appendFormat:@"\n%@\n原始 %@\n配置 %@\n当前 %@\n生效 %@", title, original, expected, current, effect];
+}
+
+static NSString *BDSAlignmentSelfCheck(void) {
+    NSMutableString *text = [NSMutableString stringWithString:@"\n\n--- 机型对齐（原始是这台手机，当前是插件交给 App 的值）---"];
+    NSString *memExpected = [NSString stringWithFormat:@"%ld MB", (long)cfgInt(@"memorySize", 4096)];
+    bds_align_row(text, @"内存 hw.memsize",
+                  bds_sysctl_mem_mb(orig_sysctlbyname), memExpected, bds_sysctl_mem_mb(sysctlbyname));
+    NSString *familyExpected = g_fakeCPUFamily
+        ? [NSString stringWithFormat:@"0x%08x", g_fakeCPUFamily] : @"保持真机";
+    bds_align_row(text, @"芯片 hw.cpufamily",
+                  bds_sysctl_family(orig_sysctlbyname), familyExpected, bds_sysctl_family(sysctlbyname));
+    bds_align_row(text, @"机型 ProductType",
+                  bds_mg_text(orig_MGCopyAnswer, CFSTR("ProductType")),
+                  [NSString stringWithUTF8String:g_hwMachine] ?: @"",
+                  bds_mg_text(bds_my_MGCopyAnswer, CFSTR("ProductType")));
+    bds_align_row(text, @"主板 HWModelStr",
+                  bds_mg_text(orig_MGCopyAnswer, CFSTR("HWModelStr")),
+                  [NSString stringWithUTF8String:g_hwModel] ?: @"",
+                  bds_mg_text(bds_my_MGCopyAnswer, CFSTR("HWModelStr")));
+    NSString *releaseExpected = g_kernOSRelease[0] ? [NSString stringWithUTF8String:g_kernOSRelease] : @"保持真机";
+    bds_align_row(text, @"内核 kern.osrelease",
+                  bds_sysctl_text(orig_sysctlbyname, "kern.osrelease"),
+                  releaseExpected,
+                  bds_sysctl_text(sysctlbyname, "kern.osrelease"));
+    NSString *realUname = @"(未接上)";
+    NSString *currentUname = @"(未接上)";
+    if (orig_uname) {
+        struct utsname realName;
+        memset(&realName, 0, sizeof(realName));
+        if (orig_uname(&realName) == 0) realUname = [NSString stringWithUTF8String:realName.version] ?: @"(读不到)";
+    }
+    struct utsname nowName;
+    memset(&nowName, 0, sizeof(nowName));
+    if (uname(&nowName) == 0) currentUname = [NSString stringWithUTF8String:nowName.version] ?: @"(读不到)";
+    NSString *versionExpected = g_unameVersion[0] ? [NSString stringWithUTF8String:g_unameVersion] : @"保持真机";
+    bds_align_row(text, @"内核 uname.version", realUname, versionExpected, currentUname);
+    return text;
+}
+
 - (void)showPublicAPITest {
     UIDevice *device = UIDevice.currentDevice;
     NSProcessInfo *process = NSProcessInfo.processInfo;
@@ -6928,6 +7149,7 @@ static NSDictionary *BDSProfileApplyValues(NSDictionary *device) {
         }
     }
 
+    message = [message stringByAppendingString:BDSAlignmentSelfCheck()];
     message = [message stringByAppendingString:advanced];
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
@@ -7149,6 +7371,7 @@ static void bds_initialize() {
         BDS_ATOMIC_SET(g_spoofProxyC, cfgBool(@"spoofProxyDetection", YES) ? 1 : 0);
         BDS_ATOMIC_SET(g_spoofBootTimeC, cfgBool(@"spoofBootTime", NO) ? 1 : 0);
         BDS_ATOMIC_SET(g_spoofCPUC, cfgBool(@"spoofCPU", NO) ? 1 : 0);
+        BDS_ATOMIC_SET(g_spoofMemC, (cfgBool(@"enabled", NO) && cfgBool(@"spoofProcessHardware", NO)) ? 1 : 0);
         BDS_ATOMIC_SET(g_spoofStatfsC, cfgBool(@"spoofStatfs", NO) ? 1 : 0);
         BDS_ATOMIC_SET(g_spoofDlopenC, cfgBool(@"spoofDlopen", NO) ? 1 : 0);
 
