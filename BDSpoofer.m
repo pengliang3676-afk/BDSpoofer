@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.2.04：广告探测器来问时按名单回答。系统问过哪些 App 只记在自检里。
 //  12.2.03：自检写出广告有没有来问已装 App，以及来问了几次。
 //  12.2.02：每个容器一个路由器地址，跟 Wi-Fi 名字绑在一起。再点一键才换。
 //  12.2.01：广告来问已装 App 时按容器名单回答。微信、支付宝固定已安装，其余主流 App 各容器抽一份。
@@ -916,6 +917,9 @@ static BDSDiagCounter g_diagBattery;
 static BDSDiagCounter g_diagBaiduTargeted;
 static BDSDiagCounter g_diagBlockLaunchTime;
 static BDSDiagCounter g_diagInstallList;
+static BDSDiagCounter g_diagProbe;
+// 0–25 跟已装名单顺序一致，26 微信，27 支付宝。只计数，不改平时的打开结果。
+static uint64_t g_schemeAsk[28];
 
 #define BDS_DIAG_RECORD(counter, state) do { \
     __atomic_fetch_add(&(counter).hits, 1, __ATOMIC_RELAXED); \
@@ -956,11 +960,12 @@ static void bds_diag_reset_all(void) {
         &g_diagStatfs, &g_diagDlopen, &g_diagUbiquity, &g_diagPrivacy,
         &g_diagWebKitCookie,
         &g_diagBattery, &g_diagBaiduTargeted, &g_diagBlockLaunchTime,
-        &g_diagInstallList
+        &g_diagInstallList, &g_diagProbe
     };
     for (size_t i = 0; i < sizeof(counters) / sizeof(counters[0]); i++) {
         bds_diag_reset_counter(counters[i]);
     }
+    for (int i = 0; i < 28; i++) __atomic_store_n(&g_schemeAsk[i], 0, __ATOMIC_RELAXED);
 }
 
 #pragma mark - Hook 工具
@@ -2178,7 +2183,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.2.03）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.2.04）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -4208,7 +4213,20 @@ static NSString *bds_install_summary(void) {
 }
 
 static BOOL bds_install_probing(void) {
-    return [NSThread.currentThread.threadDictionary[@"bdsInstallProbe"] boolValue];
+    return [NSThread.currentThread.threadDictionary[@"bdsInstallProbe"] integerValue] > 0;
+}
+
+static void bds_probe_enter(void) {
+    NSMutableDictionary *td = NSThread.currentThread.threadDictionary;
+    NSInteger n = [td[@"bdsInstallProbe"] integerValue];
+    td[@"bdsInstallProbe"] = @(n + 1);
+}
+
+static void bds_probe_leave(void) {
+    NSMutableDictionary *td = NSThread.currentThread.threadDictionary;
+    NSInteger n = [td[@"bdsInstallProbe"] integerValue] - 1;
+    if (n > 0) td[@"bdsInstallProbe"] = @(n);
+    else [td removeObjectForKey:@"bdsInstallProbe"];
 }
 
 static NSString *bds_url_scheme(NSURL *url) {
@@ -4248,22 +4266,27 @@ static void bds_install_hook_ad(void) {
 
 // 广告库可能晚于插件加载。镜像进来时再挂一次，来问才能被数到。
 static volatile int g_installHookQueued = 0;
+static int g_probeDone = 0;
+static int g_probeHooked = 0;
+static void bds_probe_hook(void);
 static void bds_install_image_cb(const struct mach_header *mh, intptr_t slide) {
     (void)mh; (void)slide;
-    if (orig_getInstallList) return;
+    if (orig_getInstallList && g_probeDone) return;
     if (__sync_lock_test_and_set(&g_installHookQueued, 1)) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         __sync_lock_release(&g_installHookQueued);
         bds_install_hook_ad();
+        bds_probe_hook();
     });
 }
 static int g_installRetry = 0;
 static void bds_install_retry(void) {
-    if (orig_getInstallList || g_installRetry >= 30) return;
+    if ((orig_getInstallList && g_probeDone) || g_installRetry >= 30) return;
     g_installRetry++;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         bds_install_hook_ad();
+        bds_probe_hook();
         bds_install_retry();
     });
 }
@@ -4271,21 +4294,70 @@ static void bds_install_retry(void) {
 static id new_getInstallList(id self, SEL _cmd, id arg) {
     BDS_DIAG_RECORD(g_diagInstallList, BDSDiagStateChanged);
     bds_install_ensure();
-    NSMutableDictionary *td = NSThread.currentThread.threadDictionary;
-    td[@"bdsInstallProbe"] = @YES;
+    bds_probe_enter();
     id result = nil;
     @try {
         if (orig_getInstallList) result = ((id (*)(id, SEL, id))orig_getInstallList)(self, _cmd, arg);
     } @finally {
-        [td removeObjectForKey:@"bdsInstallProbe"];
+        bds_probe_leave();
     }
     return result;
 }
 
+static void bds_note_scheme_ask(NSString *scheme) {
+    if (!scheme.length) return;
+    if ([scheme isEqualToString:@"weixin"] || [scheme isEqualToString:@"wechat"]) {
+        __atomic_fetch_add(&g_schemeAsk[26], 1, __ATOMIC_RELAXED);
+        return;
+    }
+    if ([scheme isEqualToString:@"alipay"] || [scheme isEqualToString:@"alipays"]) {
+        __atomic_fetch_add(&g_schemeAsk[27], 1, __ATOMIC_RELAXED);
+        return;
+    }
+    NSString *key = bds_install_scheme_map()[scheme];
+    if (!key.length) return;
+    NSUInteger i = 0;
+    for (NSDictionary *app in bds_install_pool()) {
+        if (i >= 26) return;
+        if ([app[@"key"] isEqualToString:key]) {
+            __atomic_fetch_add(&g_schemeAsk[i], 1, __ATOMIC_RELAXED);
+            return;
+        }
+        i++;
+    }
+}
+
+static NSString *bds_scheme_ask_summary(void) {
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    uint64_t weixin = __atomic_load_n(&g_schemeAsk[26], __ATOMIC_RELAXED);
+    uint64_t alipay = __atomic_load_n(&g_schemeAsk[27], __ATOMIC_RELAXED);
+    if (weixin) [parts addObject:[NSString stringWithFormat:@"微信 %llu", (unsigned long long)weixin]];
+    if (alipay) [parts addObject:[NSString stringWithFormat:@"支付宝 %llu", (unsigned long long)alipay]];
+    NSUInteger i = 0;
+    for (NSDictionary *app in bds_install_pool()) {
+        if (i >= 26) break;
+        uint64_t n = __atomic_load_n(&g_schemeAsk[i], __ATOMIC_RELAXED);
+        if (n) [parts addObject:[NSString stringWithFormat:@"%@ %llu", app[@"name"], (unsigned long long)n]];
+        i++;
+    }
+    return parts.count ? [parts componentsJoinedByString:@"、"] : @"还没有";
+}
+
+static NSString *bds_scheme_text(id value) {
+    if ([value isKindOfClass:NSURL.class]) return bds_url_scheme((NSURL *)value);
+    if (![value isKindOfClass:NSString.class]) return @"";
+    NSString *text = [(NSString *)value lowercaseString];
+    NSURL *url = [NSURL URLWithString:text];
+    NSString *scheme = url ? bds_url_scheme(url) : @"";
+    return scheme.length ? scheme : text;
+}
+
 static IMP orig_canOpenURL = NULL;
 static BOOL new_canOpenURL(id self, SEL _cmd, NSURL *url) {
+    NSString *scheme = bds_url_scheme(url);
+    bds_note_scheme_ask(scheme);
     if (bds_install_probing()) {
-        int answer = bds_install_answer(bds_url_scheme(url));
+        int answer = bds_install_answer(scheme);
         if (answer >= 0) return answer == 1;
     }
     if (cfgBool(@"bypassJailbreakDetect", NO)) {
@@ -4299,6 +4371,124 @@ static BOOL new_canOpenURL(id self, SEL _cmd, NSURL *url) {
     typedef BOOL (*CanOpenIMP)(id, SEL, NSURL *);
     if (orig_canOpenURL) return ((CanOpenIMP)orig_canOpenURL)(self, _cmd, url);
     return NO;
+}
+
+// 广告探测器来问时，内部的 canOpenURL 按容器名单回答。平时打开 App 不改。
+typedef struct { SEL sel; IMP orig; } BDSProbeSlot;
+static BDSProbeSlot g_probeIdSlots[8];
+static BDSProbeSlot g_probeVoidSlots[8];
+static int g_probeIdCount = 0;
+static int g_probeVoidCount = 0;
+typedef id (*BDSId0IMP)(id, SEL);
+typedef void (*BDSVoid0IMP)(id, SEL);
+
+static id new_probe_id(id self, SEL _cmd) {
+    BDS_DIAG_RECORD(g_diagProbe, BDSDiagStateChanged);
+    bds_probe_enter();
+    id result = nil;
+    @try {
+        for (int i = 0; i < g_probeIdCount; i++) {
+            if (g_probeIdSlots[i].sel == _cmd && g_probeIdSlots[i].orig) {
+                result = ((BDSId0IMP)g_probeIdSlots[i].orig)(self, _cmd);
+                break;
+            }
+        }
+    } @finally {
+        bds_probe_leave();
+    }
+    return result;
+}
+
+static void new_probe_void(id self, SEL _cmd) {
+    BDS_DIAG_RECORD(g_diagProbe, BDSDiagStateChanged);
+    bds_probe_enter();
+    @try {
+        for (int i = 0; i < g_probeVoidCount; i++) {
+            if (g_probeVoidSlots[i].sel == _cmd && g_probeVoidSlots[i].orig) {
+                ((BDSVoid0IMP)g_probeVoidSlots[i].orig)(self, _cmd);
+                break;
+            }
+        }
+    } @finally {
+        bds_probe_leave();
+    }
+}
+
+static BOOL bds_own_instance_method(Class cls, SEL sel, Method *out) {
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return NO;
+    Class sup = class_getSuperclass(cls);
+    if (sup && class_getInstanceMethod(sup, sel) == m) return NO;
+    if (out) *out = m;
+    return YES;
+}
+
+static IMP orig_installedFromIadex = NULL;
+static BOOL new_installedFromIadex(id self, SEL _cmd, id scheme, unsigned long long list1, unsigned long long list2) {
+    BDS_DIAG_RECORD(g_diagProbe, BDSDiagStateChanged);
+    int answer = bds_install_answer(bds_scheme_text(scheme));
+    if (answer >= 0) return answer == 1;
+    typedef BOOL (*InstalledIMP)(id, SEL, id, unsigned long long, unsigned long long);
+    if (orig_installedFromIadex) return ((InstalledIMP)orig_installedFromIadex)(self, _cmd, scheme, list1, list2);
+    return NO;
+}
+
+static IMP orig_updateIadex = NULL;
+static void new_updateIadex(id self, SEL _cmd, id scheme, BOOL installed, unsigned long long *list1, unsigned long long *list2) {
+    BDS_DIAG_RECORD(g_diagProbe, BDSDiagStateChanged);
+    int answer = bds_install_answer(bds_scheme_text(scheme));
+    if (answer >= 0) installed = (answer == 1);
+    typedef void (*UpdateIMP)(id, SEL, id, BOOL, unsigned long long *, unsigned long long *);
+    if (orig_updateIadex) ((UpdateIMP)orig_updateIadex)(self, _cmd, scheme, installed, list1, list2);
+}
+
+static void bds_probe_hook_named(Class cls, NSString *name, BOOL returnsObject) {
+    SEL sel = NSSelectorFromString(name);
+    Method m = NULL;
+    if (!bds_own_instance_method(cls, sel, &m)) return;
+    if (returnsObject) {
+        if (g_probeIdCount >= 8) return;
+        g_probeIdSlots[g_probeIdCount].sel = sel;
+        g_probeIdSlots[g_probeIdCount].orig = method_getImplementation(m);
+        g_probeIdCount++;
+        method_setImplementation(m, (IMP)new_probe_id);
+    } else {
+        if (g_probeVoidCount >= 8) return;
+        g_probeVoidSlots[g_probeVoidCount].sel = sel;
+        g_probeVoidSlots[g_probeVoidCount].orig = method_getImplementation(m);
+        g_probeVoidCount++;
+        method_setImplementation(m, (IMP)new_probe_void);
+    }
+    g_probeHooked = 1;
+}
+
+static void bds_probe_hook(void) {
+    if (g_probeDone) return;
+    Class cls = objc_getClass("BaiduMobProbeManager");
+    if (!cls) return;
+    g_probeDone = 1;
+    bds_probe_hook_named(cls, @"getIAD", YES);
+    bds_probe_hook_named(cls, @"getIADEX", YES);
+    bds_probe_hook_named(cls, @"getRFIAD", YES);
+    bds_probe_hook_named(cls, @"dp_rf_iad", YES);
+    bds_probe_hook_named(cls, @"checkRFIAD", NO);
+    bds_probe_hook_named(cls, @"loadIAD", NO);
+    bds_probe_hook_named(cls, @"updateIAD", NO);
+    bds_probe_hook_named(cls, @"runH_F_SniffOnce", NO);
+    bds_probe_hook_named(cls, @"getDifferList", NO);
+    Method own = NULL;
+    SEL installedSel = @selector(installedFromIadexForScheme:iadexList1:iadexList2:);
+    if (bds_own_instance_method(cls, installedSel, &own)) {
+        orig_installedFromIadex = method_getImplementation(own);
+        method_setImplementation(own, (IMP)new_installedFromIadex);
+        g_probeHooked = 1;
+    }
+    SEL updateSel = @selector(updateIadexWithScheme:installed:iadexList1:iadexList2:);
+    if (bds_own_instance_method(cls, updateSel, &own)) {
+        orig_updateIadex = method_getImplementation(own);
+        method_setImplementation(own, (IMP)new_updateIadex);
+        g_probeHooked = 1;
+    }
 }
 
 #pragma mark - D: NSBundle 遍历过滤
@@ -6159,7 +6349,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.2.03";
+    page.title=@"卐解 12.2.04";
     page.pageSummary=BDSConfigSummary();
     page.summaryProvider=^NSString *{ return BDSConfigSummary(); };
     __weak BDSActionPage *weakPage=page;
@@ -7089,6 +7279,7 @@ static NSDictionary *BDSProfileApplyValues(NSDictionary *device) {
     BDSAppendDiagLine(message, @"WebKit Cookie", &g_diagWebKitCookie);
     BDSAppendDiagLine(message, @"电池电量", &g_diagBattery);
     BDSAppendDiagLine(message, @"已装 App", &g_diagInstallList);
+    BDSAppendDiagLine(message, @"探测已装 App", &g_diagProbe);
     BDSAppendDiagLine(message, @"启动时间上报拦截", &g_diagBlockLaunchTime);
 
     UIViewController *presenter = BDSTopController();
@@ -7477,6 +7668,22 @@ static NSString *BDSAlignmentSelfCheck(void) {
             [advanced appendFormat:@"\n  广告来问：已来问 %llu 次", (unsigned long long)asks];
         }
     }
+    bds_probe_hook();
+    if (!g_probeHooked) {
+        if (!objc_getClass("BaiduMobProbeManager")) {
+            [advanced appendString:@"\n  探测：类还没出现"];
+        } else {
+            [advanced appendString:@"\n  探测：类在，方法没对上"];
+        }
+    } else {
+        uint64_t probeAsks = bds_diag_load64(&g_diagProbe.hits);
+        if (probeAsks == 0) {
+            [advanced appendString:@"\n  探测：这次打开还没来问"];
+        } else {
+            [advanced appendFormat:@"\n  探测：已来问 %llu 次", (unsigned long long)probeAsks];
+        }
+    }
+    [advanced appendFormat:@"\n  系统问过：%@", bds_scheme_ask_summary()];
 
     message = [message stringByAppendingString:BDSAlignmentSelfCheck()];
     message = [message stringByAppendingString:advanced];
