@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.09：红包任务认 BDPTaskBuoyView 和 BDPTaskProgressView。ActivityTimer 页面上没有。
 //  12.3.08：红包转圈只认 BDPFlowVideoActivityTimerView 这个类，不认数字，不认图。
 //  12.3.07：右上角红圈下面那串数字也算转圈，认到才上滑。
 //  12.3.06：当前是广告页就暂停上滑和返回，时间不重算。播完再点关闭。
@@ -2212,7 +2213,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.08）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.09）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6790,19 +6791,66 @@ static BOOL g_bdsBackHoldNoted = NO;
 
 static BOOL BDSIsActivityTimerView(UIView *view) {
     static Class timerClass;
+    static Class buoyClass;
+    static Class progressClass;
     static Protocol *timerProtocol;
+    static Protocol *buoyProtocol;
     static BOOL ready = NO;
     if (!ready) {
         timerClass = NSClassFromString(@"BDPFlowVideoActivityTimerView");
+        buoyClass = NSClassFromString(@"BDPTaskBuoyView");
+        progressClass = NSClassFromString(@"BDPTaskProgressView");
         timerProtocol = NSProtocolFromString(@"BDPFlowVideoActivityTimerViewProtocol");
+        buoyProtocol = NSProtocolFromString(@"BDPTaskBuoyViewProtocol");
         ready = YES;
     }
     if (timerClass && [view isKindOfClass:timerClass]) return YES;
+    if (buoyClass && [view isKindOfClass:buoyClass]) return YES;
+    if (progressClass && [view isKindOfClass:progressClass]) return YES;
     if (timerProtocol && [view conformsToProtocol:timerProtocol]) return YES;
+    if (buoyProtocol && [view conformsToProtocol:buoyProtocol]) return YES;
     for (Class cls = view.class; cls && cls != UIView.class; cls = class_getSuperclass(cls)) {
-        if ([NSStringFromClass(cls) containsString:@"BDPFlowVideoActivityTimerView"]) return YES;
+        NSString *name = NSStringFromClass(cls);
+        if ([name containsString:@"BDPFlowVideoActivityTimerView"] ||
+            [name containsString:@"BDPTaskBuoyView"] ||
+            [name containsString:@"BDPTaskProgressView"]) return YES;
     }
     return NO;
+}
+
+static void BDSSwipeCornerClassIn(UIView *view, UIWindow *window, int depth, NSMutableDictionary *pick) {
+    if (!view || !window || depth > 64 || !BDSSwipeShown(view) || !pick) return;
+    CGRect box = [view convertRect:view.bounds toView:window];
+    CGSize screen = window.bounds.size;
+    BOOL corner = CGRectGetMidX(box) > screen.width * 0.72 && CGRectGetMinY(box) > screen.height * 0.02 &&
+                  CGRectGetMaxY(box) < screen.height * 0.32 && box.size.width >= 20 && box.size.width <= 140 &&
+                  box.size.height >= 20 && box.size.height <= 160 && CGRectIntersectsRect(box, window.bounds);
+    if (corner) {
+        NSString *name = NSStringFromClass(view.class);
+        CGFloat area = box.size.width * box.size.height;
+        BOOL generic = [name isEqualToString:@"UIView"] || [name isEqualToString:@"UILabel"] || [name isEqualToString:@"UIImageView"];
+        NSNumber *namedArea = pick[@"namedArea"];
+        if (!generic && (!namedArea || area < namedArea.doubleValue)) {
+            pick[@"named"] = name;
+            pick[@"namedArea"] = @(area);
+        }
+        NSNumber *anyArea = pick[@"anyArea"];
+        if (!anyArea || area < anyArea.doubleValue) {
+            pick[@"any"] = name;
+            pick[@"anyArea"] = @(area);
+        }
+    }
+    for (UIView *sub in view.subviews) {
+        BDSSwipeCornerClassIn(sub, window, depth + 1, pick);
+    }
+}
+
+static NSString *BDSSwipeCornerClassName(void) {
+    NSMutableDictionary *pick = [NSMutableDictionary dictionary];
+    for (UIWindow *window in BDSSwipeVisibleWindows()) {
+        BDSSwipeCornerClassIn(window, window, 0, pick);
+    }
+    return pick[@"named"] ?: pick[@"any"];
 }
 
 static BOOL BDSSwipeCircleInView(UIView *view, UIWindow *window, int depth) {
@@ -7140,7 +7188,8 @@ static void BDSSwipeTick(uint64_t generation) {
                     g_bdsSwipeDue = NSDate.date.timeIntervalSince1970 + BDSSwipeDelay(kBDSSwipeMinSeconds, kBDSSwipeMaxSeconds);
                 } else if (!g_bdsSwipeHoldNoted) {
                     g_bdsSwipeHoldNoted = YES;
-                    BDSSwipeNote(@"暂停 没有转圈");
+                    NSString *cls = BDSSwipeCornerClassName();
+                    BDSSwipeNote(cls.length ? [NSString stringWithFormat:@"暂停 没有转圈 %@", cls] : @"暂停 没有转圈");
                 }
             }
             if (generation == g_bdsSwipeGen && g_bdsBackDue > 0 && NSDate.date.timeIntervalSince1970 >= g_bdsBackDue) {
@@ -7165,7 +7214,8 @@ static void BDSSwipeTick(uint64_t generation) {
                     g_bdsBackDue = NSDate.date.timeIntervalSince1970 + BDSSwipeDelay(kBDSBackMinSeconds, kBDSBackMaxSeconds);
                 } else if (!g_bdsBackHoldNoted) {
                     g_bdsBackHoldNoted = YES;
-                    BDSSwipeNote(@"暂停 没有转圈");
+                    NSString *cls = BDSSwipeCornerClassName();
+                    BDSSwipeNote(cls.length ? [NSString stringWithFormat:@"暂停 没有转圈 %@", cls] : @"暂停 没有转圈");
                 }
             }
         }
@@ -7439,7 +7489,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.08";
+    page.title=@"卐解 12.3.09";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
