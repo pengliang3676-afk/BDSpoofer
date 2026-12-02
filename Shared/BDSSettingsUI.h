@@ -51,10 +51,23 @@ static UIColor *BDSRandomButtonColor(NSUInteger index) {
                                             context:nil];
     return ceil(bounds.size.height);
 }
+- (void)bdsSplitRest:(NSString **)advancedOut lower:(NSString **)lowerOut {
+    NSString *rest=self.summaryRest ?: @"";
+    NSRange marker=[rest rangeOfString:@"定向指纹："];
+    if(marker.location==NSNotFound) {
+        if(advancedOut) *advancedOut=rest;
+        if(lowerOut) *lowerOut=@"";
+        return;
+    }
+    if(advancedOut) *advancedOut=[[rest substringToIndex:marker.location] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if(lowerOut) *lowerOut=[rest substringFromIndex:marker.location];
+}
 - (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
     CGFloat full=MAX(120, CGRectGetWidth(tableView.bounds)-48);
-    CGFloat rest=MAX(80, full-88);
-    return 12+[self bdsTextHeight:self.summaryLead width:full]+10+[self bdsTextHeight:self.summaryRest width:rest]+28;
+    CGFloat lowerWidth=MAX(80, full-88);
+    NSString *advanced=nil,*lower=nil;
+    [self bdsSplitRest:&advanced lower:&lower];
+    return 12+[self bdsTextHeight:self.summaryLead width:full]+10+[self bdsTextHeight:advanced width:full]+10+[self bdsTextHeight:lower width:lowerWidth]+28;
 }
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
     NSArray<NSNumber *> *group=[self resolvedRows][indexPath.row];
@@ -70,6 +83,8 @@ static UIColor *BDSRandomButtonColor(NSUInteger index) {
     card.layer.cornerRadius=13;
     card.layer.masksToBounds=YES;
     CGFloat cardWidth=CGRectGetWidth(card.bounds);
+    NSString *advanced=nil,*lower=nil;
+    [self bdsSplitRest:&advanced lower:&lower];
     CGFloat leadHeight=[self bdsTextHeight:self.summaryLead width:cardWidth-32];
     UILabel *lead=[[UILabel alloc] initWithFrame:CGRectMake(16,12,cardWidth-32,leadHeight)];
     lead.numberOfLines=0;
@@ -77,16 +92,24 @@ static UIColor *BDSRandomButtonColor(NSUInteger index) {
     lead.textColor=UIColor.labelColor;
     lead.text=self.summaryLead;
     [card addSubview:lead];
-    CGFloat restTop=12+leadHeight+10;
-    CGFloat restHeight=[self bdsTextHeight:self.summaryRest width:cardWidth-32-88];
-    UILabel *rest=[[UILabel alloc] initWithFrame:CGRectMake(16,restTop,cardWidth-32-88,restHeight)];
+    CGFloat advancedTop=12+leadHeight+10;
+    CGFloat advancedHeight=[self bdsTextHeight:advanced width:cardWidth-32];
+    UILabel *advancedLabel=[[UILabel alloc] initWithFrame:CGRectMake(16,advancedTop,cardWidth-32,advancedHeight)];
+    advancedLabel.numberOfLines=0;
+    advancedLabel.font=[UIFont systemFontOfSize:14];
+    advancedLabel.textColor=UIColor.labelColor;
+    advancedLabel.text=advanced;
+    [card addSubview:advancedLabel];
+    CGFloat lowerTop=advancedTop+advancedHeight+10;
+    CGFloat lowerHeight=[self bdsTextHeight:lower width:cardWidth-32-88];
+    UILabel *rest=[[UILabel alloc] initWithFrame:CGRectMake(16,lowerTop,cardWidth-32-88,lowerHeight)];
     rest.numberOfLines=0;
     rest.font=[UIFont systemFontOfSize:14];
     rest.textColor=UIColor.labelColor;
-    rest.text=self.summaryRest;
+    rest.text=lower;
     [card addSubview:rest];
     UIButton *swipe=[UIButton buttonWithType:UIButtonTypeSystem];
-    swipe.frame=CGRectMake(cardWidth-16-72, restTop, 72, 36);
+    swipe.frame=CGRectMake(cardWidth-16-72, lowerTop, 72, 36);
     swipe.backgroundColor=self.swipeOn ? [UIColor colorWithRed:0.08 green:0.38 blue:0.84 alpha:1] : [UIColor colorWithWhite:0.62 alpha:1];
     swipe.layer.cornerRadius=8;
     swipe.layer.masksToBounds=YES;
