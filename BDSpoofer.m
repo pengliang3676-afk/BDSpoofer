@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.14：图层命中到 PreventCheatUserActionObserveView 就上滑，不只靠视图树。
 //  12.3.13：右上角红包认 BBALiteGrowthSystemPreventCheatUserActionObserveView。
 //  12.3.12：上滑间隔改成 10–20 秒，返回仍是 420–720 秒。
 //  12.3.11：右上角红包那一块按图层命中读类名，BBAConsoleWindow 是主窗口。
@@ -2218,7 +2219,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.13）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.14）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6877,9 +6878,25 @@ static BOOL BDSSwipeCircleInView(UIView *view, UIWindow *window, int depth) {
     return NO;
 }
 
+static BOOL BDSSwipeLayerIsCircle(CALayer *layer) {
+    for (int i = 0; layer && i < 8; i++, layer = layer.superlayer) {
+        id delegate = layer.delegate;
+        if ([delegate isKindOfClass:UIView.class] && BDSIsActivityTimerView((UIView *)delegate)) return YES;
+    }
+    return NO;
+}
+
 static BOOL BDSSwipeRewardCircleVisible(void) {
     for (UIWindow *window in BDSSwipeVisibleWindows()) {
         if (BDSSwipeCircleInView(window, window, 0)) return YES;
+        CGSize size = window.bounds.size;
+        if (size.width < 20 || size.height < 20) continue;
+        for (int row = 0; row < 4; row++) {
+            for (int col = 0; col < 3; col++) {
+                CGPoint point = CGPointMake(size.width * (0.78 + col * 0.07), size.height * (0.05 + row * 0.045));
+                if (BDSSwipeLayerIsCircle([window.layer hitTest:point])) return YES;
+            }
+        }
     }
     return NO;
 }
@@ -7501,7 +7518,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.13";
+    page.title=@"卐解 12.3.14";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
