@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.2.15：滑屏日志不再把全局数组地址传进函数。
 //  12.2.14：摘要改成已经执行一键随机、反联增强、收益上报。
 //  12.2.13：滑屏分成上滑返回、关闭播完广告两部分。开关每次打开都是开，不记住。
 //  12.2.12：上滑和返回按各自计时循环，中途不重算。返回后是主页就点视频。广告播完只点关闭。
@@ -2201,7 +2202,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.2.14）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.2.15）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6255,22 +6256,23 @@ static void BDSSwipeResetLog(void) {
     [g_bdsAdLog removeAllObjects];
 }
 
-static void BDSNoteList(NSMutableArray<NSString *> **slot, NSString **last, NSString *what) {
-    if (!*slot) *slot = [NSMutableArray array];
+static NSString *BDSNoteLine(NSString *what) {
     NSDateComponents *parts = [[NSCalendar currentCalendar] components:NSCalendarUnitHour | NSCalendarUnitMinute | NSCalendarUnitSecond fromDate:[NSDate date]];
-    NSString *line = [NSString stringWithFormat:@"%02ld:%02ld:%02ld %@",
-                      (long)parts.hour, (long)parts.minute, (long)parts.second, what ?: @""];
-    if (last) *last = line;
-    [*slot addObject:line];
-    while ((*slot).count > 12) [*slot removeObjectAtIndex:0];
+    return [NSString stringWithFormat:@"%02ld:%02ld:%02ld %@",
+            (long)parts.hour, (long)parts.minute, (long)parts.second, what ?: @""];
 }
 
 static void BDSSwipeNote(NSString *what) {
-    BDSNoteList(&g_bdsSwipeLog, &g_bdsSwipeLast, what);
+    if (!g_bdsSwipeLog) g_bdsSwipeLog = [NSMutableArray array];
+    g_bdsSwipeLast = BDSNoteLine(what);
+    [g_bdsSwipeLog addObject:g_bdsSwipeLast];
+    while (g_bdsSwipeLog.count > 12) [g_bdsSwipeLog removeObjectAtIndex:0];
 }
 
 static void BDSAdNote(NSString *what) {
-    BDSNoteList(&g_bdsAdLog, NULL, what);
+    if (!g_bdsAdLog) g_bdsAdLog = [NSMutableArray array];
+    [g_bdsAdLog addObject:BDSNoteLine(what)];
+    while (g_bdsAdLog.count > 12) [g_bdsAdLog removeObjectAtIndex:0];
 }
 
 static void BDSAppendRecent(NSMutableString *text, NSArray<NSString *> *log) {
@@ -7149,7 +7151,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.2.14";
+    page.title=@"卐解 12.2.15";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
