@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.11：右上角红包那一块按图层命中读类名，BBAConsoleWindow 是主窗口。
 //  12.3.10：没有根控制器的窗口也扫。认不到时把右上角重叠视图的类名写出来。
 //  12.3.09：红包任务认 BDPTaskBuoyView 和 BDPTaskProgressView。ActivityTimer 页面上没有。
 //  12.3.08：红包转圈只认 BDPFlowVideoActivityTimerView 这个类，不认数字，不认图。
@@ -157,6 +158,7 @@
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <AdSupport/AdSupport.h>
 #import <CoreTelephony/CTTelephonyNetworkInfo.h>
 #import <CoreTelephony/CTCarrier.h>
@@ -2214,7 +2216,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.10）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.11）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6335,16 +6337,24 @@ static UIWindow *BDSSwipeContentWindow(void) {
     return fallback;
 }
 
+static void BDSSwipeAddWindow(NSMutableArray<UIWindow *> *list, UIWindow *window, UIWindow *overlay) {
+    if (!list || !window || window == overlay || window.hidden || window.alpha < 0.05) return;
+    if (!window.rootViewController && window.subviews.count == 0) return;
+    if ([list containsObject:window]) return;
+    [list addObject:window];
+}
+
 static NSArray<UIWindow *> *BDSSwipeVisibleWindows(void) {
     UIWindow *overlay = BDSFloatingOverlayWindow();
     NSMutableArray<UIWindow *> *list = [NSMutableArray array];
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (![scene isKindOfClass:UIWindowScene.class]) continue;
         for (UIWindow *window in ((UIWindowScene *)scene).windows) {
-            if (window == overlay || window.hidden || window.alpha < 0.05) continue;
-            if (!window.rootViewController && window.subviews.count == 0) continue;
-            [list addObject:window];
+            BDSSwipeAddWindow(list, window, overlay);
         }
+    }
+    for (UIWindow *window in UIApplication.sharedApplication.windows) {
+        BDSSwipeAddWindow(list, window, overlay);
     }
     return list;
 }
@@ -6819,47 +6829,34 @@ static BOOL BDSIsActivityTimerView(UIView *view) {
     return NO;
 }
 
-static void BDSSwipeCornerClassIn(UIView *view, UIWindow *window, int depth, NSMutableDictionary *pick) {
-    if (!view || !window || depth > 96 || !BDSSwipeShown(view) || !pick) return;
-    CGRect box = [view convertRect:view.bounds toView:window];
-    CGSize screen = window.bounds.size;
-    CGRect cornerBox = CGRectMake(screen.width * 0.70, screen.height * 0.0, screen.width * 0.30, screen.height * 0.30);
-    CGRect hit = CGRectIntersection(box, cornerBox);
-    BOOL corner = !CGRectIsNull(hit) && hit.size.width >= 8 && hit.size.height >= 8 &&
-                  box.size.width < screen.width * 0.55 && box.size.height < screen.height * 0.55;
-    if (corner) {
-        NSString *name = NSStringFromClass(view.class);
-        CGFloat area = box.size.width * box.size.height;
-        BOOL generic = [name isEqualToString:@"UIView"] || [name isEqualToString:@"UILabel"] || [name isEqualToString:@"UIImageView"];
-        NSNumber *namedArea = pick[@"namedArea"];
-        if (!generic && (!namedArea || area < namedArea.doubleValue)) {
-            pick[@"named"] = name;
-            pick[@"namedArea"] = @(area);
-        }
-        NSNumber *anyArea = pick[@"anyArea"];
-        if (!anyArea || area < anyArea.doubleValue) {
-            pick[@"any"] = name;
-            pick[@"anyArea"] = @(area);
-        }
-    }
-    for (UIView *sub in view.subviews) {
-        BDSSwipeCornerClassIn(sub, window, depth + 1, pick);
+static BOOL BDSSwipeGenericClass(NSString *name) {
+    return [name isEqualToString:@"UIView"] || [name isEqualToString:@"UILabel"] ||
+           [name isEqualToString:@"UIImageView"] || [name isEqualToString:@"CALayer"] ||
+           [name isEqualToString:@"UIWindow"] || [name isEqualToString:@"BBAConsoleWindow"];
+}
+
+static void BDSSwipeCollectLayer(CALayer *layer, NSMutableArray<NSString *> *names) {
+    for (int i = 0; layer && i < 6 && names.count < 4; i++, layer = layer.superlayer) {
+        id delegate = layer.delegate;
+        NSString *name = [delegate isKindOfClass:UIView.class] ? NSStringFromClass([delegate class]) : NSStringFromClass(layer.class);
+        if (!name.length || BDSSwipeGenericClass(name) || [names containsObject:name]) continue;
+        [names addObject:name];
     }
 }
 
 static NSString *BDSSwipeCornerClassName(void) {
-    NSMutableDictionary *pick = [NSMutableDictionary dictionary];
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
     for (UIWindow *window in BDSSwipeVisibleWindows()) {
-        BDSSwipeCornerClassIn(window, window, 0, pick);
+        CGSize size = window.bounds.size;
+        if (size.width < 20 || size.height < 20) continue;
+        for (int row = 0; row < 4 && names.count < 4; row++) {
+            for (int col = 0; col < 3 && names.count < 4; col++) {
+                CGPoint point = CGPointMake(size.width * (0.78 + col * 0.07), size.height * (0.05 + row * 0.045));
+                BDSSwipeCollectLayer([window.layer hitTest:point], names);
+            }
+        }
     }
-    if (pick[@"named"]) return pick[@"named"];
-    if (pick[@"any"]) return pick[@"any"];
-    NSMutableArray<NSString *> *windows = [NSMutableArray array];
-    for (UIWindow *window in BDSSwipeVisibleWindows()) {
-        NSString *name = NSStringFromClass(window.class);
-        if (name.length && ![windows containsObject:name]) [windows addObject:name];
-    }
-    return windows.count ? [NSString stringWithFormat:@"无类 %@", [windows componentsJoinedByString:@","]] : @"无类";
+    return names.count ? [names componentsJoinedByString:@" "] : @"无类";
 }
 
 static BOOL BDSSwipeCircleInView(UIView *view, UIWindow *window, int depth) {
@@ -7498,7 +7495,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.10";
+    page.title=@"卐解 12.3.11";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
