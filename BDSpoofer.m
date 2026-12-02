@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.03：返回到点就退，不看是不是播放页。退成功后如果是主页，再点视频。
 //  12.3.02：视频页底下还有百度/视频/游戏/我的，也要上滑。没有关注或整页视频才算主页。
 //  12.3.01：上滑和返回改回测试版，只在播放页动整页列表。
 //  12.2.17：先看见广告，再把随后出现的 X 或关闭记成关闭弹窗=广告关闭。
@@ -2206,7 +2207,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.02）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.03）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6778,6 +6779,22 @@ static BOOL BDSSwipeTapPoint(UIView *view, CGPoint windowPoint) {
     }
 }
 
+static NSString *BDSSwipeSelectedTabTitle(UIWindow *window) {
+    UITabBar *bar = BDSSwipeFindTabBar(window, 0);
+    if (!bar || !BDSSwipeShown(bar) || !bar.items.count) return nil;
+    UIResponder *responder = bar;
+    while (responder && ![responder isKindOfClass:UITabBarController.class]) responder = responder.nextResponder;
+    NSInteger index = NSNotFound;
+    if ([responder isKindOfClass:UITabBarController.class]) index = ((UITabBarController *)responder).selectedIndex;
+    UITabBarItem *item = nil;
+    if (index != NSNotFound && index >= 0 && index < (NSInteger)bar.items.count) item = bar.items[index];
+    if (!item) item = bar.selectedItem;
+    NSString *title = [item.title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (title.length) return title;
+    if (index == 0) return @"百度";
+    return nil;
+}
+
 static void BDSSwipeEnterVideoIfHome(uint64_t generation, int tries) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.9 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (generation != g_bdsSwipeGen || !g_bdsSwipeOn) return;
@@ -6788,14 +6805,7 @@ static void BDSSwipeEnterVideoIfHome(uint64_t generation, int tries) {
         if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive || BDSSwipePanelOpen()) return;
         UIWindow *content = BDSSwipeContentWindow();
         if (!content) return;
-        NSInteger homeTitles = 0;
-        BOOL tabBar = BDSSwipeHomeVisible(content) || BDSSwipeBottomIsHome(content, content, 0, &homeTitles);
-        BDSSwipeLook *look = [BDSSwipeLook new];
-        for (UIWindow *window in BDSSwipeVisibleWindows()) {
-            BDSSwipeWalk(window, window, look, window == content, 0);
-        }
-        if (!look.web && (look.video || look.rail)) return;
-        if (!tabBar) return;
+        if (![BDSSwipeSelectedTabTitle(content) isEqualToString:@"百度"]) return;
         if (BDSSwipeTapVideo(content)) BDSSwipeNote(@"进入视频");
         else {
             g_bdsSwipeSkip++;
@@ -6818,6 +6828,17 @@ static void BDSSwipeAct(BOOL back) {
             BDSSwipeNote(@"跳过 没有页面");
             return;
         }
+        if (back) {
+            if (BDSSwipePop()) {
+                g_bdsSwipeBack++;
+                BDSSwipeNote(@"返回");
+                BDSSwipeEnterVideoIfHome(g_bdsSwipeGen, 0);
+            } else {
+                g_bdsSwipeSkip++;
+                BDSSwipeNote(@"跳过 没有系统返回");
+            }
+            return;
+        }
         NSInteger homeTitles = 0;
         BOOL tabBar = BDSSwipeHomeVisible(content) || BDSSwipeBottomIsHome(content, content, 0, &homeTitles);
         BDSSwipeLook *look = [BDSSwipeLook new];
@@ -6827,17 +6848,6 @@ static void BDSSwipeAct(BOOL back) {
         BOOL playingLook = !look.web && (look.video || look.rail);
         BOOL playerPage = playingLook && look.feed;
         BOOL home = tabBar && !playingLook;
-        if (back) {
-            if (playerPage && BDSSwipePop()) {
-                g_bdsSwipeBack++;
-                BDSSwipeNote(@"返回");
-            } else if (!home) {
-                g_bdsSwipeSkip++;
-                BDSSwipeNote(playerPage ? @"跳过 没有系统返回" : @"跳过 不是播放页");
-            }
-            BDSSwipeEnterVideoIfHome(g_bdsSwipeGen, 0);
-            return;
-        }
         if (!playerPage) {
             g_bdsSwipeSkip++;
             BDSSwipeNote(home ? @"跳过 主页" : (look.web ? @"跳过 不是播放页" : (look.feed ? @"跳过 不是播放页" : @"跳过 没有列表")));
@@ -7245,7 +7255,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.02";
+    page.title=@"卐解 12.3.03";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
