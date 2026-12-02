@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.12：上滑间隔改成 10–20 秒，返回仍是 420–720 秒。
 //  12.3.11：右上角红包那一块按图层命中读类名，BBAConsoleWindow 是主窗口。
 //  12.3.10：没有根控制器的窗口也扫。认不到时把右上角重叠视图的类名写出来。
 //  12.3.09：红包任务认 BDPTaskBuoyView 和 BDPTaskProgressView。ActivityTimer 页面上没有。
@@ -2216,7 +2217,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.11）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.12）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6222,8 +6223,8 @@ static void bds_probe_enum_instance_methods(NSMutableString *out, NSString *cls,
 // header so all five lines remain unchanged while the first action moves up.
 #pragma mark - 播放页自动滑屏（12.2.07 测试间隔）
 
-static const double kBDSSwipeMinSeconds = 125;
-static const double kBDSSwipeMaxSeconds = 185;
+static const double kBDSSwipeMinSeconds = 10;
+static const double kBDSSwipeMaxSeconds = 20;
 static const double kBDSBackMinSeconds = 420;
 static const double kBDSBackMaxSeconds = 720;
 
@@ -6301,7 +6302,7 @@ static void BDSAppendRecent(NSMutableString *text, NSArray<NSString *> *log) {
 
 static NSString *BDSSwipeDiagnostics(void) {
     NSMutableString *text = [NSMutableString string];
-    [text appendFormat:@"\n\n--- 第一部分 上滑和返回 ---\n开关：%@\n上滑 125–185 秒，返回 420–720 秒。右上角转圈才动。广告页暂停，时间不重算。返回后是主页就点视频。",
+    [text appendFormat:@"\n\n--- 第一部分 上滑和返回 ---\n开关：%@\n上滑 10–20 秒，返回 420–720 秒。右上角转圈才动。广告页暂停，时间不重算。返回后是主页就点视频。",
      g_bdsSwipeOn ? @"开" : @"关"];
     [text appendFormat:@"\n上滑 %llu  返回 %llu  跳过 %llu",
      (unsigned long long)g_bdsSwipeUp, (unsigned long long)g_bdsSwipeBack,
@@ -7495,7 +7496,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.11";
+    page.title=@"卐解 12.3.12";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
