@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.2.17：先看见广告，再把随后出现的 X 或关闭记成关闭弹窗=广告关闭。
 //  12.2.16：只有出现 X 或关闭才点弹窗。展示广告不动。
 //  12.2.15：滑屏日志不再把全局数组地址传进函数。
 //  12.2.14：摘要改成已经执行一键随机、反联增强、收益上报。
@@ -2203,7 +2204,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.2.16）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.2.17）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6293,7 +6294,7 @@ static NSString *BDSSwipeDiagnostics(void) {
      (unsigned long long)g_bdsSwipeUp, (unsigned long long)g_bdsSwipeBack,
      (unsigned long long)g_bdsSwipeSkip];
     BDSAppendRecent(text, g_bdsSwipeLog);
-    [text appendString:@"\n\n--- 第二部分 出现 X 或关闭才点 ---"];
+    [text appendString:@"\n\n--- 第二部分 广告出现后的 X 或关闭 = 广告关闭 ---"];
     [text appendFormat:@"\n关闭 %llu", (unsigned long long)g_bdsSwipeClose];
     BDSAppendRecent(text, g_bdsAdLog);
     return text;
@@ -6839,6 +6840,24 @@ static void BDSSwipeAct(BOOL back) {
     }
 }
 
+static BOOL BDSAdPresentWord(NSString *text) {
+    if (!text.length || text.length > 12) return NO;
+    NSString *word = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if ([word isEqualToString:@"广告"]) return YES;
+    return [word containsString:@"立即下载"] || [word containsString:@"查看详情"] ||
+           [word containsString:@"立即观看"] || [word containsString:@"了解更多"] ||
+           [word containsString:@"点击重播"];
+}
+
+static BOOL BDSFindAdPresent(UIView *view, UIWindow *window, int depth) {
+    if (!view || !window || depth > 40 || !BDSSwipeShown(view)) return NO;
+    if (BDSAdPresentWord(BDSSwipeViewText(view)) || BDSAdPresentWord(view.accessibilityLabel)) return YES;
+    for (UIView *sub in view.subviews) {
+        if (BDSFindAdPresent(sub, window, depth + 1)) return YES;
+    }
+    return NO;
+}
+
 static BOOL BDSPopupCloseWord(NSString *text) {
     if (!text.length) return NO;
     NSString *word = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -6893,7 +6912,13 @@ static void BDSSwipeCloseFinishedAd(void) {
                 host = window;
             }
         }
-        if (!found || !host) return;
+        BOOL adHere = NO;
+        for (UIWindow *window in BDSSwipeVisibleWindows()) {
+            if (BDSFindAdPresent(window, window, 0)) { adHere = YES; break; }
+        }
+        BOOL firstSight = !g_bdsAdSawPlaying;
+        g_bdsAdSawPlaying = adHere;
+        if (!adHere || !found || !host || firstSight) return;
         NSTimeInterval now = NSDate.date.timeIntervalSince1970;
         if (now - g_bdsAdCloseAt < 3) return;
         CGRect box = [found convertRect:found.bounds toView:host];
@@ -6910,7 +6935,7 @@ static void BDSSwipeCloseFinishedAd(void) {
         BDSSwipeTapPoint(target, point);
         g_bdsAdCloseAt = now;
         g_bdsSwipeClose++;
-        BDSAdNote(@"关闭弹窗");
+        BDSAdNote(@"关闭弹窗=广告关闭");
     } @catch (NSException *exception) {
         (void)exception;
     }
@@ -7203,7 +7228,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.2.16";
+    page.title=@"卐解 12.2.17";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
