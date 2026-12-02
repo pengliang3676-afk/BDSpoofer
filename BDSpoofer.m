@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.06：当前是广告页就暂停上滑和返回，时间不重算。播完再点关闭。
 //  12.3.05：播完的广告右上角 X 没字，认「广告」右边那个按钮。
 //  12.3.04：右上角 BDPFlowVideoActivityTimerView 在才上滑和返回，没有就暂停。返回后是主页再点视频。
 //  12.3.03：返回到点就退，不看是不是播放页。退成功后如果是主页，再点视频。
@@ -2209,7 +2210,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.05）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.06）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6294,7 +6295,7 @@ static void BDSAppendRecent(NSMutableString *text, NSArray<NSString *> *log) {
 
 static NSString *BDSSwipeDiagnostics(void) {
     NSMutableString *text = [NSMutableString string];
-    [text appendFormat:@"\n\n--- 第一部分 上滑和返回 ---\n开关：%@\n上滑 125–185 秒，返回 420–720 秒。右上角转圈才动，没有就暂停。返回后是主页就点视频。",
+    [text appendFormat:@"\n\n--- 第一部分 上滑和返回 ---\n开关：%@\n上滑 125–185 秒，返回 420–720 秒。右上角转圈才动。广告页暂停，时间不重算。返回后是主页就点视频。",
      g_bdsSwipeOn ? @"开" : @"关"];
     [text appendFormat:@"\n上滑 %llu  返回 %llu  跳过 %llu",
      (unsigned long long)g_bdsSwipeUp, (unsigned long long)g_bdsSwipeBack,
@@ -6998,6 +6999,24 @@ static UIView *BDSCloseBesideBadge(UIView *badge, UIWindow *window) {
     return best;
 }
 
+static BOOL BDSFindAdCountdown(UIView *view, UIWindow *window, int depth) {
+    if (!view || !window || depth > 40 || !BDSSwipeShown(view)) return NO;
+    NSString *text = BDSSwipeViewText(view);
+    if (!text.length) text = view.accessibilityLabel;
+    if (text.length && text.length <= 80 && [text containsString:@"完成解锁"]) return YES;
+    for (UIView *sub in view.subviews) {
+        if (BDSFindAdCountdown(sub, window, depth + 1)) return YES;
+    }
+    return NO;
+}
+
+static BOOL BDSSwipeAdPageVisible(void) {
+    for (UIWindow *window in BDSSwipeVisibleWindows()) {
+        if (BDSFindAdCountdown(window, window, 0) || BDSFindAdPresent(window, window, 0)) return YES;
+    }
+    return NO;
+}
+
 static BOOL BDSFindAdFinished(UIView *view, UIWindow *window, int depth) {
     if (!view || !window || depth > 40 || !BDSSwipeShown(view)) return NO;
     NSString *text = BDSSwipeViewText(view);
@@ -7044,9 +7063,15 @@ static void BDSSwipeCloseFinishedAd(void) {
         }
         BOOL adHere = NO;
         BOOL finished = NO;
+        BOOL countdown = NO;
         for (UIWindow *window in BDSSwipeVisibleWindows()) {
             if (BDSFindAdPresent(window, window, 0)) adHere = YES;
             if (BDSFindAdFinished(window, window, 0)) finished = YES;
+            if (BDSFindAdCountdown(window, window, 0)) countdown = YES;
+        }
+        if (countdown && !finished) {
+            g_bdsAdSawPlaying = YES;
+            return;
         }
         BOOL firstSight = !g_bdsAdSawPlaying;
         g_bdsAdSawPlaying = adHere;
@@ -7081,10 +7106,19 @@ static void BDSSwipeTick(uint64_t generation) {
             BDSSwipeCloseFinishedAd();
             NSTimeInterval now = NSDate.date.timeIntervalSince1970;
             BOOL circle = BDSSwipeRewardCircleVisible();
+            BOOL adPage = BDSSwipeAdPageVisible() || BDSFindAdFinished(BDSSwipeContentWindow(), BDSSwipeContentWindow(), 0);
             UIWindow *content = BDSSwipeContentWindow();
+            for (UIWindow *window in BDSSwipeVisibleWindows()) {
+                if (BDSFindAdFinished(window, window, 0)) { adPage = YES; break; }
+            }
             BOOL home = content && [[BDSSwipeSelectedTabTitle(content) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] isEqualToString:@"百度"];
             if (g_bdsSwipeDue > 0 && now >= g_bdsSwipeDue) {
-                if (circle) {
+                if (adPage) {
+                    if (!g_bdsSwipeHoldNoted) {
+                        g_bdsSwipeHoldNoted = YES;
+                        BDSSwipeNote(@"暂停 广告页");
+                    }
+                } else if (circle) {
                     g_bdsSwipeHoldNoted = NO;
                     BDSSwipeAct(NO);
                     g_bdsSwipeDue = NSDate.date.timeIntervalSince1970 + BDSSwipeDelay(kBDSSwipeMinSeconds, kBDSSwipeMaxSeconds);
@@ -7094,7 +7128,12 @@ static void BDSSwipeTick(uint64_t generation) {
                 }
             }
             if (generation == g_bdsSwipeGen && g_bdsBackDue > 0 && NSDate.date.timeIntervalSince1970 >= g_bdsBackDue) {
-                if (home) {
+                if (adPage) {
+                    if (!g_bdsBackHoldNoted) {
+                        g_bdsBackHoldNoted = YES;
+                        BDSSwipeNote(@"暂停 广告页");
+                    }
+                } else if (home) {
                     g_bdsBackHoldNoted = NO;
                     if (BDSSwipeTapVideo(content)) {
                         g_bdsSwipeBack++;
@@ -7384,7 +7423,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.05";
+    page.title=@"卐解 12.3.06";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
