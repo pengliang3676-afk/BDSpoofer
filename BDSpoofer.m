@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.04：右上角 BDPFlowVideoActivityTimerView 在才上滑和返回，没有就暂停。返回后是主页再点视频。
 //  12.3.03：返回到点就退，不看是不是播放页。退成功后如果是主页，再点视频。
 //  12.3.02：视频页底下还有百度/视频/游戏/我的，也要上滑。没有关注或整页视频才算主页。
 //  12.3.01：上滑和返回改回测试版，只在播放页动整页列表。
@@ -2207,7 +2208,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.03）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.04）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6292,7 +6293,7 @@ static void BDSAppendRecent(NSMutableString *text, NSArray<NSString *> *log) {
 
 static NSString *BDSSwipeDiagnostics(void) {
     NSMutableString *text = [NSMutableString string];
-    [text appendFormat:@"\n\n--- 第一部分 上滑和返回 ---\n开关：%@\n上滑 125–185 秒，返回 420–720 秒。返回后是主页就点视频。计时不重算。",
+    [text appendFormat:@"\n\n--- 第一部分 上滑和返回 ---\n开关：%@\n上滑 125–185 秒，返回 420–720 秒。右上角转圈才动，没有就暂停。返回后是主页就点视频。",
      g_bdsSwipeOn ? @"开" : @"关"];
     [text appendFormat:@"\n上滑 %llu  返回 %llu  跳过 %llu",
      (unsigned long long)g_bdsSwipeUp, (unsigned long long)g_bdsSwipeBack,
@@ -6531,8 +6532,9 @@ static void BDSSwipeWalk(UIView *view, UIWindow *window, BDSSwipeLook *look, BOO
         BOOL big = box.size.width > screen.width * 0.70 && box.size.height > screen.height * 0.55;
         NSInteger items = BDSSwipeItemCount(scroll);
         BOOL vertical = scroll.bounds.size.height + 2 >= scroll.bounds.size.width;
-        BOOL pages = scroll.pagingEnabled || items > 1 || scroll.contentSize.height > scroll.bounds.size.height + 20;
-        if (big && vertical && pages && (scroll.scrollEnabled || items > 1) && BDSSwipeFeedBetter(scroll, look.feed)) {
+        BOOL pages = scroll.pagingEnabled || items > 1 || scroll.contentSize.height > scroll.bounds.size.height + 20 ||
+                     scroll.scrollEnabled || [scroll isKindOfClass:UICollectionView.class];
+        if (big && vertical && pages && BDSSwipeFeedBetter(scroll, look.feed)) {
             look.feed = scroll;
         }
     }
@@ -6779,6 +6781,31 @@ static BOOL BDSSwipeTapPoint(UIView *view, CGPoint windowPoint) {
     }
 }
 
+static BOOL g_bdsSwipeHoldNoted = NO;
+static BOOL g_bdsBackHoldNoted = NO;
+
+static BOOL BDSSwipeCircleInView(UIView *view, UIWindow *window, int depth) {
+    if (!view || !window || depth > 40 || !BDSSwipeShown(view)) return NO;
+    if ([NSStringFromClass(view.class) containsString:@"BDPFlowVideoActivityTimerView"]) {
+        CGRect box = [view convertRect:view.bounds toView:window];
+        CGSize screen = window.bounds.size;
+        BOOL topRight = CGRectGetMidX(box) > screen.width * 0.62 && CGRectGetMinY(box) < screen.height * 0.30;
+        BOOL sizeOk = box.size.width >= 16 && box.size.width <= 200 && box.size.height >= 16 && box.size.height <= 220;
+        if (topRight && sizeOk && CGRectIntersectsRect(box, window.bounds)) return YES;
+    }
+    for (UIView *sub in view.subviews) {
+        if (BDSSwipeCircleInView(sub, window, depth + 1)) return YES;
+    }
+    return NO;
+}
+
+static BOOL BDSSwipeRewardCircleVisible(void) {
+    for (UIWindow *window in BDSSwipeVisibleWindows()) {
+        if (BDSSwipeCircleInView(window, window, 0)) return YES;
+    }
+    return NO;
+}
+
 static NSString *BDSSwipeSelectedTabTitle(UIWindow *window) {
     UITabBar *bar = BDSSwipeFindTabBar(window, 0);
     if (!bar || !BDSSwipeShown(bar) || !bar.items.count) return nil;
@@ -6839,26 +6866,16 @@ static void BDSSwipeAct(BOOL back) {
             }
             return;
         }
-        NSInteger homeTitles = 0;
-        BOOL tabBar = BDSSwipeHomeVisible(content) || BDSSwipeBottomIsHome(content, content, 0, &homeTitles);
         BDSSwipeLook *look = [BDSSwipeLook new];
         for (UIWindow *window in BDSSwipeVisibleWindows()) {
             BDSSwipeWalk(window, window, look, window == content, 0);
         }
-        BOOL playingLook = !look.web && (look.video || look.rail);
-        BOOL playerPage = playingLook && look.feed;
-        BOOL home = tabBar && !playingLook;
-        if (!playerPage) {
-            g_bdsSwipeSkip++;
-            BDSSwipeNote(home ? @"跳过 主页" : (look.web ? @"跳过 不是播放页" : (look.feed ? @"跳过 不是播放页" : @"跳过 没有列表")));
-            return;
-        }
-        if (BDSSwipeMoveFeed(look.feed, NO)) {
+        if (look.feed && BDSSwipeMoveFeed(look.feed, NO)) {
             g_bdsSwipeUp++;
             BDSSwipeNote(@"上滑");
         } else {
             g_bdsSwipeSkip++;
-            BDSSwipeNote(@"跳过 列表到头");
+            BDSSwipeNote(look.feed ? @"跳过 列表到头" : @"跳过 没有列表");
         }
     } @catch (NSException *exception) {
         (void)exception;
@@ -6976,13 +6993,38 @@ static void BDSSwipeTick(uint64_t generation) {
         if (active && !BDSSwipePanelOpen()) {
             BDSSwipeCloseFinishedAd();
             NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+            BOOL circle = BDSSwipeRewardCircleVisible();
+            UIWindow *content = BDSSwipeContentWindow();
+            BOOL home = content && [[BDSSwipeSelectedTabTitle(content) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] isEqualToString:@"百度"];
             if (g_bdsSwipeDue > 0 && now >= g_bdsSwipeDue) {
-                BDSSwipeAct(NO);
-                g_bdsSwipeDue = NSDate.date.timeIntervalSince1970 + BDSSwipeDelay(kBDSSwipeMinSeconds, kBDSSwipeMaxSeconds);
+                if (circle) {
+                    g_bdsSwipeHoldNoted = NO;
+                    BDSSwipeAct(NO);
+                    g_bdsSwipeDue = NSDate.date.timeIntervalSince1970 + BDSSwipeDelay(kBDSSwipeMinSeconds, kBDSSwipeMaxSeconds);
+                } else if (!g_bdsSwipeHoldNoted) {
+                    g_bdsSwipeHoldNoted = YES;
+                    BDSSwipeNote(@"暂停 没有转圈");
+                }
             }
             if (generation == g_bdsSwipeGen && g_bdsBackDue > 0 && NSDate.date.timeIntervalSince1970 >= g_bdsBackDue) {
-                BDSSwipeAct(YES);
-                g_bdsBackDue = NSDate.date.timeIntervalSince1970 + BDSSwipeDelay(kBDSBackMinSeconds, kBDSBackMaxSeconds);
+                if (home) {
+                    g_bdsBackHoldNoted = NO;
+                    if (BDSSwipeTapVideo(content)) {
+                        g_bdsSwipeBack++;
+                        BDSSwipeNote(@"返回 进入视频");
+                    } else {
+                        g_bdsSwipeSkip++;
+                        BDSSwipeNote(@"跳过 没找到视频栏");
+                    }
+                    g_bdsBackDue = NSDate.date.timeIntervalSince1970 + BDSSwipeDelay(kBDSBackMinSeconds, kBDSBackMaxSeconds);
+                } else if (circle) {
+                    g_bdsBackHoldNoted = NO;
+                    BDSSwipeAct(YES);
+                    g_bdsBackDue = NSDate.date.timeIntervalSince1970 + BDSSwipeDelay(kBDSBackMinSeconds, kBDSBackMaxSeconds);
+                } else if (!g_bdsBackHoldNoted) {
+                    g_bdsBackHoldNoted = YES;
+                    BDSSwipeNote(@"暂停 没有转圈");
+                }
             }
         }
         if (generation == g_bdsSwipeGen && g_bdsSwipeOn) BDSSwipeTick(generation);
@@ -7255,7 +7297,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.03";
+    page.title=@"卐解 12.3.04";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
