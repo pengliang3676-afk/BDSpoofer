@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.2.05：系统来问已装 App 时按容器名单回答。微信、支付宝固定已装。
 //  12.2.04：广告探测器来问时按名单回答。系统问过哪些 App 只记在自检里。
 //  12.2.03：自检写出广告有没有来问已装 App，以及来问了几次。
 //  12.2.02：每个容器一个路由器地址，跟 Wi-Fi 名字绑在一起。再点一键才换。
@@ -918,7 +919,7 @@ static BDSDiagCounter g_diagBaiduTargeted;
 static BDSDiagCounter g_diagBlockLaunchTime;
 static BDSDiagCounter g_diagInstallList;
 static BDSDiagCounter g_diagProbe;
-// 0–25 跟已装名单顺序一致，26 微信，27 支付宝。只计数，不改平时的打开结果。
+// 0–25 跟已装名单顺序一致，26 微信，27 支付宝。
 static uint64_t g_schemeAsk[28];
 
 #define BDS_DIAG_RECORD(counter, state) do { \
@@ -2183,7 +2184,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.2.04）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.2.05）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -4121,9 +4122,9 @@ static BOOL new_fileExistsAtPathIsDir(id self, SEL _cmd, NSString *path, BOOL *i
 
 #pragma mark - 广告询问的已装 App
 //
-// 只包住百度广告的 getInstallList:。它内部用 canOpenURL 逐个问 scheme。
-// 询问期间按本容器的名单回答。询问之外，打开微信、支付宝仍走真机。
+// 系统用 canOpenURL 问已装 App 时，按本容器名单回答。
 // 微信、支付宝固定报已安装。其余主流 App 在一键基础时抽一半多，写进配置。
+// 不在这份名单里的网址仍走原来的结果。
 static NSArray<NSString *> *g_installOn = nil;
 static IMP orig_getInstallList = NULL;
 
@@ -4356,9 +4357,10 @@ static IMP orig_canOpenURL = NULL;
 static BOOL new_canOpenURL(id self, SEL _cmd, NSURL *url) {
     NSString *scheme = bds_url_scheme(url);
     bds_note_scheme_ask(scheme);
-    if (bds_install_probing()) {
-        int answer = bds_install_answer(scheme);
-        if (answer >= 0) return answer == 1;
+    int answer = bds_install_answer(scheme);
+    if (answer >= 0) {
+        BDS_DIAG_RECORD(g_diagObjCJailbreak, answer == 1 ? BDSDiagStateChanged : BDSDiagStateBlocked);
+        return answer == 1;
     }
     if (cfgBool(@"bypassJailbreakDetect", NO)) {
         NSString *scheme = url.scheme.lowercaseString;
@@ -4373,7 +4375,7 @@ static BOOL new_canOpenURL(id self, SEL _cmd, NSURL *url) {
     return NO;
 }
 
-// 广告探测器来问时，内部的 canOpenURL 按容器名单回答。平时打开 App 不改。
+// 名单里的 App，系统一问就按容器名单回答。不在名单里的仍走原来的结果。
 typedef struct { SEL sel; IMP orig; } BDSProbeSlot;
 static BDSProbeSlot g_probeIdSlots[8];
 static BDSProbeSlot g_probeVoidSlots[8];
@@ -6349,7 +6351,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.2.04";
+    page.title=@"卐解 12.2.05";
     page.pageSummary=BDSConfigSummary();
     page.summaryProvider=^NSString *{ return BDSConfigSummary(); };
     __weak BDSActionPage *weakPage=page;
@@ -7657,7 +7659,7 @@ static NSString *BDSAlignmentSelfCheck(void) {
         [advanced appendString:@"\n  充电状态：未充电"];
     }
     bds_install_hook_ad();
-    [advanced appendFormat:@"\n已装 App（只在广告来问时使用）：%@", bds_install_summary()];
+    [advanced appendFormat:@"\n已装 App（系统来问时按这份回答）：%@", bds_install_summary()];
     if (!orig_getInstallList) {
         [advanced appendString:@"\n  广告来问：方法还没出现，看不到有没有在读"];
     } else {
@@ -7683,6 +7685,7 @@ static NSString *BDSAlignmentSelfCheck(void) {
             [advanced appendFormat:@"\n  探测：已来问 %llu 次", (unsigned long long)probeAsks];
         }
     }
+    [advanced appendString:@"\n  系统询问：按容器名单回答"];
     [advanced appendFormat:@"\n  系统问过：%@", bds_scheme_ask_summary()];
 
     message = [message stringByAppendingString:BDSAlignmentSelfCheck()];
@@ -8082,7 +8085,7 @@ hookInst(cls, @selector(systemUptime), (IMP)new_systemUptime, &orig_systemUptime
             }
         }
 
-        // 已装 App 只在广告 getInstallList 询问时改口。canOpenURL 平时仍走原来的判断。
+        // 名单里的 App，canOpenURL 按容器名单回答。不在名单里的仍走原来的判断。
         cls = objc_getClass("UIApplication");
         hookInst(cls, @selector(canOpenURL:), (IMP)new_canOpenURL, &orig_canOpenURL);
         bds_install_hook_ad();
