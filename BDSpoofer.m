@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.2.13：滑屏分成上滑返回、关闭播完广告两部分。开关每次打开都是开，不记住。
 //  12.2.12：上滑和返回按各自计时循环，中途不重算。返回后是主页就点视频。广告播完只点关闭。
 //  12.2.11：滑屏和截屏右边对齐。
 //  12.2.10：滑屏按钮挪到定向指纹旁边、截屏上面。
@@ -848,6 +849,7 @@ static void loadConfig() {
             [merged removeObjectForKey:key];
         }
     }
+    [merged removeObjectForKey:@"autoSwipe"];
     g_config = [merged copy];
     bds_update_c_cache();
 }
@@ -2198,7 +2200,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.2.12）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.2.13）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6220,6 +6222,8 @@ static NSTimeInterval g_bdsSwipeDue = 0;
 static NSTimeInterval g_bdsBackDue = 0;
 static BOOL g_bdsAdSawPlaying = NO;
 static NSTimeInterval g_bdsAdCloseAt = 0;
+static BOOL g_bdsSwipeOn = YES; // 每次打开都是开，不记住。cfgBool(@"autoSwipe", YES)
+static NSMutableArray<NSString *> *g_bdsAdLog;
 
 static BOOL BDSSwipeTapPoint(UIView *view, CGPoint windowPoint);
 
@@ -6246,32 +6250,47 @@ static void BDSSwipeResetLog(void) {
     g_bdsSwipeSkip = 0;
     g_bdsSwipeLast = nil;
     [g_bdsSwipeLog removeAllObjects];
+    [g_bdsAdLog removeAllObjects];
 }
 
-static void BDSSwipeNote(NSString *what) {
-    if (!g_bdsSwipeLog) g_bdsSwipeLog = [NSMutableArray array];
+static void BDSNoteList(NSMutableArray<NSString *> **slot, NSString **last, NSString *what) {
+    if (!*slot) *slot = [NSMutableArray array];
     NSDateComponents *parts = [[NSCalendar currentCalendar] components:NSCalendarUnitHour | NSCalendarUnitMinute | NSCalendarUnitSecond fromDate:[NSDate date]];
     NSString *line = [NSString stringWithFormat:@"%02ld:%02ld:%02ld %@",
                       (long)parts.hour, (long)parts.minute, (long)parts.second, what ?: @""];
-    g_bdsSwipeLast = line;
-    [g_bdsSwipeLog addObject:line];
-    while (g_bdsSwipeLog.count > 16) [g_bdsSwipeLog removeObjectAtIndex:0];
+    if (last) *last = line;
+    [*slot addObject:line];
+    while ((*slot).count > 12) [*slot removeObjectAtIndex:0];
+}
+
+static void BDSSwipeNote(NSString *what) {
+    BDSNoteList(&g_bdsSwipeLog, &g_bdsSwipeLast, what);
+}
+
+static void BDSAdNote(NSString *what) {
+    BDSNoteList(&g_bdsAdLog, NULL, what);
+}
+
+static void BDSAppendRecent(NSMutableString *text, NSArray<NSString *> *log) {
+    if (!log.count) {
+        [text appendString:@"\n最近：还没有"];
+        return;
+    }
+    [text appendString:@"\n最近："];
+    for (NSString *line in log) [text appendFormat:@"\n%@", line];
 }
 
 static NSString *BDSSwipeDiagnostics(void) {
     NSMutableString *text = [NSMutableString string];
-    [text appendFormat:@"\n\n--- 滑屏（上滑 125–185 秒，返回 420–720 秒，计时不重算，主页点视频，广告播完只关闭）---\n开关：%@",
-     cfgBool(@"autoSwipe", YES) ? @"开" : @"关"];
-    [text appendFormat:@"\n上滑 %llu  下滑 %llu  返回 %llu  关闭广告 %llu  跳过 %llu",
-     (unsigned long long)g_bdsSwipeUp, (unsigned long long)g_bdsSwipeDown,
-     (unsigned long long)g_bdsSwipeBack, (unsigned long long)g_bdsSwipeClose,
+    [text appendFormat:@"\n\n--- 第一部分 上滑和返回 ---\n开关：%@\n上滑 125–185 秒，返回 420–720 秒。返回后是主页就点视频。计时不重算。",
+     g_bdsSwipeOn ? @"开" : @"关"];
+    [text appendFormat:@"\n上滑 %llu  返回 %llu  跳过 %llu",
+     (unsigned long long)g_bdsSwipeUp, (unsigned long long)g_bdsSwipeBack,
      (unsigned long long)g_bdsSwipeSkip];
-    if (!g_bdsSwipeLog.count) {
-        [text appendString:@"\n最近动作：还没有"];
-    } else {
-        [text appendString:@"\n最近动作："];
-        for (NSString *line in g_bdsSwipeLog) [text appendFormat:@"\n%@", line];
-    }
+    BDSAppendRecent(text, g_bdsSwipeLog);
+    [text appendString:@"\n\n--- 第二部分 关闭播完的广告 ---"];
+    [text appendFormat:@"\n关闭 %llu", (unsigned long long)g_bdsSwipeClose];
+    BDSAppendRecent(text, g_bdsAdLog);
     return text;
 }
 
@@ -6746,7 +6765,7 @@ static BOOL BDSSwipeTapPoint(UIView *view, CGPoint windowPoint) {
 
 static void BDSSwipeEnterVideoIfHome(uint64_t generation, int tries) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.9 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (generation != g_bdsSwipeGen || !cfgBool(@"autoSwipe", YES)) return;
+        if (generation != g_bdsSwipeGen || !g_bdsSwipeOn) return;
         if ((UIApplication.sharedApplication.applicationState != UIApplicationStateActive || BDSSwipePanelOpen()) && tries < 5) {
             BDSSwipeEnterVideoIfHome(generation, tries + 1);
             return;
@@ -6835,7 +6854,7 @@ static void BDSSwipeCloseFinishedAd(void) {
         g_bdsAdCloseAt = now;
         g_bdsAdSawPlaying = NO;
         g_bdsSwipeClose++;
-        BDSSwipeNote(@"关闭广告");
+        BDSAdNote(@"关闭广告");
     } @catch (NSException *exception) {
         (void)exception;
     }
@@ -6844,7 +6863,7 @@ static void BDSSwipeCloseFinishedAd(void) {
 static void BDSSwipeTick(uint64_t generation) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        if (generation != g_bdsSwipeGen || !cfgBool(@"autoSwipe", YES)) return;
+        if (generation != g_bdsSwipeGen || !g_bdsSwipeOn) return;
         BOOL active = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
         if (active && !BDSSwipePanelOpen()) {
             BDSSwipeCloseFinishedAd();
@@ -6858,7 +6877,7 @@ static void BDSSwipeTick(uint64_t generation) {
                 g_bdsBackDue = NSDate.date.timeIntervalSince1970 + BDSSwipeDelay(kBDSBackMinSeconds, kBDSBackMaxSeconds);
             }
         }
-        if (generation == g_bdsSwipeGen && cfgBool(@"autoSwipe", YES)) BDSSwipeTick(generation);
+        if (generation == g_bdsSwipeGen && g_bdsSwipeOn) BDSSwipeTick(generation);
     });
 }
 
@@ -6870,7 +6889,7 @@ static void BDSSwipeArm(uint64_t generation) {
 }
 
 static void BDSSwipeSetEnabled(BOOL on) {
-    saveConfigValues(@{@"autoSwipe": @(on)});
+    g_bdsSwipeOn = on;
     g_bdsSwipeGen++;
     if (!on) {
         BDSSwipeNote(@"已关闭");
@@ -6881,9 +6900,9 @@ static void BDSSwipeSetEnabled(BOOL on) {
 }
 
 static void BDSSwipeArmIfEnabled(void) {
-    if (!cfgBool(@"autoSwipe", YES)) return;
+    g_bdsSwipeOn = YES;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!cfgBool(@"autoSwipe", YES)) return;
+        if (!g_bdsSwipeOn) return;
         g_bdsSwipeGen++;
         BDSSwipeNote(@"已打开");
         BDSSwipeArm(g_bdsSwipeGen);
@@ -7128,24 +7147,24 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.2.12";
+    page.title=@"卐解 12.2.13";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
     page.udidText=[NSString stringWithFormat:@"UDID：%@", bds_udid_value().length ? bds_udid_value() : @"尚未生成"];
-    page.swipeOn=cfgBool(@"autoSwipe", YES);
+    page.swipeOn=g_bdsSwipeOn;
     __weak BDSActionPage *weakPage=page;
     page.summaryProvider=^NSString *{
         weakPage.summaryLead=BDSConfigLead();
         weakPage.summaryRest=BDSConfigRest();
         weakPage.udidText=[NSString stringWithFormat:@"UDID：%@", bds_udid_value().length ? bds_udid_value() : @"尚未生成"];
-        weakPage.swipeOn=cfgBool(@"autoSwipe", YES);
+        weakPage.swipeOn=g_bdsSwipeOn;
         return BDSConfigSummary();
     };
     page.toggleSwipe=^{
-        BDSSwipeSetEnabled(!cfgBool(@"autoSwipe", YES));
+        BDSSwipeSetEnabled(!g_bdsSwipeOn);
         if (!weakPage) return;
-        weakPage.swipeOn=cfgBool(@"autoSwipe", YES);
+        weakPage.swipeOn=g_bdsSwipeOn;
         weakPage.summaryLead=BDSConfigLead();
         weakPage.summaryRest=BDSConfigRest();
         weakPage.pageSummary=BDSConfigSummary();
