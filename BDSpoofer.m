@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.2.12：上滑和返回按各自计时循环，中途不重算。返回后是主页就点视频。广告播完只点关闭。
 //  12.2.11：滑屏和截屏右边对齐。
 //  12.2.10：滑屏按钮挪到定向指纹旁边、截屏上面。
 //  12.2.09：滑屏改成按钮，默认开。上滑 125–185 秒，返回 420–720 秒。
@@ -2197,7 +2198,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.2.11）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.2.12）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6217,6 +6218,10 @@ static uint64_t g_bdsSwipeSkip = 0;
 static NSString *g_bdsSwipeLast;
 static NSTimeInterval g_bdsSwipeDue = 0;
 static NSTimeInterval g_bdsBackDue = 0;
+static BOOL g_bdsAdSawPlaying = NO;
+static NSTimeInterval g_bdsAdCloseAt = 0;
+
+static BOOL BDSSwipeTapPoint(UIView *view, CGPoint windowPoint);
 
 @interface BDSSwipeLook : NSObject
 @property(nonatomic,assign) BOOL video;
@@ -6255,7 +6260,7 @@ static void BDSSwipeNote(NSString *what) {
 
 static NSString *BDSSwipeDiagnostics(void) {
     NSMutableString *text = [NSMutableString string];
-    [text appendFormat:@"\n\n--- 滑屏（上滑 125–185 秒，返回 420–720 秒）---\n开关：%@",
+    [text appendFormat:@"\n\n--- 滑屏（上滑 125–185 秒，返回 420–720 秒，计时不重算，主页点视频，广告播完只关闭）---\n开关：%@",
      cfgBool(@"autoSwipe", YES) ? @"开" : @"关"];
     [text appendFormat:@"\n上滑 %llu  下滑 %llu  返回 %llu  关闭广告 %llu  跳过 %llu",
      (unsigned long long)g_bdsSwipeUp, (unsigned long long)g_bdsSwipeDown,
@@ -6432,7 +6437,9 @@ static BOOL BDSSwipeCloseControl(UIButton *button, UIWindow *window, BOOL *named
     NSString *title = button.currentTitle ?: @"";
     NSString *acc = button.accessibilityLabel ?: @"";
     if ([title containsString:@"详情"] || [title containsString:@"观看"] || [title containsString:@"重播"] ||
-        [title containsString:@"关注"] || [title containsString:@"点赞"] || [title containsString:@"选集"]) return NO;
+        [title containsString:@"关注"] || [title containsString:@"点赞"] || [title containsString:@"选集"] ||
+        [title containsString:@"金币"] || [acc containsString:@"金币"] || [acc containsString:@"奖励"]) return NO;
+    if (title.length && [[title stringByTrimmingCharactersInSet:NSCharacterSet.decimalDigitCharacterSet] length] == 0) return NO;
     CGRect box = [button convertRect:button.bounds toView:window];
     if (box.size.width < 16 || box.size.height < 16 || box.size.width > 72 || box.size.height > 72) return NO;
     BOOL named = [acc containsString:@"关闭"] || [acc localizedCaseInsensitiveContainsString:@"close"] ||
@@ -6615,6 +6622,149 @@ static BOOL BDSSwipePop(void) {
     return best.topViewController != before;
 }
 
+static BOOL BDSSwipeShown(UIView *view) {
+    for (UIView *item = view; item; item = item.superview) {
+        if (item.hidden || item.alpha < 0.05) return NO;
+    }
+    return view.window != nil;
+}
+
+static UIView *BDSSwipeFindVideoLabel(UIView *view, UIWindow *window, int depth) {
+    if (!view || !window || depth > 40) return nil;
+    if (BDSSwipeShown(view)) {
+        NSString *text = [BDSSwipeViewText(view) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if ([text isEqualToString:@"视频"]) {
+            CGRect box = [view convertRect:view.bounds toView:window];
+            CGSize screen = window.bounds.size;
+            if (CGRectGetMidY(box) > screen.height * 0.78 &&
+                CGRectGetMidX(box) < screen.width * 0.48 &&
+                box.size.width > 8 && box.size.width < 90 &&
+                box.size.height > 8 && box.size.height < 56) {
+                return view;
+            }
+        }
+    }
+    for (UIView *sub in view.subviews) {
+        UIView *found = BDSSwipeFindVideoLabel(sub, window, depth + 1);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static BOOL BDSSwipeTapVideo(UIWindow *window) {
+    if (!window) return NO;
+    UIView *label = BDSSwipeFindVideoLabel(window, window, 0);
+    UITabBar *bar = nil;
+    for (UIView *view = label; view; view = view.superview) {
+        if ([view isKindOfClass:UITabBar.class]) { bar = (UITabBar *)view; break; }
+    }
+    if (!bar) bar = BDSSwipeFindTabBar(window, 0);
+    if (bar && BDSSwipeShown(bar)) {
+        NSArray<UITabBarItem *> *items = bar.items;
+        NSInteger index = NSNotFound;
+        for (NSInteger i = 0; i < (NSInteger)items.count; i++) {
+            NSString *title = [items[i].title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if ([title isEqualToString:@"视频"]) { index = i; break; }
+        }
+        if (index != NSNotFound) {
+            UIResponder *responder = bar;
+            while (responder && ![responder isKindOfClass:UITabBarController.class]) responder = responder.nextResponder;
+            if ([responder isKindOfClass:UITabBarController.class] && index < (NSInteger)((UITabBarController *)responder).viewControllers.count) {
+                ((UITabBarController *)responder).selectedIndex = index;
+                return YES;
+            }
+            if ([bar.delegate respondsToSelector:@selector(tabBar:didSelectItem:)]) {
+                bar.selectedItem = items[index];
+                [bar.delegate tabBar:bar didSelectItem:items[index]];
+                return YES;
+            }
+        }
+    }
+    if (!label) return NO;
+    CGRect box = [label convertRect:label.bounds toView:window];
+    CGPoint point = CGPointMake(CGRectGetMidX(box), CGRectGetMidY(box));
+    UIView *hit = [window hitTest:point withEvent:nil] ?: label;
+    for (UIView *view = hit; view && view != window; view = view.superview) {
+        if ([view isKindOfClass:UIControl.class]) {
+            [(UIControl *)view sendActionsForControlEvents:UIControlEventTouchUpInside];
+            return YES;
+        }
+    }
+    return BDSSwipeTapPoint(hit, point);
+}
+
+static BOOL BDSSwipeTapPoint(UIView *view, CGPoint windowPoint) {
+    if (!view.window) return NO;
+    SEL setTimestamp = NSSelectorFromString(@"setTimestamp:");
+    SEL setPhase = NSSelectorFromString(@"setPhase:");
+    SEL setTapCount = NSSelectorFromString(@"setTapCount:");
+    SEL setWindow = NSSelectorFromString(@"setWindow:");
+    SEL setView = NSSelectorFromString(@"setView:");
+    SEL setLoc = NSSelectorFromString(@"_setLocationInWindow:resetPrevious:");
+    SEL touchesEvent = NSSelectorFromString(@"_touchesEvent");
+    SEL clearTouches = NSSelectorFromString(@"_clearTouches");
+    SEL addTouch = NSSelectorFromString(@"_addTouch:forDelayedDelivery:");
+    UIApplication *app = UIApplication.sharedApplication;
+    UITouch *touch = [UITouch new];
+    if (![touch respondsToSelector:setLoc] || ![app respondsToSelector:touchesEvent]) return NO;
+    @try {
+        for (NSInteger phase = 0; phase <= 3; phase += 3) {
+            NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+            ((void (*)(id, SEL, NSTimeInterval))objc_msgSend)(touch, setTimestamp, now);
+            ((void (*)(id, SEL, NSInteger))objc_msgSend)(touch, setPhase, phase);
+            ((void (*)(id, SEL, NSUInteger))objc_msgSend)(touch, setTapCount, 1);
+            ((void (*)(id, SEL, id))objc_msgSend)(touch, setWindow, view.window);
+            ((void (*)(id, SEL, id))objc_msgSend)(touch, setView, view);
+            BOOL reset = phase == 0;
+            NSMethodSignature *sig = [touch methodSignatureForSelector:setLoc];
+            if (!sig) return NO;
+            NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+            [inv setSelector:setLoc];
+            [inv setArgument:&windowPoint atIndex:2];
+            [inv setArgument:&reset atIndex:3];
+            [inv invokeWithTarget:touch];
+            UIEvent *event = ((id (*)(id, SEL))objc_msgSend)(app, touchesEvent);
+            if ([event respondsToSelector:clearTouches]) ((void (*)(id, SEL))objc_msgSend)(event, clearTouches);
+            if ([event respondsToSelector:addTouch]) {
+                BOOL delayed = NO;
+                NSMethodSignature *asig = [event methodSignatureForSelector:addTouch];
+                if (!asig) return NO;
+                NSInvocation *ainv = [NSInvocation invocationWithMethodSignature:asig];
+                [ainv setSelector:addTouch];
+                [ainv setArgument:&touch atIndex:2];
+                [ainv setArgument:&delayed atIndex:3];
+                [ainv invokeWithTarget:event];
+            }
+            [app sendEvent:event];
+        }
+        return YES;
+    } @catch (NSException *exception) {
+        (void)exception;
+        return NO;
+    }
+}
+
+static void BDSSwipeEnterVideoIfHome(uint64_t generation, int tries) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.9 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (generation != g_bdsSwipeGen || !cfgBool(@"autoSwipe", YES)) return;
+        if ((UIApplication.sharedApplication.applicationState != UIApplicationStateActive || BDSSwipePanelOpen()) && tries < 5) {
+            BDSSwipeEnterVideoIfHome(generation, tries + 1);
+            return;
+        }
+        if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive || BDSSwipePanelOpen()) return;
+        UIWindow *content = BDSSwipeContentWindow();
+        if (!content) return;
+        NSInteger homeTitles = 0;
+        BOOL home = BDSSwipeHomeVisible(content) || BDSSwipeBottomIsHome(content, content, 0, &homeTitles);
+        if (!home) return;
+        if (BDSSwipeTapVideo(content)) BDSSwipeNote(@"进入视频");
+        else {
+            g_bdsSwipeSkip++;
+            BDSSwipeNote(@"跳过 没找到视频栏");
+        }
+    });
+}
+
 static void BDSSwipeAct(BOOL back) {
     if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     if (BDSSwipePanelOpen()) {
@@ -6635,53 +6785,25 @@ static void BDSSwipeAct(BOOL back) {
         for (UIWindow *window in BDSSwipeVisibleWindows()) {
             BDSSwipeWalk(window, window, look, window == content, 0);
         }
-        BOOL ended = look.endedText || BDSSwipePlayerEnded(look.player);
-        BOOL adPage = !home && !look.web && (look.ad || look.endedText) && (look.video || look.rail || look.endedText);
-        BOOL playerPage = !home && !look.web && look.feed && (look.video || look.rail);
-        if (home) {
-            g_bdsSwipeSkip++;
-            BDSSwipeNote(@"跳过 主页");
-            return;
-        }
-        if (adPage && !ended) {
-            BDSSwipeNote(@"广告播放中");
-            return;
-        }
-        if (adPage && ended) {
-            if (look.closeButton) {
-                [look.closeButton sendActionsForControlEvents:UIControlEventTouchUpInside];
-                g_bdsSwipeClose++;
-                BDSSwipeNote(@"关闭广告");
-            } else {
-                g_bdsSwipeSkip++;
-                BDSSwipeNote(@"跳过 广告播完但没找到关闭");
-            }
-            return;
-        }
-        if (!playerPage) {
-            g_bdsSwipeSkip++;
-            BDSSwipeNote(@"跳过 不是播放页");
-            return;
-        }
         if (back) {
             if (BDSSwipePop()) {
                 g_bdsSwipeBack++;
                 BDSSwipeNote(@"返回");
-            } else {
+            } else if (!home) {
                 g_bdsSwipeSkip++;
                 BDSSwipeNote(@"跳过 没有系统返回");
             }
+            BDSSwipeEnterVideoIfHome(g_bdsSwipeGen, 0);
             return;
         }
-        BOOL down = (arc4random_uniform(100) == 0);
-        if (look.feed && BDSSwipeMoveFeed(look.feed, down)) {
-            if (down) {
-                g_bdsSwipeDown++;
-                BDSSwipeNote(@"下滑");
-            } else {
-                g_bdsSwipeUp++;
-                BDSSwipeNote(@"上滑");
-            }
+        if (home || look.web) {
+            g_bdsSwipeSkip++;
+            BDSSwipeNote(home ? @"跳过 主页" : @"跳过 不是播放页");
+            return;
+        }
+        if (look.feed && BDSSwipeMoveFeed(look.feed, NO)) {
+            g_bdsSwipeUp++;
+            BDSSwipeNote(@"上滑");
         } else {
             g_bdsSwipeSkip++;
             BDSSwipeNote(look.feed ? @"跳过 列表到头" : @"跳过 没有列表");
@@ -6693,26 +6815,47 @@ static void BDSSwipeAct(BOOL back) {
     }
 }
 
+static void BDSSwipeCloseFinishedAd(void) {
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive || BDSSwipePanelOpen()) return;
+    @try {
+        UIWindow *content = BDSSwipeContentWindow();
+        if (!content) return;
+        BDSSwipeLook *look = [BDSSwipeLook new];
+        for (UIWindow *window in BDSSwipeVisibleWindows()) {
+            BDSSwipeWalk(window, window, look, window == content, 0);
+        }
+        BOOL marked = look.ad || look.endedText;
+        BOOL ended = look.endedText || BDSSwipePlayerEnded(look.player);
+        if (marked && !look.closeButton) g_bdsAdSawPlaying = YES;
+        if (!marked) g_bdsAdSawPlaying = NO;
+        if (!marked || !look.closeButton || !(ended || g_bdsAdSawPlaying)) return;
+        NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+        if (now - g_bdsAdCloseAt < 3) return;
+        [look.closeButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+        g_bdsAdCloseAt = now;
+        g_bdsAdSawPlaying = NO;
+        g_bdsSwipeClose++;
+        BDSSwipeNote(@"关闭广告");
+    } @catch (NSException *exception) {
+        (void)exception;
+    }
+}
+
 static void BDSSwipeTick(uint64_t generation) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         if (generation != g_bdsSwipeGen || !cfgBool(@"autoSwipe", YES)) return;
         BOOL active = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
         if (active && !BDSSwipePanelOpen()) {
+            BDSSwipeCloseFinishedAd();
             NSTimeInterval now = NSDate.date.timeIntervalSince1970;
-            BOOL swiped = NO;
             if (g_bdsSwipeDue > 0 && now >= g_bdsSwipeDue) {
                 BDSSwipeAct(NO);
-                swiped = YES;
                 g_bdsSwipeDue = NSDate.date.timeIntervalSince1970 + BDSSwipeDelay(kBDSSwipeMinSeconds, kBDSSwipeMaxSeconds);
             }
             if (generation == g_bdsSwipeGen && g_bdsBackDue > 0 && NSDate.date.timeIntervalSince1970 >= g_bdsBackDue) {
-                if (swiped) {
-                    g_bdsBackDue = NSDate.date.timeIntervalSince1970 + 3;
-                } else {
-                    BDSSwipeAct(YES);
-                    g_bdsBackDue = NSDate.date.timeIntervalSince1970 + BDSSwipeDelay(kBDSBackMinSeconds, kBDSBackMaxSeconds);
-                }
+                BDSSwipeAct(YES);
+                g_bdsBackDue = NSDate.date.timeIntervalSince1970 + BDSSwipeDelay(kBDSBackMinSeconds, kBDSBackMaxSeconds);
             }
         }
         if (generation == g_bdsSwipeGen && cfgBool(@"autoSwipe", YES)) BDSSwipeTick(generation);
@@ -6985,7 +7128,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.2.11";
+    page.title=@"卐解 12.2.12";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
