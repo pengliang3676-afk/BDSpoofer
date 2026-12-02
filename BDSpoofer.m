@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.02：视频页底下还有百度/视频/游戏/我的，也要上滑。没有关注或整页视频才算主页。
 //  12.3.01：上滑和返回改回测试版，只在播放页动整页列表。
 //  12.2.17：先看见广告，再把随后出现的 X 或关闭记成关闭弹窗=广告关闭。
 //  12.2.16：只有出现 X 或关闭才点弹窗。展示广告不动。
@@ -2205,7 +2206,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.01）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.02）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6788,8 +6789,13 @@ static void BDSSwipeEnterVideoIfHome(uint64_t generation, int tries) {
         UIWindow *content = BDSSwipeContentWindow();
         if (!content) return;
         NSInteger homeTitles = 0;
-        BOOL home = BDSSwipeHomeVisible(content) || BDSSwipeBottomIsHome(content, content, 0, &homeTitles);
-        if (!home) return;
+        BOOL tabBar = BDSSwipeHomeVisible(content) || BDSSwipeBottomIsHome(content, content, 0, &homeTitles);
+        BDSSwipeLook *look = [BDSSwipeLook new];
+        for (UIWindow *window in BDSSwipeVisibleWindows()) {
+            BDSSwipeWalk(window, window, look, window == content, 0);
+        }
+        if (!look.web && (look.video || look.rail)) return;
+        if (!tabBar) return;
         if (BDSSwipeTapVideo(content)) BDSSwipeNote(@"进入视频");
         else {
             g_bdsSwipeSkip++;
@@ -6813,12 +6819,14 @@ static void BDSSwipeAct(BOOL back) {
             return;
         }
         NSInteger homeTitles = 0;
-        BOOL home = BDSSwipeHomeVisible(content) || BDSSwipeBottomIsHome(content, content, 0, &homeTitles);
+        BOOL tabBar = BDSSwipeHomeVisible(content) || BDSSwipeBottomIsHome(content, content, 0, &homeTitles);
         BDSSwipeLook *look = [BDSSwipeLook new];
         for (UIWindow *window in BDSSwipeVisibleWindows()) {
             BDSSwipeWalk(window, window, look, window == content, 0);
         }
-        BOOL playerPage = !home && !look.web && look.feed && (look.video || look.rail);
+        BOOL playingLook = !look.web && (look.video || look.rail);
+        BOOL playerPage = playingLook && look.feed;
+        BOOL home = tabBar && !playingLook;
         if (back) {
             if (playerPage && BDSSwipePop()) {
                 g_bdsSwipeBack++;
@@ -7237,7 +7245,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.01";
+    page.title=@"卐解 12.3.02";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
