@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.08：红包转圈只认 BDPFlowVideoActivityTimerView 这个类，不认数字，不认图。
 //  12.3.07：右上角红圈下面那串数字也算转圈，认到才上滑。
 //  12.3.06：当前是广告页就暂停上滑和返回，时间不重算。播完再点关闭。
 //  12.3.05：播完的广告右上角 X 没字，认「广告」右边那个按钮。
@@ -2211,7 +2212,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.07）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.08）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6787,25 +6788,29 @@ static BOOL BDSSwipeTapPoint(UIView *view, CGPoint windowPoint) {
 static BOOL g_bdsSwipeHoldNoted = NO;
 static BOOL g_bdsBackHoldNoted = NO;
 
-static BOOL BDSCoinCountText(NSString *text) {
-    NSString *word = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (word.length < 3 || word.length > 6) return NO;
-    NSCharacterSet *digits = NSCharacterSet.decimalDigitCharacterSet;
-    return [word rangeOfCharacterFromSet:[digits invertedSet]].location == NSNotFound;
+static BOOL BDSIsActivityTimerView(UIView *view) {
+    static Class timerClass;
+    static Protocol *timerProtocol;
+    static BOOL ready = NO;
+    if (!ready) {
+        timerClass = NSClassFromString(@"BDPFlowVideoActivityTimerView");
+        timerProtocol = NSProtocolFromString(@"BDPFlowVideoActivityTimerViewProtocol");
+        ready = YES;
+    }
+    if (timerClass && [view isKindOfClass:timerClass]) return YES;
+    if (timerProtocol && [view conformsToProtocol:timerProtocol]) return YES;
+    for (Class cls = view.class; cls && cls != UIView.class; cls = class_getSuperclass(cls)) {
+        if ([NSStringFromClass(cls) containsString:@"BDPFlowVideoActivityTimerView"]) return YES;
+    }
+    return NO;
 }
 
 static BOOL BDSSwipeCircleInView(UIView *view, UIWindow *window, int depth) {
     if (!view || !window || depth > 64 || !BDSSwipeShown(view)) return NO;
-    CGRect box = [view convertRect:view.bounds toView:window];
-    CGSize screen = window.bounds.size;
-    BOOL topRight = CGRectGetMidX(box) > screen.width * 0.72 && CGRectGetMinY(box) > screen.height * 0.02 &&
-                    CGRectGetMinY(box) < screen.height * 0.28 && CGRectIntersectsRect(box, window.bounds);
-    NSString *name = NSStringFromClass(view.class);
-    BOOL timerClass = [name containsString:@"ActivityTimer"] || [name containsString:@"BDPFlowVideoActivityTimer"];
-    BOOL timerSize = box.size.width >= 16 && box.size.width <= 280 && box.size.height >= 16 && box.size.height <= 280;
-    if (timerClass && topRight && timerSize) return YES;
-    if (topRight && BDSCoinCountText(BDSSwipeViewText(view)) &&
-        box.size.width >= 16 && box.size.width <= 90 && box.size.height >= 8 && box.size.height <= 40) return YES;
+    if (BDSIsActivityTimerView(view)) {
+        CGRect box = [view convertRect:view.bounds toView:window];
+        if (box.size.width > 1 && box.size.height > 1 && CGRectIntersectsRect(box, window.bounds)) return YES;
+    }
     for (UIView *sub in view.subviews) {
         if (BDSSwipeCircleInView(sub, window, depth + 1)) return YES;
     }
@@ -7434,7 +7439,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.07";
+    page.title=@"卐解 12.3.08";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
