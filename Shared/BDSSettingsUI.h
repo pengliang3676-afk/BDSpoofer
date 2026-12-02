@@ -12,8 +12,13 @@ static UIColor *BDSRandomButtonColor(NSUInteger index) {
 @property(nonatomic,copy) NSArray<NSDictionary *> *items;
 @property(nonatomic,copy) NSArray<NSArray<NSNumber *> *> *rowGroups;
 @property(nonatomic,copy) NSString *pageSummary;
+@property(nonatomic,copy) NSString *summaryLead;
+@property(nonatomic,copy) NSString *summaryRest;
+@property(nonatomic,copy) NSString *udidText;
+@property(nonatomic,assign) BOOL swipeOn;
 @property(nonatomic,copy) NSString *(^summaryProvider)(void);
 @property(nonatomic,copy) void (^captureScreen)(void);
+@property(nonatomic,copy) void (^toggleSwipe)(void);
 @end
 @implementation BDSActionPage
 - (void)viewDidLoad {
@@ -39,13 +44,22 @@ static UIColor *BDSRandomButtonColor(NSUInteger index) {
     return rows;
 }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return [self resolvedRows].count; }
+- (CGFloat)bdsTextHeight:(NSString *)text width:(CGFloat)width {
+    CGRect bounds=[text ?: @"" boundingRectWithSize:CGSizeMake(MAX(80,width),CGFLOAT_MAX)
+                                            options:NSStringDrawingUsesLineFragmentOrigin|NSStringDrawingUsesFontLeading
+                                         attributes:@{NSFontAttributeName:[UIFont systemFontOfSize:14]}
+                                            context:nil];
+    return ceil(bounds.size.height);
+}
 - (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
-    CGFloat textWidth=MAX(120, CGRectGetWidth(tableView.bounds)-68);
-    CGRect bounds=[self.pageSummary ?: @"" boundingRectWithSize:CGSizeMake(textWidth,CGFLOAT_MAX)
-                                                    options:NSStringDrawingUsesLineFragmentOrigin|NSStringDrawingUsesFontLeading
-                                                 attributes:@{NSFontAttributeName:[UIFont systemFontOfSize:14]}
-                                                    context:nil];
-    return MAX(44, ceil(bounds.size.height)+44);
+    CGFloat full=MAX(120, CGRectGetWidth(tableView.bounds)-48);
+    CGFloat rest=MAX(80, full-88);
+    return 12+[self bdsTextHeight:self.summaryLead width:full]+10+[self bdsTextHeight:self.summaryRest width:rest]+28;
+}
+- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    NSArray<NSNumber *> *group=[self resolvedRows][indexPath.row];
+    if(group.count==1 && [self.items[group[0].unsignedIntegerValue][@"title"] isEqualToString:@"关闭"]) return 74;
+    return 56;
 }
 - (UIView *)tableView:(UITableView *)tableView viewForHeaderInSection:(NSInteger)section {
     CGFloat height=[self tableView:tableView heightForHeaderInSection:section];
@@ -55,16 +69,35 @@ static UIColor *BDSRandomButtonColor(NSUInteger index) {
     card.backgroundColor=UIColor.secondarySystemGroupedBackgroundColor;
     card.layer.cornerRadius=13;
     card.layer.masksToBounds=YES;
-    UILabel *label=[[UILabel alloc] initWithFrame:CGRectInset(card.bounds,16,12)];
-    label.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
-    label.numberOfLines=0;
-    label.font=[UIFont systemFontOfSize:14];
-    label.textColor=UIColor.labelColor;
-    label.text=self.pageSummary;
-    [card addSubview:label];
+    CGFloat cardWidth=CGRectGetWidth(card.bounds);
+    CGFloat leadHeight=[self bdsTextHeight:self.summaryLead width:cardWidth-32];
+    UILabel *lead=[[UILabel alloc] initWithFrame:CGRectMake(16,12,cardWidth-32,leadHeight)];
+    lead.numberOfLines=0;
+    lead.font=[UIFont systemFontOfSize:14];
+    lead.textColor=UIColor.labelColor;
+    lead.text=self.summaryLead;
+    [card addSubview:lead];
+    CGFloat restTop=12+leadHeight+10;
+    CGFloat restHeight=[self bdsTextHeight:self.summaryRest width:cardWidth-32-88];
+    UILabel *rest=[[UILabel alloc] initWithFrame:CGRectMake(16,restTop,cardWidth-32-88,restHeight)];
+    rest.numberOfLines=0;
+    rest.font=[UIFont systemFontOfSize:14];
+    rest.textColor=UIColor.labelColor;
+    rest.text=self.summaryRest;
+    [card addSubview:rest];
+    UIButton *swipe=[UIButton buttonWithType:UIButtonTypeSystem];
+    swipe.frame=CGRectMake(cardWidth-16-72, restTop, 72, 36);
+    swipe.backgroundColor=self.swipeOn ? [UIColor colorWithRed:0.08 green:0.38 blue:0.84 alpha:1] : [UIColor colorWithWhite:0.62 alpha:1];
+    swipe.layer.cornerRadius=8;
+    swipe.layer.masksToBounds=YES;
+    swipe.titleLabel.font=[UIFont boldSystemFontOfSize:15];
+    [swipe setTitle:@"滑屏" forState:UIControlStateNormal];
+    [swipe setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    [swipe addTarget:self action:@selector(swipeTapped) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:swipe];
     if(self.captureScreen) {
         UIButton *shot=[UIButton buttonWithType:UIButtonTypeSystem];
-        shot.frame=CGRectMake(CGRectGetWidth(card.bounds)-16-72, CGRectGetHeight(card.bounds)-14-36, 72, 36);
+        shot.frame=CGRectMake(cardWidth-16-72, CGRectGetHeight(card.bounds)-14-36, 72, 36);
         shot.autoresizingMask=UIViewAutoresizingFlexibleLeftMargin|UIViewAutoresizingFlexibleTopMargin;
         shot.backgroundColor=[UIColor colorWithRed:0.08 green:0.38 blue:0.84 alpha:1];
         shot.layer.cornerRadius=8;
@@ -77,6 +110,9 @@ static UIColor *BDSRandomButtonColor(NSUInteger index) {
     }
     [header addSubview:card];
     return header;
+}
+- (void)swipeTapped {
+    if(self.toggleSwipe) self.toggleSwipe();
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
@@ -114,6 +150,20 @@ static UIColor *BDSRandomButtonColor(NSUInteger index) {
     }
     NSUInteger itemIndex=group[0].unsignedIntegerValue;
     NSDictionary *item=self.items[itemIndex];
+    BOOL closeRow=[item[@"title"] isEqualToString:@"关闭"];
+    UILabel *udid=nil;
+    if(closeRow) {
+        udid=[[UILabel alloc] init];
+        udid.translatesAutoresizingMaskIntoConstraints=NO;
+        udid.text=self.udidText;
+        udid.font=[UIFont systemFontOfSize:11];
+        udid.textAlignment=NSTextAlignmentCenter;
+        udid.textColor=UIColor.secondaryLabelColor;
+        udid.numberOfLines=1;
+        udid.adjustsFontSizeToFitWidth=YES;
+        udid.minimumScaleFactor=0.45;
+        [cell.contentView addSubview:udid];
+    }
     UILabel *label=[[UILabel alloc] init];
     label.translatesAutoresizingMaskIntoConstraints=NO;
     label.text=item[@"title"];
@@ -126,11 +176,23 @@ static UIColor *BDSRandomButtonColor(NSUInteger index) {
     label.layer.cornerRadius=11;
     label.layer.masksToBounds=YES;
     [cell.contentView addSubview:label];
-    [NSLayoutConstraint activateConstraints:@[
-        [label.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:8],
-        [label.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-8],
-        [label.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:5],
-        [label.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-5]]];
+    if(udid) {
+        [NSLayoutConstraint activateConstraints:@[
+            [udid.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:8],
+            [udid.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-8],
+            [udid.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor],
+            [udid.heightAnchor constraintEqualToConstant:18],
+            [label.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:8],
+            [label.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-8],
+            [label.topAnchor constraintEqualToAnchor:udid.bottomAnchor constant:2],
+            [label.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-5]]];
+    } else {
+        [NSLayoutConstraint activateConstraints:@[
+            [label.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:8],
+            [label.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-8],
+            [label.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:5],
+            [label.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-5]]];
+    }
     return cell;
 }
 - (void)runCompactAction:(UIButton *)sender {

@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.2.09：滑屏改成按钮，默认开。上滑 125–185 秒，返回 420–720 秒。
 //  12.2.08：滑屏认播放页放宽。面板开着不计时，关掉后到点就动。
 //  12.2.07：播放页自动上滑、偶尔下滑，并按间隔返回。测试间隔 10–20 秒。广告播完再关。
 //  12.2.06：自检当场对照原来的回答、名单、交给极速的结果，对上才写成功。
@@ -327,7 +328,7 @@ static NSDictionary *BDSDefaultConfig(void) {
             @"floatingButtonSide": @"right",
             @"floatingButtonYPermille": @520,
             // 播放页自动滑屏。默认关，不跟总一键、一键基础打开。
-            @"autoSwipe": @NO
+            @"autoSwipe": @YES
         };
     });
     return defaults;
@@ -2194,7 +2195,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.2.08）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.2.09）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6017,20 +6018,19 @@ static NSString *BDSRandomRunText(NSString *mode) {
     return BDSRandomModeWasRun(g_config, mode) ? @"已执行一键随机" : @"尚未执行一键随机";
 }
 
-static NSString *BDSSwipeStatusLine(void);
-
-static NSString *BDSConfigSummary(void) {
-    NSMutableString *summary = [NSMutableString string];
-    [summary appendFormat:@"UDID：%@\n\n", bds_udid_value().length ? bds_udid_value() : @"尚未生成"];
-    [summary appendFormat:@"基础功能：当前功能状态  %@\n%@ · iOS %@ · %@",
+static NSString *BDSConfigLead(void) {
+    return [NSString stringWithFormat:@"基础功能：当前功能状态  %@\n%@ · iOS %@ · %@",
         cfgBool(@"enabled", NO) ? @"已开启" : @"已关闭",
         cfgStr(@"deviceProfileName", cfgStr(@"hwMachine", @"未设置")), cfgStr(@"systemVersion", @"未设置"),
         BDSRandomRunText(@"basic")];
+}
 
+static NSString *BDSConfigRest(void) {
+    NSMutableString *summary = [NSMutableString string];
     NSArray<NSString *> *advancedKeys = @[@"spoofBaiduSDK", @"spoofSysctl", @"bypassJailbreakDetect"];
     BOOL advancedEnabled = NO;
     for (NSString *key in advancedKeys) if (cfgBool(key, NO)) { advancedEnabled = YES; break; }
-    [summary appendFormat:@"\n\n高级功能：%@",
+    [summary appendFormat:@"高级功能：%@",
         advancedEnabled ? @"已开启" : @"已关闭"];
     [summary appendFormat:@"\n%@", BDSRandomRunText(@"advanced")];
 
@@ -6053,8 +6053,11 @@ static NSString *BDSConfigSummary(void) {
     [summary appendFormat:@"\n\n反关联增强：%@\n收益额上报：%@",
         associationEnabled ? @"已开启" : @"已关闭",
         cfgBool(@"blockStatCashTelemetry", YES) ? @"已开启" : @"已关闭"];
-    [summary appendFormat:@"\n\n%@", BDSSwipeStatusLine()];
     return summary;
+}
+
+static NSString *BDSConfigSummary(void) {
+    return [[BDSConfigLead() stringByAppendingString:@"\n\n"] stringByAppendingString:BDSConfigRest()];
 }
 
 #pragma mark - 设备标识只读实测（抓真实 CUID 结构，不 hook、不改任何值）
@@ -6197,11 +6200,10 @@ static void bds_probe_enum_instance_methods(NSMutableString *out, NSString *cls,
 // header so all five lines remain unchanged while the first action moves up.
 #pragma mark - 播放页自动滑屏（12.2.07 测试间隔）
 
-// 测试版：上滑和返回都是 10–20 秒。正式版改回上滑 125–185、返回 420–720。
-static const double kBDSSwipeMinSeconds = 10;
-static const double kBDSSwipeMaxSeconds = 20;
-static const double kBDSBackMinSeconds = 10;
-static const double kBDSBackMaxSeconds = 20;
+static const double kBDSSwipeMinSeconds = 125;
+static const double kBDSSwipeMaxSeconds = 185;
+static const double kBDSBackMinSeconds = 420;
+static const double kBDSBackMaxSeconds = 720;
 
 static uint64_t g_bdsSwipeGen = 0;
 static NSMutableArray<NSString *> *g_bdsSwipeLog;
@@ -6249,16 +6251,10 @@ static void BDSSwipeNote(NSString *what) {
     while (g_bdsSwipeLog.count > 16) [g_bdsSwipeLog removeObjectAtIndex:0];
 }
 
-static NSString *BDSSwipeStatusLine(void) {
-    if (!cfgBool(@"autoSwipe", NO)) return @"自动滑屏：已关闭";
-    if (!g_bdsSwipeLast.length) return @"自动滑屏：已开启，还没有动作";
-    return [NSString stringWithFormat:@"自动滑屏：%@", g_bdsSwipeLast];
-}
-
 static NSString *BDSSwipeDiagnostics(void) {
     NSMutableString *text = [NSMutableString string];
-    [text appendFormat:@"\n\n--- 自动滑屏（测试 10–20 秒）---\n开关：%@",
-     cfgBool(@"autoSwipe", NO) ? @"开" : @"关"];
+    [text appendFormat:@"\n\n--- 滑屏（上滑 125–185 秒，返回 420–720 秒）---\n开关：%@",
+     cfgBool(@"autoSwipe", YES) ? @"开" : @"关"];
     [text appendFormat:@"\n上滑 %llu  下滑 %llu  返回 %llu  关闭广告 %llu  跳过 %llu",
      (unsigned long long)g_bdsSwipeUp, (unsigned long long)g_bdsSwipeDown,
      (unsigned long long)g_bdsSwipeBack, (unsigned long long)g_bdsSwipeClose,
@@ -6270,10 +6266,6 @@ static NSString *BDSSwipeDiagnostics(void) {
         for (NSString *line in g_bdsSwipeLog) [text appendFormat:@"\n%@", line];
     }
     return text;
-}
-
-static NSString *BDSSwipeTitle(void) {
-    return cfgBool(@"autoSwipe", NO) ? @"自动滑屏：开（测试 10–20 秒）" : @"自动滑屏：关";
 }
 
 static NSTimeInterval BDSSwipeDelay(double lo, double hi) {
@@ -6702,7 +6694,7 @@ static void BDSSwipeAct(BOOL back) {
 static void BDSSwipeTick(uint64_t generation) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        if (generation != g_bdsSwipeGen || !cfgBool(@"autoSwipe", NO)) return;
+        if (generation != g_bdsSwipeGen || !cfgBool(@"autoSwipe", YES)) return;
         BOOL active = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
         if (active && !BDSSwipePanelOpen()) {
             NSTimeInterval now = NSDate.date.timeIntervalSince1970;
@@ -6721,7 +6713,7 @@ static void BDSSwipeTick(uint64_t generation) {
                 }
             }
         }
-        if (generation == g_bdsSwipeGen && cfgBool(@"autoSwipe", NO)) BDSSwipeTick(generation);
+        if (generation == g_bdsSwipeGen && cfgBool(@"autoSwipe", YES)) BDSSwipeTick(generation);
     });
 }
 
@@ -6744,9 +6736,9 @@ static void BDSSwipeSetEnabled(BOOL on) {
 }
 
 static void BDSSwipeArmIfEnabled(void) {
-    if (!cfgBool(@"autoSwipe", NO)) return;
+    if (!cfgBool(@"autoSwipe", YES)) return;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!cfgBool(@"autoSwipe", NO)) return;
+        if (!cfgBool(@"autoSwipe", YES)) return;
         g_bdsSwipeGen++;
         BDSSwipeNote(@"已打开");
         BDSSwipeArm(g_bdsSwipeGen);
@@ -6991,10 +6983,29 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.2.08";
+    page.title=@"卐解 12.2.09";
+    page.summaryLead=BDSConfigLead();
+    page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
-    page.summaryProvider=^NSString *{ return BDSConfigSummary(); };
+    page.udidText=[NSString stringWithFormat:@"UDID：%@", bds_udid_value().length ? bds_udid_value() : @"尚未生成"];
+    page.swipeOn=cfgBool(@"autoSwipe", YES);
     __weak BDSActionPage *weakPage=page;
+    page.summaryProvider=^NSString *{
+        weakPage.summaryLead=BDSConfigLead();
+        weakPage.summaryRest=BDSConfigRest();
+        weakPage.udidText=[NSString stringWithFormat:@"UDID：%@", bds_udid_value().length ? bds_udid_value() : @"尚未生成"];
+        weakPage.swipeOn=cfgBool(@"autoSwipe", YES);
+        return BDSConfigSummary();
+    };
+    page.toggleSwipe=^{
+        BDSSwipeSetEnabled(!cfgBool(@"autoSwipe", YES));
+        if (!weakPage) return;
+        weakPage.swipeOn=cfgBool(@"autoSwipe", YES);
+        weakPage.summaryLead=BDSConfigLead();
+        weakPage.summaryRest=BDSConfigRest();
+        weakPage.pageSummary=BDSConfigSummary();
+        [weakPage.tableView reloadData];
+    };
     page.captureScreen = ^{
         UIWindow *overlay = BDSFloatingOverlayWindow();
         void (^shoot)(void) = ^{
@@ -7012,30 +7023,14 @@ static void BDSCaptureScreen(void) {
             shoot();
         }
     };
-    NSString *swipeTitle = BDSSwipeTitle();
-    NSArray *titles=@[@"总一键随机",@"一键随机整套基础参数",@"一键随机整套高级参数",@"一键随机定向指纹参数",@"反关联项",@"诊断自检",@"恢复安全",@"设备标识",@"关闭", swipeTitle];
-    page.rowGroups=@[@[@0],@[@1],@[@2],@[@3],@[@4,@5],@[@6,@7],@[@8],@[@9]];
+    NSArray *titles=@[@"总一键随机",@"一键随机整套基础参数",@"一键随机整套高级参数",@"一键随机定向指纹参数",@"反关联项",@"诊断自检",@"恢复安全",@"设备标识",@"关闭"];
+    page.rowGroups=@[@[@0],@[@1],@[@2],@[@3],@[@4,@5],@[@6,@7],@[@8]];
     NSMutableArray *items=[NSMutableArray array];
     for(NSUInteger i=0;i<titles.count;i++) {
         NSMutableDictionary *item=[@{@"title":titles[i]} mutableCopy];
         if(i==0) item[@"color"]=[UIColor colorWithRed:0.92 green:0.42 blue:0.02 alpha:1];
         else if(i<=3) item[@"color"]=BDSRandomButtonColor(i-1);
         item[@"action"]=[^{
-            if(i==9) {
-                BDSSwipeSetEnabled(!cfgBool(@"autoSwipe", NO));
-                if (weakPage) {
-                    NSMutableArray *next = [weakPage.items mutableCopy];
-                    if (next.count > 9) {
-                        NSMutableDictionary *row = [next[9] mutableCopy];
-                        row[@"title"] = BDSSwipeTitle();
-                        next[9] = row;
-                        weakPage.items = next;
-                    }
-                    weakPage.pageSummary = BDSConfigSummary();
-                    [weakPage.tableView reloadData];
-                }
-                return;
-            }
             if(i==3) { [self showBaiduTargetedSwitches]; return; }
             if(i==4) { [self showAssociationSettings]; return; }
             if(i==7) { [self showCuidSettings]; return; }

@@ -130,8 +130,6 @@ static NSDictionary *BDSSafeSwitchValues(void) {
     // 恢复安全会关掉其它开关。代理检测隐藏保持开，不跟随机、也不跟这一键走。
     values[@"spoofProxyDetection"]=@YES;
     values[@"proxyHideDefaultOn"]=@YES;
-    // 自动滑屏默认关，恢复安全时也关。不跟一键随机走。
-    values[@"autoSwipe"]=@NO;
     return values;
 }
 // 老配置在 1.8.1 被写成关，只有一键基础才会再打开。这里补开一次。
