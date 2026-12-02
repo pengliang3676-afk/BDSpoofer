@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.2.06：自检当场对照原来的回答、名单、交给极速的结果，对上才写成功。
 //  12.2.05：系统来问已装 App 时按容器名单回答。微信、支付宝固定已装。
 //  12.2.04：广告探测器来问时按名单回答。系统问过哪些 App 只记在自检里。
 //  12.2.03：自检写出广告有没有来问已装 App，以及来问了几次。
@@ -2184,7 +2185,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.2.05）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.2.06）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -4306,7 +4307,7 @@ static id new_getInstallList(id self, SEL _cmd, id arg) {
 }
 
 static void bds_note_scheme_ask(NSString *scheme) {
-    if (!scheme.length) return;
+    if ([NSThread.currentThread.threadDictionary[@"bdsSchemeAskSilent"] boolValue] || !scheme.length) return;
     if ([scheme isEqualToString:@"weixin"] || [scheme isEqualToString:@"wechat"]) {
         __atomic_fetch_add(&g_schemeAsk[26], 1, __ATOMIC_RELAXED);
         return;
@@ -4373,6 +4374,75 @@ static BOOL new_canOpenURL(id self, SEL _cmd, NSURL *url) {
     typedef BOOL (*CanOpenIMP)(id, SEL, NSURL *);
     if (orig_canOpenURL) return ((CanOpenIMP)orig_canOpenURL)(self, _cmd, url);
     return NO;
+}
+
+// 自检当场问一遍：原来的 canOpenURL、名单、现在挂着的函数各回什么。
+// 三个都对上，并且至少有一个和原来不同，才写成功。打开自检本身不计入「系统问过」。
+static NSString *bds_install_verify_text(void) {
+    Method method = class_getInstanceMethod([UIApplication class], @selector(canOpenURL:));
+    IMP imp = method ? method_getImplementation(method) : NULL;
+    BOOL hooked = (imp == (IMP)new_canOpenURL) && orig_canOpenURL != NULL;
+    if (!hooked) {
+        return @"\n  系统询问核对：未成功\n  钩子没挂上，问到的还是原来的结果";
+    }
+    NSMutableArray<NSDictionary *> *checks = [NSMutableArray array];
+    [checks addObject:@{@"name": @"微信", @"scheme": @"weixin"}];
+    [checks addObject:@{@"name": @"支付宝", @"scheme": @"alipay"}];
+    for (NSDictionary *app in bds_install_pool()) {
+        NSArray *schemes = app[@"schemes"];
+        if (![schemes isKindOfClass:NSArray.class] || !schemes.count) continue;
+        [checks addObject:@{@"name": app[@"name"] ?: @"", @"scheme": schemes[0]}];
+    }
+    typedef BOOL (*CanOpenIMP)(id, SEL, NSURL *);
+    id application = [UIApplication sharedApplication];
+    SEL sel = @selector(canOpenURL:);
+    NSInteger checked = 0;
+    NSInteger changed = 0;
+    NSInteger matchedList = 0;
+    NSMutableArray<NSString *> *diffLines = [NSMutableArray array];
+    NSThread.currentThread.threadDictionary[@"bdsSchemeAskSilent"] = @YES;
+    @try {
+        for (NSDictionary *row in checks) {
+            NSString *scheme = row[@"scheme"];
+            NSURL *url = [NSURL URLWithString:[scheme stringByAppendingString:@"://"]];
+            if (!url || !application) continue;
+            BOOL original = ((CanOpenIMP)orig_canOpenURL)(application, sel, url);
+            BOOL live = ((CanOpenIMP)imp)(application, sel, url);
+            int list = bds_install_answer(scheme);
+            if (list < 0) continue;
+            checked++;
+            BOOL listYes = (list == 1);
+            if (live == listYes) matchedList++;
+            if (original != live) {
+                changed++;
+                if (diffLines.count < 8) {
+                    [diffLines addObject:[NSString stringWithFormat:@"%@：原来%@，名单%@，交给极速%@",
+                        row[@"name"], original ? @"已装" : @"未装",
+                        listYes ? @"已装" : @"未装", live ? @"已装" : @"未装"]];
+                }
+            }
+        }
+    } @finally {
+        [NSThread.currentThread.threadDictionary removeObjectForKey:@"bdsSchemeAskSilent"];
+    }
+    NSMutableString *text = [NSMutableString string];
+    if (checked > 0 && matchedList == checked && changed > 0) {
+        [text appendFormat:@"\n  系统询问核对：成功\n  钩子已挂上。对过 %ld 个，%ld 个改成了名单上的结果。",
+            (long)checked, (long)changed];
+    } else if (checked > 0 && matchedList == checked) {
+        [text appendFormat:@"\n  系统询问核对：钩子已挂上\n  对过 %ld 个，交给极速的都等于名单，但和原来一样，这次看不出改动。",
+            (long)checked];
+    } else {
+        [text appendFormat:@"\n  系统询问核对：未成功\n  对过 %ld 个，只有 %ld 个交给极速的等于名单。",
+            (long)checked, (long)matchedList];
+    }
+    for (NSString *line in diffLines) {
+        [text appendFormat:@"\n  %@", line];
+    }
+    if (changed > (NSInteger)diffLines.count) {
+        [text appendFormat:@"\n  其余 %ld 个也改了，这里不逐条列。", (long)(changed - (NSInteger)diffLines.count)];
+    }
+    return text;
 }
 
 // 名单里的 App，系统一问就按容器名单回答。不在名单里的仍走原来的结果。
@@ -6351,7 +6421,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.2.05";
+    page.title=@"卐解 12.2.06";
     page.pageSummary=BDSConfigSummary();
     page.summaryProvider=^NSString *{ return BDSConfigSummary(); };
     __weak BDSActionPage *weakPage=page;
@@ -7685,7 +7755,7 @@ static NSString *BDSAlignmentSelfCheck(void) {
             [advanced appendFormat:@"\n  探测：已来问 %llu 次", (unsigned long long)probeAsks];
         }
     }
-    [advanced appendString:@"\n  系统询问：按容器名单回答"];
+    [advanced appendString:bds_install_verify_text()];
     [advanced appendFormat:@"\n  系统问过：%@", bds_scheme_ask_summary()];
 
     message = [message stringByAppendingString:BDSAlignmentSelfCheck()];
