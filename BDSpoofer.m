@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.10：没有根控制器的窗口也扫。认不到时把右上角重叠视图的类名写出来。
 //  12.3.09：红包任务认 BDPTaskBuoyView 和 BDPTaskProgressView。ActivityTimer 页面上没有。
 //  12.3.08：红包转圈只认 BDPFlowVideoActivityTimerView 这个类，不认数字，不认图。
 //  12.3.07：右上角红圈下面那串数字也算转圈，认到才上滑。
@@ -2213,7 +2214,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.09）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.10）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6341,7 +6342,7 @@ static NSArray<UIWindow *> *BDSSwipeVisibleWindows(void) {
         if (![scene isKindOfClass:UIWindowScene.class]) continue;
         for (UIWindow *window in ((UIWindowScene *)scene).windows) {
             if (window == overlay || window.hidden || window.alpha < 0.05) continue;
-            if (!window.rootViewController) continue;
+            if (!window.rootViewController && window.subviews.count == 0) continue;
             [list addObject:window];
         }
     }
@@ -6819,12 +6820,13 @@ static BOOL BDSIsActivityTimerView(UIView *view) {
 }
 
 static void BDSSwipeCornerClassIn(UIView *view, UIWindow *window, int depth, NSMutableDictionary *pick) {
-    if (!view || !window || depth > 64 || !BDSSwipeShown(view) || !pick) return;
+    if (!view || !window || depth > 96 || !BDSSwipeShown(view) || !pick) return;
     CGRect box = [view convertRect:view.bounds toView:window];
     CGSize screen = window.bounds.size;
-    BOOL corner = CGRectGetMidX(box) > screen.width * 0.72 && CGRectGetMinY(box) > screen.height * 0.02 &&
-                  CGRectGetMaxY(box) < screen.height * 0.32 && box.size.width >= 20 && box.size.width <= 140 &&
-                  box.size.height >= 20 && box.size.height <= 160 && CGRectIntersectsRect(box, window.bounds);
+    CGRect cornerBox = CGRectMake(screen.width * 0.70, screen.height * 0.0, screen.width * 0.30, screen.height * 0.30);
+    CGRect hit = CGRectIntersection(box, cornerBox);
+    BOOL corner = !CGRectIsNull(hit) && hit.size.width >= 8 && hit.size.height >= 8 &&
+                  box.size.width < screen.width * 0.55 && box.size.height < screen.height * 0.55;
     if (corner) {
         NSString *name = NSStringFromClass(view.class);
         CGFloat area = box.size.width * box.size.height;
@@ -6850,11 +6852,18 @@ static NSString *BDSSwipeCornerClassName(void) {
     for (UIWindow *window in BDSSwipeVisibleWindows()) {
         BDSSwipeCornerClassIn(window, window, 0, pick);
     }
-    return pick[@"named"] ?: pick[@"any"];
+    if (pick[@"named"]) return pick[@"named"];
+    if (pick[@"any"]) return pick[@"any"];
+    NSMutableArray<NSString *> *windows = [NSMutableArray array];
+    for (UIWindow *window in BDSSwipeVisibleWindows()) {
+        NSString *name = NSStringFromClass(window.class);
+        if (name.length && ![windows containsObject:name]) [windows addObject:name];
+    }
+    return windows.count ? [NSString stringWithFormat:@"无类 %@", [windows componentsJoinedByString:@","]] : @"无类";
 }
 
 static BOOL BDSSwipeCircleInView(UIView *view, UIWindow *window, int depth) {
-    if (!view || !window || depth > 64 || !BDSSwipeShown(view)) return NO;
+    if (!view || !window || depth > 96 || !BDSSwipeShown(view)) return NO;
     if (BDSIsActivityTimerView(view)) {
         CGRect box = [view convertRect:view.bounds toView:window];
         if (box.size.width > 1 && box.size.height > 1 && CGRectIntersectsRect(box, window.bounds)) return YES;
@@ -7489,7 +7498,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.09";
+    page.title=@"卐解 12.3.10";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
