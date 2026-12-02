@@ -110,6 +110,7 @@ static UIColor *BDSRandomButtonColor(NSUInteger index) {
     [card addSubview:rest];
     UIButton *swipe=[UIButton buttonWithType:UIButtonTypeSystem];
     swipe.frame=CGRectMake(cardWidth-16-72, lowerTop, 72, 36);
+    swipe.autoresizingMask=UIViewAutoresizingFlexibleLeftMargin;
     swipe.backgroundColor=self.swipeOn ? [UIColor colorWithRed:0.08 green:0.38 blue:0.84 alpha:1] : [UIColor colorWithWhite:0.62 alpha:1];
     swipe.layer.cornerRadius=8;
     swipe.layer.masksToBounds=YES;
