@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.2.16：只有出现 X 或关闭才点弹窗。展示广告不动。
 //  12.2.15：滑屏日志不再把全局数组地址传进函数。
 //  12.2.14：摘要改成已经执行一键随机、反联增强、收益上报。
 //  12.2.13：滑屏分成上滑返回、关闭播完广告两部分。开关每次打开都是开，不记住。
@@ -2202,7 +2203,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.2.15）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.2.16）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6292,7 +6293,7 @@ static NSString *BDSSwipeDiagnostics(void) {
      (unsigned long long)g_bdsSwipeUp, (unsigned long long)g_bdsSwipeBack,
      (unsigned long long)g_bdsSwipeSkip];
     BDSAppendRecent(text, g_bdsSwipeLog);
-    [text appendString:@"\n\n--- 第二部分 关闭播完的广告 ---"];
+    [text appendString:@"\n\n--- 第二部分 出现 X 或关闭才点 ---"];
     [text appendFormat:@"\n关闭 %llu", (unsigned long long)g_bdsSwipeClose];
     BDSAppendRecent(text, g_bdsAdLog);
     return text;
@@ -6838,27 +6839,78 @@ static void BDSSwipeAct(BOOL back) {
     }
 }
 
+static BOOL BDSPopupCloseWord(NSString *text) {
+    if (!text.length) return NO;
+    NSString *word = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!word.length || word.length > 2) return NO;
+    if ([word isEqualToString:@"关闭"]) return YES;
+    if ([word isEqualToString:@"×"] || [word isEqualToString:@"✕"] || [word isEqualToString:@"✖"] ||
+        [word isEqualToString:@"✗"] || [word isEqualToString:@"✘"]) return YES;
+    return [word caseInsensitiveCompare:@"x"] == NSOrderedSame;
+}
+
+static UIView *BDSFindPopupClose(UIView *view, UIWindow *window, int depth, UIView *best) {
+    if (!view || !window || depth > 40 || !BDSSwipeShown(view)) return best;
+    NSString *text = BDSSwipeViewText(view);
+    BOOL word = BDSPopupCloseWord(text) || BDSPopupCloseWord(view.accessibilityLabel);
+    if (word) {
+        CGRect box = [view convertRect:view.bounds toView:window];
+        BOOL sizeOk = box.size.width >= 12 && box.size.width <= 72 && box.size.height >= 12 && box.size.height <= 72;
+        if (sizeOk && CGRectIntersectsRect(box, window.bounds)) {
+            if (!best) {
+                best = view;
+            } else {
+                CGRect old = [best convertRect:best.bounds toView:window];
+                BOOL symbol = BDSPopupCloseWord(text) && ![text containsString:@"关闭"];
+                BOOL oldSymbol = BDSPopupCloseWord(BDSSwipeViewText(best)) && ![BDSSwipeViewText(best) containsString:@"关闭"];
+                CGFloat area = box.size.width * box.size.height;
+                CGFloat oldArea = old.size.width * old.size.height;
+                if ((symbol && !oldSymbol) || (symbol == oldSymbol && area < oldArea)) best = view;
+            }
+        }
+    }
+    for (UIView *sub in view.subviews) best = BDSFindPopupClose(sub, window, depth + 1, best);
+    return best;
+}
+
 static void BDSSwipeCloseFinishedAd(void) {
     if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive || BDSSwipePanelOpen()) return;
     @try {
-        UIWindow *content = BDSSwipeContentWindow();
-        if (!content) return;
-        BDSSwipeLook *look = [BDSSwipeLook new];
+        UIView *found = nil;
+        UIWindow *host = nil;
         for (UIWindow *window in BDSSwipeVisibleWindows()) {
-            BDSSwipeWalk(window, window, look, window == content, 0);
+            UIView *candidate = BDSFindPopupClose(window, window, 0, nil);
+            if (!candidate) continue;
+            if (!found) {
+                found = candidate;
+                host = window;
+                continue;
+            }
+            CGRect box = [candidate convertRect:candidate.bounds toView:window];
+            CGRect old = [found convertRect:found.bounds toView:host];
+            if (box.size.width * box.size.height < old.size.width * old.size.height) {
+                found = candidate;
+                host = window;
+            }
         }
-        BOOL marked = look.ad || look.endedText;
-        BOOL ended = look.endedText || BDSSwipePlayerEnded(look.player);
-        if (marked && !look.closeButton) g_bdsAdSawPlaying = YES;
-        if (!marked) g_bdsAdSawPlaying = NO;
-        if (!marked || !look.closeButton || !(ended || g_bdsAdSawPlaying)) return;
+        if (!found || !host) return;
         NSTimeInterval now = NSDate.date.timeIntervalSince1970;
         if (now - g_bdsAdCloseAt < 3) return;
-        [look.closeButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+        CGRect box = [found convertRect:found.bounds toView:host];
+        CGPoint point = CGPointMake(CGRectGetMidX(box), CGRectGetMidY(box));
+        UIView *hit = [host hitTest:point withEvent:nil] ?: found;
+        NSString *hitText = BDSSwipeViewText(hit) ?: hit.accessibilityLabel ?: @"";
+        if ([hitText containsString:@"下载"] || [hitText containsString:@"分享"] || [hitText containsString:@"了解"] ||
+            [hitText containsString:@"查看"] || [hitText containsString:@"收藏"]) return;
+        CGRect hitBox = [hit convertRect:hit.bounds toView:host];
+        UIView *target = (hitBox.size.width <= 72 && hitBox.size.height <= 72) ? hit : found;
+        if ([target isKindOfClass:UIControl.class]) {
+            [(UIControl *)target sendActionsForControlEvents:UIControlEventTouchUpInside];
+        }
+        BDSSwipeTapPoint(target, point);
         g_bdsAdCloseAt = now;
-        g_bdsAdSawPlaying = NO;
         g_bdsSwipeClose++;
-        BDSAdNote(@"关闭广告");
+        BDSAdNote(@"关闭弹窗");
     } @catch (NSException *exception) {
         (void)exception;
     }
@@ -7151,7 +7203,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.2.15";
+    page.title=@"卐解 12.2.16";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
