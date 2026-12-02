@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 python3 scripts/validate_ui1.py
 BDS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
 BDS_COMMON=(-isysroot "$BDS_SDK" -miphoneos-version-min=15.0 -fobjc-arc -fblocks -Werror=return-type -Werror=implicit-function-declaration)
-BDS_FRAMEWORKS=(-framework Foundation -framework UIKit -framework CoreGraphics -framework AdSupport -framework CoreTelephony -framework Security -framework WebKit -framework SystemConfiguration -framework CoreLocation -framework Contacts -framework EventKit -framework Photos -framework AVFoundation)
+BDS_FRAMEWORKS=(-framework Foundation -framework UIKit -framework CoreGraphics -framework AdSupport -framework CoreTelephony -framework Security -framework WebKit -framework SystemConfiguration -framework CoreLocation -framework Contacts -framework EventKit -framework Photos -framework AVFoundation -framework CoreMedia)
 mkdir -p build-ui1 dist-ui1
 for BDS_ARCH in arm64 arm64e; do
     xcrun --sdk iphoneos clang -arch "$BDS_ARCH" "${BDS_COMMON[@]}" "${BDS_FRAMEWORKS[@]}" -dynamiclib -install_name @rpath/BDSpoofer_1.8.1_UI1.3_12.2.07.dylib BDSpoofer.m -o "build-ui1/BDSpoofer_$BDS_ARCH.dylib"

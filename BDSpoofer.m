@@ -183,6 +183,7 @@ typedef CFDictionaryRef (*IOPSDescFn)(CFTypeRef, CFTypeRef);
 #import <EventKit/EventKit.h>
 #import <Photos/Photos.h>
 #import <AVFoundation/AVFoundation.h>
+#import <CoreMedia/CoreMedia.h>
 #import <os/lock.h>
 #import <math.h>
 #import "Shared/BDSSettingsUI.h"
