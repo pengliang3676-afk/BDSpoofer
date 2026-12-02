@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.3-12.2.07</string>
+	<string>1.0.3-12.2.08</string>
 	<key>CFBundleVersion</key>
-	<string>12.2.07</string>
+	<string>12.2.08</string>
 	<key>CFBundleIcons</key>
 	<dict>
 		<key>CFBundlePrimaryIcon</key>
