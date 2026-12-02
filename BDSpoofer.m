@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.13：右上角红包认 BBALiteGrowthSystemPreventCheatUserActionObserveView。
 //  12.3.12：上滑间隔改成 10–20 秒，返回仍是 420–720 秒。
 //  12.3.11：右上角红包那一块按图层命中读类名，BBAConsoleWindow 是主窗口。
 //  12.3.10：没有根控制器的窗口也扫。认不到时把右上角重叠视图的类名写出来。
@@ -2217,7 +2218,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.12）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.13）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6805,6 +6806,7 @@ static BOOL BDSIsActivityTimerView(UIView *view) {
     static Class timerClass;
     static Class buoyClass;
     static Class progressClass;
+    static Class observeClass;
     static Protocol *timerProtocol;
     static Protocol *buoyProtocol;
     static BOOL ready = NO;
@@ -6812,6 +6814,7 @@ static BOOL BDSIsActivityTimerView(UIView *view) {
         timerClass = NSClassFromString(@"BDPFlowVideoActivityTimerView");
         buoyClass = NSClassFromString(@"BDPTaskBuoyView");
         progressClass = NSClassFromString(@"BDPTaskProgressView");
+        observeClass = NSClassFromString(@"BBALiteGrowthSystemPreventCheatUserActionObserveView");
         timerProtocol = NSProtocolFromString(@"BDPFlowVideoActivityTimerViewProtocol");
         buoyProtocol = NSProtocolFromString(@"BDPTaskBuoyViewProtocol");
         ready = YES;
@@ -6819,13 +6822,15 @@ static BOOL BDSIsActivityTimerView(UIView *view) {
     if (timerClass && [view isKindOfClass:timerClass]) return YES;
     if (buoyClass && [view isKindOfClass:buoyClass]) return YES;
     if (progressClass && [view isKindOfClass:progressClass]) return YES;
+    if (observeClass && [view isKindOfClass:observeClass]) return YES;
     if (timerProtocol && [view conformsToProtocol:timerProtocol]) return YES;
     if (buoyProtocol && [view conformsToProtocol:buoyProtocol]) return YES;
     for (Class cls = view.class; cls && cls != UIView.class; cls = class_getSuperclass(cls)) {
         NSString *name = NSStringFromClass(cls);
         if ([name containsString:@"BDPFlowVideoActivityTimerView"] ||
             [name containsString:@"BDPTaskBuoyView"] ||
-            [name containsString:@"BDPTaskProgressView"]) return YES;
+            [name containsString:@"BDPTaskProgressView"] ||
+            [name containsString:@"PreventCheatUserActionObserveView"]) return YES;
     }
     return NO;
 }
@@ -7496,7 +7501,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.12";
+    page.title=@"卐解 12.3.13";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
