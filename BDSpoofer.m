@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.01：上滑和返回改回测试版，只在播放页动整页列表。
 //  12.2.17：先看见广告，再把随后出现的 X 或关闭记成关闭弹窗=广告关闭。
 //  12.2.16：只有出现 X 或关闭才点弹窗。展示广告不动。
 //  12.2.15：滑屏日志不再把全局数组地址传进函数。
@@ -2204,7 +2205,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.2.17）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.01）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6231,6 +6232,7 @@ static BOOL g_bdsSwipeOn = YES; // 每次打开都是开，不记住。cfgBool(@
 static NSMutableArray<NSString *> *g_bdsAdLog;
 
 static BOOL BDSSwipeTapPoint(UIView *view, CGPoint windowPoint);
+static BOOL BDSSwipeShown(UIView *view);
 
 @interface BDSSwipeLook : NSObject
 @property(nonatomic,assign) BOOL video;
@@ -6492,6 +6494,10 @@ static void BDSSwipeConsiderClose(BDSSwipeLook *look, UIButton *button, UIWindow
 
 static BOOL BDSSwipeFeedBetter(UIScrollView *candidate, UIScrollView *current) {
     if (!current) return YES;
+    CGFloat candidateArea = candidate.bounds.size.width * candidate.bounds.size.height;
+    CGFloat currentArea = current.bounds.size.width * current.bounds.size.height;
+    if (fabs(candidateArea - currentArea) > 2000) return candidateArea > currentArea;
+    if (candidate.pagingEnabled != current.pagingEnabled) return candidate.pagingEnabled;
     NSInteger candidateItems = BDSSwipeItemCount(candidate);
     NSInteger currentItems = BDSSwipeItemCount(current);
     if (candidateItems != currentItems) return candidateItems > currentItems;
@@ -6619,7 +6625,7 @@ static BOOL BDSSwipeMoveFeed(UIScrollView *scroll, BOOL down) {
     if (target > maxY) target = maxY;
     if (fabs(target - y) < 8) return NO;
     [scroll setContentOffset:CGPointMake(scroll.contentOffset.x, target) animated:YES];
-    return fabs(scroll.contentOffset.y - y) >= 8;
+    return YES;
 }
 
 static void BDSSwipeCollectNav(UIViewController *controller, NSMutableArray<UINavigationController *> *navs, int depth) {
@@ -6638,7 +6644,9 @@ static BOOL BDSSwipePop(void) {
     for (UINavigationController *nav in navs) {
         if (nav.viewControllers.count < 2) continue;
         UIView *view = nav.viewIfLoaded;
-        if (view && (view.hidden || !view.window)) continue;
+        if (!view || view.hidden || !view.window || !BDSSwipeShown(view)) continue;
+        CGRect box = [view convertRect:view.bounds toView:view.window];
+        if (box.size.width < view.window.bounds.size.width * 0.7 || box.size.height < view.window.bounds.size.height * 0.55) continue;
         if (!best || nav.viewControllers.count >= best.viewControllers.count) best = nav;
     }
     if (!best) return NO;
@@ -6810,28 +6818,29 @@ static void BDSSwipeAct(BOOL back) {
         for (UIWindow *window in BDSSwipeVisibleWindows()) {
             BDSSwipeWalk(window, window, look, window == content, 0);
         }
+        BOOL playerPage = !home && !look.web && look.feed && (look.video || look.rail);
         if (back) {
-            if (BDSSwipePop()) {
+            if (playerPage && BDSSwipePop()) {
                 g_bdsSwipeBack++;
                 BDSSwipeNote(@"返回");
             } else if (!home) {
                 g_bdsSwipeSkip++;
-                BDSSwipeNote(@"跳过 没有系统返回");
+                BDSSwipeNote(playerPage ? @"跳过 没有系统返回" : @"跳过 不是播放页");
             }
             BDSSwipeEnterVideoIfHome(g_bdsSwipeGen, 0);
             return;
         }
-        if (home || look.web) {
+        if (!playerPage) {
             g_bdsSwipeSkip++;
-            BDSSwipeNote(home ? @"跳过 主页" : @"跳过 不是播放页");
+            BDSSwipeNote(home ? @"跳过 主页" : (look.web ? @"跳过 不是播放页" : (look.feed ? @"跳过 不是播放页" : @"跳过 没有列表")));
             return;
         }
-        if (look.feed && BDSSwipeMoveFeed(look.feed, NO)) {
+        if (BDSSwipeMoveFeed(look.feed, NO)) {
             g_bdsSwipeUp++;
             BDSSwipeNote(@"上滑");
         } else {
             g_bdsSwipeSkip++;
-            BDSSwipeNote(look.feed ? @"跳过 列表到头" : @"跳过 没有列表");
+            BDSSwipeNote(@"跳过 列表到头");
         }
     } @catch (NSException *exception) {
         (void)exception;
@@ -7228,7 +7237,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.2.17";
+    page.title=@"卐解 12.3.01";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
