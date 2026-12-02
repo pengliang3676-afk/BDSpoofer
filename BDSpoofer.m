@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.2.14：摘要改成已经执行一键随机、反联增强、收益上报。
 //  12.2.13：滑屏分成上滑返回、关闭播完广告两部分。开关每次打开都是开，不记住。
 //  12.2.12：上滑和返回按各自计时循环，中途不重算。返回后是主页就点视频。广告播完只点关闭。
 //  12.2.11：滑屏和截屏右边对齐。
@@ -2200,7 +2201,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.2.13）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.2.14）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6037,7 +6038,8 @@ static NSString *BDSConfigRest(void) {
     for (NSString *key in advancedKeys) if (cfgBool(key, NO)) { advancedEnabled = YES; break; }
     [summary appendFormat:@"高级功能：%@",
         advancedEnabled ? @"已开启" : @"已关闭"];
-    [summary appendFormat:@"\n%@", BDSRandomRunText(@"advanced")];
+    [summary appendFormat:@"\n%@",
+        BDSRandomModeWasRun(g_config, @"advanced") ? @"已经执行一键随机" : @"尚未执行一键随机"];
 
     BOOL targetedWasRun = BDSRandomModeWasRun(g_config, @"targeted");
     [summary appendFormat:@"\n\n定向指纹：%@",
@@ -6055,7 +6057,7 @@ static NSString *BDSConfigRest(void) {
     for (NSDictionary *item in associationItems) {
         if (![item[@"off"] boolValue] && cfgBool(item[@"key"], NO)) associationEnabled++;
     }
-    [summary appendFormat:@"\n\n反关联增强：%@\n收益额上报：%@",
+    [summary appendFormat:@"\n\n反联增强：%@\n收益上报：%@",
         associationEnabled ? @"已开启" : @"已关闭",
         cfgBool(@"blockStatCashTelemetry", YES) ? @"已开启" : @"已关闭"];
     return summary;
@@ -7147,7 +7149,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.2.13";
+    page.title=@"卐解 12.2.14";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
