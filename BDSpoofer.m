@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.21：点赞没有「点赞」两个字时，认右边点赞下面的数字。
 //  12.3.20：返回间隔改成 60–120 秒。列表不在最前面时，改成在屏幕上向上滑。
 //  12.3.19：返回间隔先改成 20–30 秒，方便测试。
 //  12.3.18：出现立即支付或剩余支付时间，按返回处理。
@@ -2225,7 +2226,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.20）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.21）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6326,7 +6327,7 @@ static void BDSAppendRecent(NSMutableString *text, NSArray<NSString *> *log) {
 
 static NSString *BDSSwipeDiagnostics(void) {
     NSMutableString *text = [NSMutableString string];
-    [text appendFormat:@"\n\n--- 第一部分 上滑和返回 ---\n开关：%@\n上滑 10–20 秒，返回 60–120 秒。右边有关注和点赞，或出现广告，就上滑。出现立即支付就返回。",
+    [text appendFormat:@"\n\n--- 第一部分 上滑和返回 ---\n开关：%@\n上滑 10–20 秒，返回 60–120 秒。右边有关注，并且有点赞或点赞数字，或出现广告，就上滑。出现立即支付就返回。",
      g_bdsSwipeOn ? @"开" : @"关"];
     [text appendFormat:@"\n上滑 %llu  返回 %llu  跳过 %llu",
      (unsigned long long)g_bdsSwipeUp, (unsigned long long)g_bdsSwipeBack,
@@ -7347,10 +7348,28 @@ static BOOL BDSRightRailWord(UIView *view, UIWindow *window, NSString *word) {
            CGRectGetMidY(box) < screen.height * 0.88;
 }
 
+static BOOL BDSRightRailCount(UIView *view, UIWindow *window) {
+    if (!BDSAdOnScreen(view, window)) return NO;
+    NSString *text = BDSSwipeViewText(view);
+    if (!text.length) text = view.accessibilityLabel;
+    text = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (text.length < 1 || text.length > 8) return NO;
+    if ([text hasSuffix:@"万"]) text = [text substringToIndex:text.length - 1];
+    if (!text.length) return NO;
+    NSCharacterSet *ok = [NSCharacterSet characterSetWithCharactersInString:@"0123456789."];
+    if ([text rangeOfCharacterFromSet:[ok invertedSet]].location != NSNotFound) return NO;
+    if ([text rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet].location == NSNotFound) return NO;
+    CGRect box = [view convertRect:view.bounds toView:window];
+    CGSize screen = window.bounds.size;
+    return CGRectGetMidX(box) > screen.width * 0.62 &&
+           CGRectGetMidY(box) > screen.height * 0.12 &&
+           CGRectGetMidY(box) < screen.height * 0.88;
+}
+
 static void BDSScanFollowLike(UIView *view, UIWindow *window, int depth, BOOL *follow, BOOL *like) {
     if (!view || !window || depth > 128 || view.hidden) return;
     if (BDSRightRailWord(view, window, @"关注")) *follow = YES;
-    if (BDSRightRailWord(view, window, @"点赞")) *like = YES;
+    if (BDSRightRailWord(view, window, @"点赞") || BDSRightRailCount(view, window)) *like = YES;
     if (*follow && *like) return;
     for (UIView *sub in view.subviews) BDSScanFollowLike(sub, window, depth + 1, follow, like);
 }
@@ -7732,7 +7751,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.20";
+    page.title=@"卐解 12.3.21";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
