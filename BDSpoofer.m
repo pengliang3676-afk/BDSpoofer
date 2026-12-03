@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.17：不管主页，右边有关注和点赞，或出现广告，到点就上滑。
 //  12.3.16：连续看视频奖励单独记在第三部分，点「立即领取」。
 //  12.3.15：广告词往下扫深一点，父视图透明也继续看子视图。看到就记一笔。
 //  12.3.14：图层命中到 PreventCheatUserActionObserveView 就上滑，不只靠视图树。
@@ -2221,7 +2222,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.16）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.17）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6322,7 +6323,7 @@ static void BDSAppendRecent(NSMutableString *text, NSArray<NSString *> *log) {
 
 static NSString *BDSSwipeDiagnostics(void) {
     NSMutableString *text = [NSMutableString string];
-    [text appendFormat:@"\n\n--- 第一部分 上滑和返回 ---\n开关：%@\n上滑 10–20 秒，返回 420–720 秒。右上角转圈才动。广告页暂停，时间不重算。返回后是主页就点视频。",
+    [text appendFormat:@"\n\n--- 第一部分 上滑和返回 ---\n开关：%@\n上滑 10–20 秒，返回 420–720 秒。右边有关注和点赞，或出现广告，就上滑。不看是不是主页。",
      g_bdsSwipeOn ? @"开" : @"关"];
     [text appendFormat:@"\n上滑 %llu  返回 %llu  跳过 %llu",
      (unsigned long long)g_bdsSwipeUp, (unsigned long long)g_bdsSwipeBack,
@@ -7290,6 +7291,36 @@ static BOOL BDSSwipeClaimReward(void) {
     return YES;
 }
 
+static BOOL BDSRightRailWord(UIView *view, UIWindow *window, NSString *word) {
+    if (!BDSAdOnScreen(view, window) || !word.length) return NO;
+    NSString *text = BDSSwipeViewText(view);
+    if (!text.length) text = view.accessibilityLabel;
+    if (!text.length || text.length > 8 || ![text containsString:word]) return NO;
+    CGRect box = [view convertRect:view.bounds toView:window];
+    CGSize screen = window.bounds.size;
+    return CGRectGetMidX(box) > screen.width * 0.62 &&
+           CGRectGetMidY(box) > screen.height * 0.12 &&
+           CGRectGetMidY(box) < screen.height * 0.88;
+}
+
+static void BDSScanFollowLike(UIView *view, UIWindow *window, int depth, BOOL *follow, BOOL *like) {
+    if (!view || !window || depth > 128 || view.hidden) return;
+    if (BDSRightRailWord(view, window, @"关注")) *follow = YES;
+    if (BDSRightRailWord(view, window, @"点赞")) *like = YES;
+    if (*follow && *like) return;
+    for (UIView *sub in view.subviews) BDSScanFollowLike(sub, window, depth + 1, follow, like);
+}
+
+static BOOL BDSSwipeShouldSwipe(void) {
+    BOOL follow = NO;
+    BOOL like = NO;
+    for (UIWindow *window in BDSSwipeVisibleWindows()) {
+        BDSScanFollowLike(window, window, 0, &follow, &like);
+        if (follow && like) return YES;
+    }
+    return BDSSwipeAdPageVisible();
+}
+
 static void BDSSwipeTick(uint64_t generation) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
@@ -7300,6 +7331,7 @@ static void BDSSwipeTick(uint64_t generation) {
             BOOL reward = BDSSwipeClaimReward();
             NSTimeInterval now = NSDate.date.timeIntervalSince1970;
             BOOL circle = BDSSwipeRewardCircleVisible();
+            BOOL swipePage = BDSSwipeShouldSwipe();
             BOOL adPage = BDSSwipeAdPageVisible() || BDSFindAdFinished(BDSSwipeContentWindow(), BDSSwipeContentWindow(), 0);
             UIWindow *content = BDSSwipeContentWindow();
             for (UIWindow *window in BDSSwipeVisibleWindows()) {
@@ -7318,19 +7350,13 @@ static void BDSSwipeTick(uint64_t generation) {
                         g_bdsClaimHoldNoted = YES;
                         BDSClaimNote(@"暂停 等领取");
                     }
-                } else if (adPage) {
-                    if (!g_bdsSwipeHoldNoted) {
-                        g_bdsSwipeHoldNoted = YES;
-                        BDSSwipeNote(@"暂停 广告页");
-                    }
-                } else if (circle) {
+                } else if (swipePage) {
                     g_bdsSwipeHoldNoted = NO;
                     BDSSwipeAct(NO);
                     g_bdsSwipeDue = NSDate.date.timeIntervalSince1970 + BDSSwipeDelay(kBDSSwipeMinSeconds, kBDSSwipeMaxSeconds);
                 } else if (!g_bdsSwipeHoldNoted) {
                     g_bdsSwipeHoldNoted = YES;
-                    NSString *cls = BDSSwipeCornerClassName();
-                    BDSSwipeNote(cls.length ? [NSString stringWithFormat:@"暂停 没有转圈 %@", cls] : @"暂停 没有转圈");
+                    BDSSwipeNote(@"暂停 没有关注点赞");
                 }
             }
             if (generation == g_bdsSwipeGen && g_bdsBackDue > 0 && NSDate.date.timeIntervalSince1970 >= g_bdsBackDue) {
@@ -7632,7 +7658,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.16";
+    page.title=@"卐解 12.3.17";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
