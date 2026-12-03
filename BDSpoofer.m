@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.18：出现立即支付或剩余支付时间，按返回处理。
 //  12.3.17：不管主页，右边有关注和点赞，或出现广告，到点就上滑。
 //  12.3.16：连续看视频奖励单独记在第三部分，点「立即领取」。
 //  12.3.15：广告词往下扫深一点，父视图透明也继续看子视图。看到就记一笔。
@@ -2222,7 +2223,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.17）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.18）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6323,7 +6324,7 @@ static void BDSAppendRecent(NSMutableString *text, NSArray<NSString *> *log) {
 
 static NSString *BDSSwipeDiagnostics(void) {
     NSMutableString *text = [NSMutableString string];
-    [text appendFormat:@"\n\n--- 第一部分 上滑和返回 ---\n开关：%@\n上滑 10–20 秒，返回 420–720 秒。右边有关注和点赞，或出现广告，就上滑。不看是不是主页。",
+    [text appendFormat:@"\n\n--- 第一部分 上滑和返回 ---\n开关：%@\n上滑 10–20 秒，返回 420–720 秒。右边有关注和点赞，或出现广告，就上滑。出现立即支付就返回。",
      g_bdsSwipeOn ? @"开" : @"关"];
     [text appendFormat:@"\n上滑 %llu  返回 %llu  跳过 %llu",
      (unsigned long long)g_bdsSwipeUp, (unsigned long long)g_bdsSwipeBack,
@@ -7311,6 +7312,25 @@ static void BDSScanFollowLike(UIView *view, UIWindow *window, int depth, BOOL *f
     for (UIView *sub in view.subviews) BDSScanFollowLike(sub, window, depth + 1, follow, like);
 }
 
+static BOOL BDSFindPaySheet(UIView *view, UIWindow *window, int depth) {
+    if (!view || !window || depth > 128 || view.hidden) return NO;
+    NSString *text = BDSSwipeViewText(view);
+    if (!text.length) text = view.accessibilityLabel;
+    if (BDSAdOnScreen(view, window) && text.length && text.length <= 48 &&
+        ([text containsString:@"立即支付"] || [text containsString:@"剩余支付时间"])) return YES;
+    for (UIView *sub in view.subviews) {
+        if (BDSFindPaySheet(sub, window, depth + 1)) return YES;
+    }
+    return NO;
+}
+
+static BOOL BDSSwipePaySheetVisible(void) {
+    for (UIWindow *window in BDSSwipeVisibleWindows()) {
+        if (BDSFindPaySheet(window, window, 0)) return YES;
+    }
+    return NO;
+}
+
 static BOOL BDSSwipeShouldSwipe(void) {
     BOOL follow = NO;
     BOOL like = NO;
@@ -7329,6 +7349,15 @@ static void BDSSwipeTick(uint64_t generation) {
         if (active && !BDSSwipePanelOpen()) {
             BDSSwipeCloseFinishedAd();
             BOOL reward = BDSSwipeClaimReward();
+            BOOL pay = BDSSwipePaySheetVisible();
+            if (pay) {
+                static NSTimeInterval payAt = 0;
+                NSTimeInterval payNow = NSDate.date.timeIntervalSince1970;
+                if (payNow - payAt >= 3) {
+                    payAt = payNow;
+                    BDSSwipeAct(YES);
+                }
+            }
             NSTimeInterval now = NSDate.date.timeIntervalSince1970;
             BOOL circle = BDSSwipeRewardCircleVisible();
             BOOL swipePage = BDSSwipeShouldSwipe();
@@ -7350,6 +7379,8 @@ static void BDSSwipeTick(uint64_t generation) {
                         g_bdsClaimHoldNoted = YES;
                         BDSClaimNote(@"暂停 等领取");
                     }
+                } else if (pay) {
+                    g_bdsSwipeHoldNoted = YES;
                 } else if (swipePage) {
                     g_bdsSwipeHoldNoted = NO;
                     BDSSwipeAct(NO);
@@ -7360,7 +7391,7 @@ static void BDSSwipeTick(uint64_t generation) {
                 }
             }
             if (generation == g_bdsSwipeGen && g_bdsBackDue > 0 && NSDate.date.timeIntervalSince1970 >= g_bdsBackDue) {
-                if (reward) {
+                if (reward || pay) {
                     g_bdsClaimHoldNoted = YES;
                 } else if (adPage) {
                     if (!g_bdsBackHoldNoted) {
@@ -7658,7 +7689,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.17";
+    page.title=@"卐解 12.3.18";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
