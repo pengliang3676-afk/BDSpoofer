@@ -46,7 +46,7 @@ assert 'closeApp' not in manager and 'NSSelectorFromString(@"suspend")' not in m
 assert 'config[@"deviceProfileName"] ?: config[@"hwMachine"]' in manager
 assert 'config[@"targetedDeviceProfileName"] ?: config[@"targetedHwMachine"]' in manager
 assert 'NSString *currentSuffix = @"（当前）"' in manager and 'UIColor.systemRedColor' in manager
-assert 'page.title=@"卐解 12.4.05"' in plugin
+assert 'page.title=@"卐解 12.4.06"' in plugin
 assert 'hw.memsize' in plugin and 'hw.cpufamily' in plugin and 'MGCopyAnswer' in plugin
 assert 'ProductType' in plugin and 'HWModelStr' in plugin and 'kern.osrelease' in plugin
 assert 'BDSAlignmentSelfCheck' in plugin
@@ -92,9 +92,11 @@ assert 'y_mission_withdraw' in blocker and 'c_pv_withdraw' in blocker
 assert 'BDSInstallCashTelemetryBlocking();' in plugin
 assert plugin.count('loadConfig();') >= 3
 assert '0.50' not in release and '触发风控' not in release
-assert 'BDSpoofer_1.8.1_UI1.3_12.4.05.dylib' in build and 'UI1.1.dylib' not in build
-assert 'BDSpooferCraneManager_1.0.3-ui1_12.4.05_RootHide.deb' in build
+assert 'BDSpoofer_1.8.1_UI1.3_12.4.06.dylib' in build and 'UI1.1.dylib' not in build
+assert 'BDSpooferCraneManager_1.0.3-ui1_12.4.06_RootHide.deb' in build
 assert build.count('-Wl,-no_fixup_chains') >= 2
+assert 'cp build-ui1/BDSCraneManager_arm64 "$BDS_APP/BDSCraneManager"' in build
+assert 'lipo -create build-ui1/BDSCraneManager_arm64 build-ui1/BDSCraneManager_arm64e' not in build
 assert 'bds_cuidPurgeMTJPasteboard' in plugin and 'com.baidu.mtj.pasteboard.cuid.name' in plugin and 'setItems:@[]' in plugin
 # 10.27.04：CUID 隔离改为 X 面板单独控制（总开关 + 5 子开关）；M 一键基础不自动开
 assert '@"key":@"cuidIsolation"' in policy and '设备标识(CUID)隔离' in policy
@@ -111,7 +113,7 @@ assert 'cfgBool(@"cuidIsolation", NO) || !bds_cuidSlotChildActive(slot) || !orig
 assert 'BDSLoginDeviceDict' in plugin and 'ssologin' in plugin
 assert 'BDSPassEncryptedDi' in plugin and 'deviceInfoForLogin' in plugin
 assert 'BDSPassEnsureDVIF' in plugin and 'bds_my_uname' in plugin and '{"uname"' in plugin
-assert 'self.title = @"卍解 12.4.05"' in manager
+assert 'self.title = @"卍解 12.4.06"' in manager
 assert 'BDS_CRANE_PROBE' in manager and 'BDSCraneChildSurvived' in manager
 assert '[verified isEqualToDictionary:config]' in manager
 assert 'targetedScreenHwMachine' in plugin and 'targetedScreenHwMachine' in manager
@@ -186,7 +188,7 @@ for name in ['bds_my_stat','bds_my_lstat','bds_my_access','bds_my_fopen','bds_my
     assert strip_guards(plugin,name)==strip_guards(base,name),name
 for path in ['bdspoofer_config.plist','CraneManager/Info.plist','CraneManager/BDSCraneManager.entitlements','CraneManager/BDSCraneManager.libSandy.plist']:plistlib.loads((root/path).read_bytes())
 manager_info=plistlib.loads((root/'CraneManager/Info.plist').read_bytes())
-assert manager_info['CFBundleVersion']=='12.4.05' and manager_info['CFBundleShortVersionString']=='1.0.3-12.4.05'
+assert manager_info['CFBundleVersion']=='12.4.06' and manager_info['CFBundleShortVersionString']=='1.0.3-12.4.06'
 assert 'byg.iosios.net.crane-rootless' not in (root/'CraneManager/control').read_text(encoding='utf-8')
 assert 'CPU iPhone OS ' in plugin and 'setCustomUserAgent:' in plugin
 assert 'if (hw.length && f.count > 3) f[3] = hw;' in plugin
@@ -304,7 +306,7 @@ assert 'diskFreePercent' in plugin and 'diskFreePercent' in manager
 assert 'diskSize / 2' not in plugin
 
 # 10.01.01 设备名：必须是真人习惯的随机名，不能再是 "iPhone-" + 十六进制
-# 12.4.05：名字里的型号用这次抽中的机型。
+# 12.4.06：名字里的型号用这次抽中的机型。
 assert 'static NSString *BDSRandomDeviceNameForModel(NSString *marketingName)' in policy
 assert 'values[@"deviceName"] = deviceName;' in plugin
 assert 'BDSRandomDeviceNameForModel(device[@"name"])' in plugin
@@ -318,7 +320,7 @@ for _bad in ['工作机', '备用机']:
 _nameblk = policy[policy.index('BDSRandomDeviceNameForModel'):]
 assert _nameblk.count('@"') > 200, _nameblk.count('@"')
 
-# 12.4.05 本地 IP：先抽段，192.168 一半，10 和 172 各四分之一。段里再均匀抽地址。
+# 12.4.06 本地 IP：先抽段，192.168 一半，10 和 172 各四分之一。段里再均匀抽地址。
 # 没抽过仍把 en0 标成未指定。抽过之后改写 en0 的 IPv4。getsockname 的私网地址一并改。
 assert 'static NSString *BDSRandomPrivateIPv4(void)' in plugin
 assert 'values[@"localIP"] = BDSRandomPrivateIPv4();' in plugin
@@ -448,4 +450,4 @@ sync=function(plugin,'BDSBaiduScreenSyncValues')
 for bad in ['spoofBaiduTargetedModel','spoofBaiduTargetedSystem',
             'spoofBaiduTargetedPush','spoofBaiduTargeted"']:
     assert bad not in sync, bad
-print('PASS UI1.3 12.4.05: orange total random keeps the three separate random buttons, four rare actions are two rows, runtime switch honored by the cash blocker, X/M advanced-random parity, SE2 out of the random pool, boundary-matched dlopen paths, measured C-hook self-check, 9 baseline jailbreak functions unchanged')
+print('PASS UI1.3 12.4.06: orange total random keeps the three separate random buttons, four rare actions are two rows, runtime switch honored by the cash blocker, X/M advanced-random parity, SE2 out of the random pool, boundary-matched dlopen paths, measured C-hook self-check, 9 baseline jailbreak functions unchanged')
