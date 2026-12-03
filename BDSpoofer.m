@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.19：返回间隔先改成 20–30 秒，方便测试。
 //  12.3.18：出现立即支付或剩余支付时间，按返回处理。
 //  12.3.17：不管主页，右边有关注和点赞，或出现广告，到点就上滑。
 //  12.3.16：连续看视频奖励单独记在第三部分，点「立即领取」。
@@ -2223,7 +2224,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.18）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.19）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6231,8 +6232,8 @@ static void bds_probe_enum_instance_methods(NSMutableString *out, NSString *cls,
 
 static const double kBDSSwipeMinSeconds = 10;
 static const double kBDSSwipeMaxSeconds = 20;
-static const double kBDSBackMinSeconds = 420;
-static const double kBDSBackMaxSeconds = 720;
+static const double kBDSBackMinSeconds = 20;
+static const double kBDSBackMaxSeconds = 30;
 
 static uint64_t g_bdsSwipeGen = 0;
 static NSMutableArray<NSString *> *g_bdsSwipeLog;
@@ -6324,7 +6325,7 @@ static void BDSAppendRecent(NSMutableString *text, NSArray<NSString *> *log) {
 
 static NSString *BDSSwipeDiagnostics(void) {
     NSMutableString *text = [NSMutableString string];
-    [text appendFormat:@"\n\n--- 第一部分 上滑和返回 ---\n开关：%@\n上滑 10–20 秒，返回 420–720 秒。右边有关注和点赞，或出现广告，就上滑。出现立即支付就返回。",
+    [text appendFormat:@"\n\n--- 第一部分 上滑和返回 ---\n开关：%@\n上滑 10–20 秒，返回 20–30 秒。右边有关注和点赞，或出现广告，就上滑。出现立即支付就返回。",
      g_bdsSwipeOn ? @"开" : @"关"];
     [text appendFormat:@"\n上滑 %llu  返回 %llu  跳过 %llu",
      (unsigned long long)g_bdsSwipeUp, (unsigned long long)g_bdsSwipeBack,
@@ -7689,7 +7690,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.18";
+    page.title=@"卐解 12.3.19";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
