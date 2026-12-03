@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.5.88：统一这一版。功能和 12.4.06 一样，所有手机都装这一对。
 //  12.4.06：管理器只留 arm64。iOS 15 会去跑 arm64e，那一份改不成旧链接，打开就退。
 //  12.4.05：管理器和插件按 iOS 15 能加载的旧链接方式重打，避免 15 上一打开就退。
 //  12.4.04：管理器安装不再要求先有 Crane，方便卸掉 Crane 后仍能装上打开。
@@ -2290,7 +2291,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.4.06）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.5.88）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -8111,7 +8112,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.4.06";
+    page.title=@"卐解 12.5.88";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
