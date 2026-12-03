@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.15：广告词往下扫深一点，父视图透明也继续看子视图。看到就记一笔。
 //  12.3.14：图层命中到 PreventCheatUserActionObserveView 就上滑，不只靠视图树。
 //  12.3.13：右上角红包认 BBALiteGrowthSystemPreventCheatUserActionObserveView。
 //  12.3.12：上滑间隔改成 10–20 秒，返回仍是 420–720 秒。
@@ -2219,7 +2220,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.14）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.15）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6241,6 +6242,7 @@ static NSString *g_bdsSwipeLast;
 static NSTimeInterval g_bdsSwipeDue = 0;
 static NSTimeInterval g_bdsBackDue = 0;
 static BOOL g_bdsAdSawPlaying = NO;
+static BOOL g_bdsAdSeenNoted = NO;
 static NSTimeInterval g_bdsAdCloseAt = 0;
 static BOOL g_bdsSwipeOn = YES; // 每次打开都是开，不记住。cfgBool(@"autoSwipe", YES)
 static NSMutableArray<NSString *> *g_bdsAdLog;
@@ -6988,9 +6990,16 @@ static BOOL BDSAdPresentWord(NSString *text) {
            [word containsString:@"点击重播"];
 }
 
+static BOOL BDSAdOnScreen(UIView *view, UIWindow *window) {
+    if (!view || !window || view.hidden || !view.window) return NO;
+    CGRect box = [view convertRect:view.bounds toView:window];
+    return box.size.width >= 4 && box.size.height >= 4 && CGRectIntersectsRect(box, window.bounds);
+}
+
 static BOOL BDSFindAdPresent(UIView *view, UIWindow *window, int depth) {
-    if (!view || !window || depth > 40 || !BDSSwipeShown(view)) return NO;
-    if (BDSAdPresentWord(BDSSwipeViewText(view)) || BDSAdPresentWord(view.accessibilityLabel)) return YES;
+    if (!view || !window || depth > 128 || view.hidden) return NO;
+    if (BDSAdOnScreen(view, window) &&
+        (BDSAdPresentWord(BDSSwipeViewText(view)) || BDSAdPresentWord(view.accessibilityLabel))) return YES;
     for (UIView *sub in view.subviews) {
         if (BDSFindAdPresent(sub, window, depth + 1)) return YES;
     }
@@ -7008,7 +7017,7 @@ static BOOL BDSPopupCloseWord(NSString *text) {
 }
 
 static UIView *BDSFindPopupClose(UIView *view, UIWindow *window, int depth, UIView *best) {
-    if (!view || !window || depth > 40 || !BDSSwipeShown(view)) return best;
+    if (!view || !window || depth > 128 || view.hidden) return best;
     NSString *text = BDSSwipeViewText(view);
     NSString *className = NSStringFromClass(view.class);
     BOOL namedClass = [className containsString:@"AdCloseButton"] || [className containsString:@"CommonAdClose"];
@@ -7035,7 +7044,7 @@ static UIView *BDSFindPopupClose(UIView *view, UIWindow *window, int depth, UIVi
 }
 
 static UIView *BDSFindAdBadge(UIView *view, UIWindow *window, int depth) {
-    if (!view || !window || depth > 40 || !BDSSwipeShown(view)) return nil;
+    if (!view || !window || depth > 128 || view.hidden) return nil;
     NSString *word = [BDSSwipeViewText(view) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if ([word isEqualToString:@"广告"]) {
         CGRect box = [view convertRect:view.bounds toView:window];
@@ -7057,7 +7066,7 @@ static BOOL BDSAdRefuseText(NSString *text) {
 }
 
 static void BDSCollectCloseBeside(UIView *view, UIView *badge, UIWindow *window, CGRect badgeBox, UIView **best, CGFloat *bestDx, int depth) {
-    if (!view || view == badge || !best || !bestDx || depth > 5 || !BDSSwipeShown(view)) return;
+    if (!view || view == badge || !best || !bestDx || depth > 8 || view.hidden) return;
     NSString *text = BDSSwipeViewText(view);
     if (!text.length) text = view.accessibilityLabel;
     if (!BDSAdRefuseText(text) && ![text isEqualToString:@"广告"]) {
@@ -7093,10 +7102,10 @@ static UIView *BDSCloseBesideBadge(UIView *badge, UIWindow *window) {
 }
 
 static BOOL BDSFindAdCountdown(UIView *view, UIWindow *window, int depth) {
-    if (!view || !window || depth > 40 || !BDSSwipeShown(view)) return NO;
+    if (!view || !window || depth > 128 || view.hidden) return NO;
     NSString *text = BDSSwipeViewText(view);
     if (!text.length) text = view.accessibilityLabel;
-    if (text.length && text.length <= 80 && [text containsString:@"完成解锁"]) return YES;
+    if (BDSAdOnScreen(view, window) && text.length && text.length <= 80 && [text containsString:@"完成解锁"]) return YES;
     for (UIView *sub in view.subviews) {
         if (BDSFindAdCountdown(sub, window, depth + 1)) return YES;
     }
@@ -7111,10 +7120,10 @@ static BOOL BDSSwipeAdPageVisible(void) {
 }
 
 static BOOL BDSFindAdFinished(UIView *view, UIWindow *window, int depth) {
-    if (!view || !window || depth > 40 || !BDSSwipeShown(view)) return NO;
+    if (!view || !window || depth > 128 || view.hidden) return NO;
     NSString *text = BDSSwipeViewText(view);
     if (!text.length) text = view.accessibilityLabel;
-    if (text.length && text.length <= 24) {
+    if (BDSAdOnScreen(view, window) && text.length && text.length <= 24) {
         NSString *word = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if ([word containsString:@"点击重播"] || [word containsString:@"已解锁付费章节"]) return YES;
     }
@@ -7203,6 +7212,12 @@ static void BDSSwipeTick(uint64_t generation) {
             UIWindow *content = BDSSwipeContentWindow();
             for (UIWindow *window in BDSSwipeVisibleWindows()) {
                 if (BDSFindAdFinished(window, window, 0)) { adPage = YES; break; }
+            }
+            if (adPage && !g_bdsAdSeenNoted) {
+                g_bdsAdSeenNoted = YES;
+                BDSAdNote(@"看到广告");
+            } else if (!adPage) {
+                g_bdsAdSeenNoted = NO;
             }
             BOOL home = content && [[BDSSwipeSelectedTabTitle(content) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] isEqualToString:@"百度"];
             if (g_bdsSwipeDue > 0 && now >= g_bdsSwipeDue) {
@@ -7518,7 +7533,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.14";
+    page.title=@"卐解 12.3.15";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
