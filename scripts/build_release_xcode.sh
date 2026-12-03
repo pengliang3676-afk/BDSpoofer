@@ -85,8 +85,8 @@ codesign --force --sign - --timestamp=none "$TOP_ROOT/var/jb/Library/MobileSubst
 printf '2.0\n' > build-ui1/topdeb/debian-binary
 COPYFILE_DISABLE=1 tar -C "$TOP_ROOT/DEBIAN" -czf build-ui1/topdeb/control.tar.gz .
 COPYFILE_DISABLE=1 tar -C "$TOP_ROOT" --exclude='./DEBIAN' -czf build-ui1/topdeb/data.tar.gz .
-python3 scripts/make_deb_ar.py dist-ui1/AppDataTop_1.0.0_RootHide.deb build-ui1/topdeb/debian-binary build-ui1/topdeb/control.tar.gz build-ui1/topdeb/data.tar.gz
-(cd dist-ui1 && shasum -a 256 AppDataTop_1.0.0_RootHide.deb >> SHA256SUMS.txt)
+python3 scripts/make_deb_ar.py dist-ui1/AppDataTop_1.0.1_RootHide.deb build-ui1/topdeb/debian-binary build-ui1/topdeb/control.tar.gz build-ui1/topdeb/data.tar.gz
+(cd dist-ui1 && shasum -a 256 AppDataTop_1.0.1_RootHide.deb >> SHA256SUMS.txt)
 
 # ── 快手检测探针（只读，不修改 App 逻辑）──
 for BDS_ARCH in arm64 arm64e; do

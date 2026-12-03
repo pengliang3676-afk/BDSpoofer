@@ -23,6 +23,19 @@ static BOOL AppDataTopIsSystem(id self, SEL _cmd) {
     return NO;
 }
 
+static void AppDataTopPreferMenu(void) {
+    NSUserDefaults *mark = [[NSUserDefaults alloc] initWithSuiteName:@"com.bds.appdatatop"];
+    if ([mark boolForKey:@"menuDefault"]) return;
+    NSUserDefaults *prefs = [[NSUserDefaults alloc] initWithSuiteName:@"com.fouadraheb.appdata"];
+    [prefs setBool:YES forKey:@"ForceTouchMenuEnabled"];
+    [prefs setBool:NO forKey:@"SwipeUpEnabled"];
+    [prefs setBool:NO forKey:@"SwipeDownEnabled"];
+    [prefs synchronize];
+    [mark setBool:YES forKey:@"menuDefault"];
+    [mark synchronize];
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"com.fouadraheb.appdata.swipeup-preferences-changed" object:nil];
+}
+
 static void AppDataTopInstall(void) {
     if (g_installed) return;
     Class cls = objc_getClass("SBSApplicationShortcutItem");
@@ -37,6 +50,7 @@ static void AppDataTopInstall(void) {
 
 __attribute__((constructor))
 static void AppDataTopStart(void) {
+    AppDataTopPreferMenu();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         AppDataTopInstall();
     });

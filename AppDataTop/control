@@ -1,8 +1,8 @@
 Package: com.bds.appdatatop
 Name: AppData置顶
-Version: 1.0.0
+Version: 1.0.1
 Architecture: iphoneos-arm64e
-Description: 长按菜单里把 AppData 放回最上面。不改极速插件。
+Description: 长按菜单里把 AppData 放回最上面，并默认打开三维触控菜单。不改极速插件。
 Maintainer: Codex
 Author: Codex
 Section: Tweaks
