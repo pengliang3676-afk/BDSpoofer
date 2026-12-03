@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.27：滑屏默认关，手动开。上滑 125–185 秒，返回 420–720 秒。
 //  12.3.26：上滑和返回不看页面，到点就执行。
 //  12.3.25：底栏是视频就上滑，广告页也上滑。底栏是百度的首页不滑。
 //  12.3.24：没读到关注时也读右边这一列的类名。
@@ -363,7 +364,7 @@ static NSDictionary *BDSDefaultConfig(void) {
             @"floatingButtonSide": @"right",
             @"floatingButtonYPermille": @520,
             // 播放页自动滑屏。默认关，不跟总一键、一键基础打开。
-            @"autoSwipe": @YES
+            @"autoSwipe": @NO
         };
     });
     return defaults;
@@ -2231,7 +2232,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.26）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.27）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6237,10 +6238,10 @@ static void bds_probe_enum_instance_methods(NSMutableString *out, NSString *cls,
 // header so all five lines remain unchanged while the first action moves up.
 #pragma mark - 播放页自动滑屏（12.2.07 测试间隔）
 
-static const double kBDSSwipeMinSeconds = 10;
-static const double kBDSSwipeMaxSeconds = 20;
-static const double kBDSBackMinSeconds = 60;
-static const double kBDSBackMaxSeconds = 120;
+static const double kBDSSwipeMinSeconds = 125;
+static const double kBDSSwipeMaxSeconds = 185;
+static const double kBDSBackMinSeconds = 420;
+static const double kBDSBackMaxSeconds = 720;
 
 static uint64_t g_bdsSwipeGen = 0;
 static NSMutableArray<NSString *> *g_bdsSwipeLog;
@@ -6260,7 +6261,7 @@ static BOOL g_bdsClaimSeenNoted = NO;
 static BOOL g_bdsClaimHoldNoted = NO;
 static NSTimeInterval g_bdsClaimAt = 0;
 static NSMutableArray<NSString *> *g_bdsClaimLog;
-static BOOL g_bdsSwipeOn = YES; // 每次打开都是开，不记住。cfgBool(@"autoSwipe", YES)
+static BOOL g_bdsSwipeOn = NO; // 每次打开都是关，手动开，不记住。cfgBool(@"autoSwipe", NO)
 static NSMutableArray<NSString *> *g_bdsAdLog;
 
 static BOOL BDSSwipeTapPoint(UIView *view, CGPoint windowPoint);
@@ -6332,7 +6333,7 @@ static void BDSAppendRecent(NSMutableString *text, NSArray<NSString *> *log) {
 
 static NSString *BDSSwipeDiagnostics(void) {
     NSMutableString *text = [NSMutableString string];
-    [text appendFormat:@"\n\n--- 第一部分 上滑和返回 ---\n开关：%@\n上滑 10–20 秒，返回 60–120 秒。到点就上滑，到点就返回。出现立即支付就返回。",
+    [text appendFormat:@"\n\n--- 第一部分 上滑和返回 ---\n开关：%@\n上滑 125–185 秒，返回 420–720 秒。默认关，手动开。到点就上滑，到点就返回。出现立即支付就返回。",
      g_bdsSwipeOn ? @"开" : @"关"];
     [text appendFormat:@"\n上滑 %llu  返回 %llu  跳过 %llu",
      (unsigned long long)g_bdsSwipeUp, (unsigned long long)g_bdsSwipeBack,
@@ -7525,7 +7526,6 @@ static void BDSSwipeSetEnabled(BOOL on) {
 }
 
 static void BDSSwipeArmIfEnabled(void) {
-    g_bdsSwipeOn = YES;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!g_bdsSwipeOn) return;
         g_bdsSwipeGen++;
@@ -7772,7 +7772,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.26";
+    page.title=@"卐解 12.3.27";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
