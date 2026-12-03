@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.5.90：自检「公开 API 返回值」里写出蜂窝。原始是系统读到的，当前是交给极速的。
 //  12.5.89：没登记上基站时，按抽中的机型补 4G 或 5G。已经连着的仍用真实的。
 //  12.5.88：统一这一版。功能和 12.4.06 一样，所有手机都装这一对。
 //  12.4.06：管理器只留 arm64。iOS 15 会去跑 arm64e，那一份改不成旧链接，打开就退。
@@ -1910,7 +1911,43 @@ static NSString *bds_radio_or_fill(NSString *real) {
     return bds_filled_radio_tech();
 }
 
+static NSString *bds_radio_label(NSString *tech) {
+    if (![tech isKindOfClass:[NSString class]] || tech.length == 0) return @"空";
+    if ([tech isEqualToString:@"CTRadioAccessTechnologyLTE"]) return @"4G";
+    if ([tech hasPrefix:@"CTRadioAccessTechnologyNR"]) return @"5G";
+    if ([tech isEqualToString:@"CTRadioAccessTechnologyEdge"] ||
+        [tech isEqualToString:@"CTRadioAccessTechnologyGPRS"] ||
+        [tech isEqualToString:@"CTRadioAccessTechnologyCDMA1x"]) return @"2G";
+    return @"3G";
+}
+
+static NSString *bds_radio_from_answers(NSDictionary *services, NSString *single) {
+    for (id value in services.objectEnumerator) {
+        if ([value isKindOfClass:[NSString class]] && [(NSString *)value length] > 0) return bds_radio_label(value);
+    }
+    return bds_radio_label(single);
+}
+
 static IMP orig_currentRadioAccessTechnology = NULL;
+static IMP orig_serviceCurrentRadioAccessTechnology = NULL;
+
+static NSString *bds_radio_seen(BOOL original) {
+    CTTelephonyNetworkInfo *info = [CTTelephonyNetworkInfo new];
+    NSDictionary *services = nil;
+    NSString *single = nil;
+    if (original && orig_serviceCurrentRadioAccessTechnology) {
+        services = ((NSDictionary *(*)(id, SEL))orig_serviceCurrentRadioAccessTechnology)(info, @selector(serviceCurrentRadioAccessTechnology));
+    } else if (!original || !orig_currentRadioAccessTechnology) {
+        services = info.serviceCurrentRadioAccessTechnology;
+    }
+    if (original && orig_currentRadioAccessTechnology) {
+        single = ((NSString *(*)(id, SEL))orig_currentRadioAccessTechnology)(info, @selector(currentRadioAccessTechnology));
+    } else if (!original || !orig_serviceCurrentRadioAccessTechnology) {
+        single = info.currentRadioAccessTechnology;
+    }
+    return bds_radio_from_answers(services, single);
+}
+
 static NSString *new_currentRadioAccessTechnology(id self, SEL _cmd) {
     BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStateChanged);
     NSString *real = nil;
@@ -1920,7 +1957,6 @@ static NSString *new_currentRadioAccessTechnology(id self, SEL _cmd) {
     return bds_radio_or_fill(real);
 }
 
-static IMP orig_serviceCurrentRadioAccessTechnology = NULL;
 static NSDictionary *new_serviceCurrentRadioAccessTechnology(id self, SEL _cmd) {
     BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStateChanged);
     NSDictionary *real = nil;
@@ -2332,7 +2368,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.5.89）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.5.90）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -8153,7 +8189,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.5.89";
+    page.title=@"卐解 12.5.90";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
@@ -9360,6 +9396,7 @@ static NSString *BDSAlignmentSelfCheck(void) {
          @"Wi-Fi SSID\n原始 %@\n配置 %@\n当前 %@\n\n"
          @"Wi-Fi 路由器地址\n原始 %@\n配置 %@\n当前 %@\n\n"
          @"本地 IP\n原始 %@\n配置 %@\n当前 %@\n\n"
+         @"蜂窝\n原始 %@\n当前 %@\n\n"
          @"开机时间\n真机 %@\n配置偏移 %@\nApp 实际读到 %@\n两条路一致 %@",
         cfgBool(@"enabled", NO) ? @"基础功能已开启" : @"基础功能已关闭",
         realVersion, cfgStr(@"systemVersion", @"15.4.1"), cfgStr(@"systemBuild", @"19E258"), currentVersion,
@@ -9375,6 +9412,7 @@ static NSString *BDSAlignmentSelfCheck(void) {
         realSSID, (cfgStr(@"wifiSSID", @"").length ? cfgStr(@"wifiSSID", @"") : @"(未配置，返回空)"), currentSSID,
         realBSSID, (BDSBSSIDLooksReal(cfgStr(@"wifiBSSID", @"")) ? cfgStr(@"wifiBSSID", @"") : @"(未配置)"), currentBSSID,
         realLocalIP, cfgLocalText, currentLocalIP,
+        bds_radio_seen(YES), bds_radio_seen(NO),
         bootRealText,
         bds_format_duration((NSTimeInterval)cfgInt(@"bootTimeOffsetSeconds", 0)),
         bootFakeText,
