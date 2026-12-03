@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.28：设备标识总开关或子开关手动打开，清掉旧锁，下次重开更换一次。
 //  12.3.27：滑屏默认关，手动开。上滑 125–185 秒，返回 420–720 秒。
 //  12.3.26：上滑和返回不看页面，到点就执行。
 //  12.3.25：底栏是视频就上滑，广告页也上滑。底栏是百度的首页不滑。
@@ -2232,7 +2233,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.27）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.28）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -7772,7 +7773,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.27";
+    page.title=@"卐解 12.3.28";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
@@ -7846,8 +7847,15 @@ static void BDSCaptureScreen(void) {
     BDSCuidPage *page = [[BDSCuidPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
     page.configuration = g_config ?: @{};
     page.saveChanges = ^BOOL(NSDictionary *changes) {
+        BOOL turningOn = NO;
+        for (id value in changes.allValues) {
+            if ([value respondsToSelector:@selector(boolValue)] && [value boolValue]) turningOn = YES;
+        }
         BOOL ok = saveConfigValues(changes);
-        if (ok) loadConfig();
+        if (ok) {
+            loadConfig();
+            if (turningOn) bds_cuidLockInvalidate();
+        }
         return ok;
     };
     if (presenter.navigationController) {
