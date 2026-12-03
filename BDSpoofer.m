@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.38：设备名跟抽中的机型，Wi-Fi 名字和厂商成套，只在连着 Wi-Fi 时报名字，剩余空间不再刚好一半，运营商跟这张卡。
 //  12.3.37：管理器总一键在打开极速之前写入参数，并打开设备标识五项。
 //  12.3.36：内网地址先抽段，192.168 占一半，10 和 172 各占四分之一。
 //  12.3.35：总一键从三段内网里抽一个地址，这个容器一直报这一个。没抽过仍返回空。
@@ -1833,48 +1834,54 @@ static NSTimeZone *new_defaultTimeZone(id self, SEL _cmd) {
 
 #pragma mark - CTTelephonyNetworkInfo / CTCarrier Hook
 
+// 运营商跟这张卡走。状态栏是联通，接口也报联通，不再另抽移动或电信。
 static IMP orig_subscriberCellularProvider = NULL;
 static CTCarrier *new_subscriberCellularProvider(id self, SEL _cmd) {
-    BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStateChanged);
-    CTCarrier *fake = [[CTCarrier alloc] init];
-    return fake;
+    BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStatePassed);
+    if (!orig_subscriberCellularProvider) return nil;
+    return ((CTCarrier *(*)(id, SEL))orig_subscriberCellularProvider)(self, _cmd);
 }
 
 static IMP orig_serviceSubscriberCellularProviders = NULL;
 static NSDictionary *new_serviceSubscriberCellularProviders(id self, SEL _cmd) {
-    BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStateChanged);
-    CTCarrier *fake = [[CTCarrier alloc] init];
-    return @{@"0000000100000001": fake};
+    BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStatePassed);
+    if (!orig_serviceSubscriberCellularProviders) return nil;
+    return ((NSDictionary *(*)(id, SEL))orig_serviceSubscriberCellularProviders)(self, _cmd);
 }
 
 static IMP orig_carrierName = NULL;
 static NSString *new_carrierName(id self, SEL _cmd) {
-    BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStateChanged);
-    return cfgStr(@"carrierName", @"中国移动");
+    BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStatePassed);
+    if (!orig_carrierName) return nil;
+    return ((NSString *(*)(id, SEL))orig_carrierName)(self, _cmd);
 }
 
 static IMP orig_mobileCountryCode = NULL;
 static NSString *new_mobileCountryCode(id self, SEL _cmd) {
-    BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStateChanged);
-    return cfgStr(@"mcc", @"460");
+    BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStatePassed);
+    if (!orig_mobileCountryCode) return nil;
+    return ((NSString *(*)(id, SEL))orig_mobileCountryCode)(self, _cmd);
 }
 
 static IMP orig_mobileNetworkCode = NULL;
 static NSString *new_mobileNetworkCode(id self, SEL _cmd) {
-    BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStateChanged);
-    return cfgStr(@"mnc", @"00");
+    BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStatePassed);
+    if (!orig_mobileNetworkCode) return nil;
+    return ((NSString *(*)(id, SEL))orig_mobileNetworkCode)(self, _cmd);
 }
 
 static IMP orig_isoCountryCode = NULL;
 static NSString *new_isoCountryCode(id self, SEL _cmd) {
-    BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStateChanged);
-    return cfgStr(@"isoCountryCode", @"cn");
+    BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStatePassed);
+    if (!orig_isoCountryCode) return nil;
+    return ((NSString *(*)(id, SEL))orig_isoCountryCode)(self, _cmd);
 }
 
 static IMP orig_allowsVOIP = NULL;
 static BOOL new_allowsVOIP(id self, SEL _cmd) {
-    BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStateChanged);
-    return YES;
+    BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStatePassed);
+    if (!orig_allowsVOIP) return YES;
+    return ((BOOL (*)(id, SEL))orig_allowsVOIP)(self, _cmd);
 }
 
 #pragma mark - UIScreen Hook
@@ -1904,6 +1911,17 @@ static CGFloat new_scale(id self, SEL _cmd) {
     return (CGFloat)cfgInt(@"screenScale", 2);
 }
 
+// 剩余空间用总一键记下的百分比。旧配置没有这个数时，按容量算出一个固定比例，不再是刚好一半。
+static long long bds_disk_free_bytes(long long diskSize) {
+    NSInteger pct = cfgInt(@"diskFreePercent", 0);
+    if (pct < 8 || pct > 92 || pct == 50) {
+        long long gb = diskSize / (1024LL * 1024LL * 1024LL);
+        pct = 23 + (int)(gb % 41);
+        if (pct == 50) pct = 37;
+    }
+    return diskSize * (long long)pct / 100;
+}
+
 #pragma mark - NSFileManager Hook（磁盘大小）
 
 static IMP orig_attributesOfFileSystemForPath = NULL;
@@ -1920,7 +1938,7 @@ static NSDictionary *new_attributesOfFileSystemForPath(id self, SEL _cmd, id pat
     NSMutableDictionary *m = [orig mutableCopy];
     long long diskSize = cfgInt(@"diskSize", 64) * 1024LL * 1024LL * 1024LL;
     m[NSFileSystemSize] = @(diskSize);
-    m[NSFileSystemFreeSize] = @(diskSize / 2);
+    m[NSFileSystemFreeSize] = @(bds_disk_free_bytes(diskSize));
     return m;
 }
 
@@ -2265,7 +2283,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.37）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.38）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -5032,11 +5050,30 @@ static NSArray<NSHTTPCookie *> *new_cookieSetCookies(id self, SEL _cmd, NSDictio
 #pragma mark - P1: WiFi SSID/BSSID Hook（fishhook）
 
 static CFDictionaryRef (*orig_CNCopyCurrentNetworkInfo)(CFStringRef);
+static int (*orig_getifaddrs)(struct ifaddrs **);
+
+// 只有 en0 正在跑（连着 Wi-Fi）才报名字。只走流量时 en0 不在跑，返回空。
+static int bds_en0_wifi_up(void) {
+    if (!orig_getifaddrs) return 0;
+    struct ifaddrs *list = NULL;
+    if (orig_getifaddrs(&list) != 0 || !list) return 0;
+    int up = 0;
+    for (struct ifaddrs *ifa = list; ifa; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_name || strcmp(ifa->ifa_name, "en0") != 0) continue;
+        if (ifa->ifa_flags & IFF_RUNNING) { up = 1; break; }
+    }
+    freeifaddrs(list);
+    return up;
+}
 
 static CFDictionaryRef bds_my_CNCopyCurrentNetworkInfo(CFStringRef interfaceName) {
     if (!BDS_ATOMIC_GET(g_enabledC) || !BDS_ATOMIC_GET(g_spoofWiFiC)) {
         BDS_DIAG_RECORD(g_diagWiFi, BDSDiagStatePassed);
-        return orig_CNCopyCurrentNetworkInfo(interfaceName);
+        return orig_CNCopyCurrentNetworkInfo ? orig_CNCopyCurrentNetworkInfo(interfaceName) : NULL;
+    }
+    if (!bds_en0_wifi_up()) {
+        BDS_DIAG_RECORD(g_diagWiFi, BDSDiagStatePassed);
+        return NULL;
     }
     if (g_wifiSSID[0] != '\0') {
         // 返回伪造的 SSID
@@ -5048,12 +5085,12 @@ static CFDictionaryRef bds_my_CNCopyCurrentNetworkInfo(CFStringRef interfaceName
             return NULL;
         }
         if (!g_wifiBSSID[0]) {
-            NSString *made = BDSRandomBSSID();
+            NSString *made = BDSRandomBSSIDForSSID(ssid);
             saveConfigValues(@{@"wifiBSSID": made});
         }
         NSString *bssid = g_wifiBSSID[0]
             ? [NSString stringWithUTF8String:g_wifiBSSID]
-            : BDSRandomBSSID();
+            : BDSRandomBSSIDForSSID(ssid);
         NSData *ssidData = [ssid dataUsingEncoding:NSUTF8StringEncoding];
         NSDictionary *fake = @{
             (__bridge NSString *)kCNNetworkInfoKeySSID: ssid,
@@ -5082,7 +5119,6 @@ static NSString *bds_format_duration(NSTimeInterval seconds) {
     return [NSString stringWithFormat:@"%lld 分", m];
 }
 
-static int (*orig_getifaddrs)(struct ifaddrs **);
 static int (*orig_getsockname)(int, struct sockaddr *, socklen_t *);
 
 // 极速用网卡名判断 VPN：utun / ppp / ipsec。名字就地改成 lo0，地址清掉。
@@ -5337,7 +5373,7 @@ static int bds_my_statfs(const char *path, struct statfs *buf) {
     }
     BDS_DIAG_RECORD(g_diagStatfs, BDSDiagStateChanged);
     long long diskSize = bds_disk_size_get();
-    long long fakeFree = diskSize / 2;
+    long long fakeFree = bds_disk_free_bytes(diskSize);
     if (buf->f_bsize > 0) {
         buf->f_blocks = (uint64_t)(diskSize / buf->f_bsize);
         buf->f_bfree = (uint64_t)(fakeFree / buf->f_bsize);
@@ -5358,7 +5394,7 @@ static int bds_my_statvfs(const char *path, struct statvfs *buf) {
     }
     BDS_DIAG_RECORD(g_diagStatfs, BDSDiagStateChanged);
     unsigned long long diskSize = (unsigned long long)bds_disk_size_get();
-    unsigned long long fakeFree = diskSize / 2;
+    unsigned long long fakeFree = (unsigned long long)bds_disk_free_bytes((long long)diskSize);
     unsigned long frsize = buf->f_frsize > 0 ? buf->f_frsize : buf->f_bsize;
     if (frsize > 0) {
         buf->f_blocks = (fsblkcnt_t)(diskSize / frsize);
@@ -5977,7 +6013,7 @@ static NSMutableDictionary *BDSRandomBaseValuesForPair(NSDictionary *device,
     NSMutableDictionary *values = [NSMutableDictionary dictionary];
     // 设备名按真人习惯随机。原来用 "iPhone-" + 6 位十六进制，是明显的程序生成特征，
     // 而且 UIDevice.name / NSProcessInfo.hostName / kern.hostname 三个出口都会读它。
-    NSString *deviceName = BDSRandomDeviceName();
+    NSString *deviceName = BDSRandomDeviceNameForModel(device[@"name"]);
     // 保持本机真实屏幕，避免随机到大屏机型后界面被放大或缩小。
     (void)enableCommonAdvanced;
     // 兼容风险测试 4 项不在这里修改：Keychain、User-Agent、App Group、WebKit Cookie。
@@ -6003,9 +6039,10 @@ static NSMutableDictionary *BDSRandomBaseValuesForPair(NSDictionary *device,
     values[@"bootTimeOffsetSeconds"] = @(BDSRandomBootOffsetSeconds());
     // WiFi SSID 也一起随机：CNCopyCurrentNetworkInfo 钩子只在 wifiSSID 非空时
     // 返回伪造值，留空则返回 NULL。配一个常见名字，让结果更像普通用户。
-    values[@"wifiSSID"] = BDSRandomCommonSSID();
-    values[@"wifiBSSID"] = BDSRandomBSSID();
-    [values addEntriesFromDictionary:BDSRandomCarrierValues()];
+    NSDictionary *wifi = BDSRandomWiFiPair();
+    values[@"wifiSSID"] = wifi[@"ssid"];
+    values[@"wifiBSSID"] = wifi[@"bssid"];
+    values[@"diskFreePercent"] = @(BDSRandomDiskFreePercent());
     // 电池：只有一键基础才换新。总一键会走到这里。
     // 起始 40~95%，下限在起始下方 15~45 个点（不低于 8%）。
     // 开着每 1% 用 180~480 秒，关掉每 1% 用 2400~5400 秒。时间从这次点击重算。
@@ -7868,7 +7905,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.37";
+    page.title=@"卐解 12.3.38";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();

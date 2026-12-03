@@ -46,7 +46,7 @@ assert 'closeApp' not in manager and 'NSSelectorFromString(@"suspend")' not in m
 assert 'config[@"deviceProfileName"] ?: config[@"hwMachine"]' in manager
 assert 'config[@"targetedDeviceProfileName"] ?: config[@"targetedHwMachine"]' in manager
 assert 'NSString *currentSuffix = @"（当前）"' in manager and 'UIColor.systemRedColor' in manager
-assert 'page.title=@"卐解 12.3.37"' in plugin
+assert 'page.title=@"卐解 12.3.38"' in plugin
 assert 'hw.memsize' in plugin and 'hw.cpufamily' in plugin and 'MGCopyAnswer' in plugin
 assert 'ProductType' in plugin and 'HWModelStr' in plugin and 'kern.osrelease' in plugin
 assert 'BDSAlignmentSelfCheck' in plugin
@@ -87,8 +87,8 @@ assert 'y_mission_withdraw' in blocker and 'c_pv_withdraw' in blocker
 assert 'BDSInstallCashTelemetryBlocking();' in plugin
 assert plugin.count('loadConfig();') >= 3
 assert '0.50' not in release and '触发风控' not in release
-assert 'BDSpoofer_1.8.1_UI1.3_12.3.37.dylib' in build and 'UI1.1.dylib' not in build
-assert 'BDSpooferCraneManager_1.0.3-ui1_12.3.37_RootHide.deb' in build
+assert 'BDSpoofer_1.8.1_UI1.3_12.3.38.dylib' in build and 'UI1.1.dylib' not in build
+assert 'BDSpooferCraneManager_1.0.3-ui1_12.3.38_RootHide.deb' in build
 assert 'bds_cuidPurgeMTJPasteboard' in plugin and 'com.baidu.mtj.pasteboard.cuid.name' in plugin and 'setItems:@[]' in plugin
 # 10.27.04：CUID 隔离改为 X 面板单独控制（总开关 + 5 子开关）；M 一键基础不自动开
 assert '@"key":@"cuidIsolation"' in policy and '设备标识(CUID)隔离' in policy
@@ -105,7 +105,7 @@ assert 'cfgBool(@"cuidIsolation", NO) || !bds_cuidSlotChildActive(slot) || !orig
 assert 'BDSLoginDeviceDict' in plugin and 'ssologin' in plugin
 assert 'BDSPassEncryptedDi' in plugin and 'deviceInfoForLogin' in plugin
 assert 'BDSPassEnsureDVIF' in plugin and 'bds_my_uname' in plugin and '{"uname"' in plugin
-assert 'self.title = @"卍解 12.3.37"' in manager
+assert 'self.title = @"卍解 12.3.38"' in manager
 assert '[verified isEqualToDictionary:config]' in manager
 assert 'targetedScreenHwMachine' in plugin and 'targetedScreenHwMachine' in manager
 def function(text,name):
@@ -179,7 +179,7 @@ for name in ['bds_my_stat','bds_my_lstat','bds_my_access','bds_my_fopen','bds_my
     assert strip_guards(plugin,name)==strip_guards(base,name),name
 for path in ['bdspoofer_config.plist','CraneManager/Info.plist','CraneManager/BDSCraneManager.entitlements','CraneManager/BDSCraneManager.libSandy.plist']:plistlib.loads((root/path).read_bytes())
 manager_info=plistlib.loads((root/'CraneManager/Info.plist').read_bytes())
-assert manager_info['CFBundleVersion']=='12.3.37' and manager_info['CFBundleShortVersionString']=='1.0.3-12.3.37'
+assert manager_info['CFBundleVersion']=='12.3.38' and manager_info['CFBundleShortVersionString']=='1.0.3-12.3.38'
 assert 'CPU iPhone OS ' in plugin and 'setCustomUserAgent:' in plugin
 assert 'if (hw.length && f.count > 3) f[3] = hw;' in plugin
 assert 'if (sv.length && f.count > 4) f[4] = sv;' in plugin
@@ -286,26 +286,31 @@ assert '@"bypassJailbreakDetect": @NO' in plugin
 # 留空则返回 NULL —— 有 Wi-Fi 权限却读不到网络，本身不自然。
 assert 'static NSString *BDSRandomCommonSSID(void)' in policy
 assert 'static NSString *BDSRandomHexLower(NSUInteger digits)' in policy
-assert 'values[@"wifiSSID"] = BDSRandomCommonSSID();' in plugin
-assert 'values[@"wifiBSSID"] = BDSRandomBSSID();' in plugin
-assert 'config[@"wifiSSID"] = BDSRandomCommonSSID();' in manager
-assert 'config[@"wifiBSSID"] = BDSRandomBSSID();' in manager
+assert 'static NSDictionary *BDSRandomWiFiPair(void)' in policy
+assert 'values[@"wifiSSID"] = wifi[@"ssid"];' in plugin
+assert 'values[@"wifiBSSID"] = wifi[@"bssid"];' in plugin
+assert 'config[@"wifiSSID"] = wifi[@"ssid"];' in manager
+assert 'config[@"wifiBSSID"] = wifi[@"bssid"];' in manager
+assert 'bds_en0_wifi_up' in plugin
+assert 'diskFreePercent' in plugin and 'diskFreePercent' in manager
+assert 'diskSize / 2' not in plugin
 
 # 10.01.01 设备名：必须是真人习惯的随机名，不能再是 "iPhone-" + 十六进制
-assert 'static NSString *BDSRandomDeviceName(void)' in policy
+# 12.3.38：名字里的型号用这次抽中的机型。
+assert 'static NSString *BDSRandomDeviceNameForModel(NSString *marketingName)' in policy
 assert 'values[@"deviceName"] = deviceName;' in plugin
-assert 'NSString *deviceName = BDSRandomDeviceName();' in plugin
-assert 'NSString *deviceName = BDSRandomDeviceName();' in manager
+assert 'BDSRandomDeviceNameForModel(device[@"name"])' in plugin
+assert 'BDSRandomDeviceNameForModel(device[@"name"])' in manager
 assert 'iPhone-%@' not in plugin, '设备名不得再使用 iPhone-xxxxxx 形式'
 assert 'iPhone-%@' not in manager, '设备名不得再使用 iPhone-xxxxxx 形式'
 # 用户明确排除的名字
 for _bad in ['工作机', '备用机']:
     assert _bad not in policy, _bad
 # 池子规模：姓氏 + 名字 + 其它类别
-_nameblk = policy[policy.index('BDSRandomDeviceName(void)'):]
+_nameblk = policy[policy.index('BDSRandomDeviceNameForModel'):]
 assert _nameblk.count('@"') > 200, _nameblk.count('@"')
 
-# 12.3.37 本地 IP：先抽段，192.168 一半，10 和 172 各四分之一。段里再均匀抽地址。
+# 12.3.38 本地 IP：先抽段，192.168 一半，10 和 172 各四分之一。段里再均匀抽地址。
 # 没抽过仍把 en0 标成未指定。抽过之后改写 en0 的 IPv4。getsockname 的私网地址一并改。
 assert 'static NSString *BDSRandomPrivateIPv4(void)' in plugin
 assert 'values[@"localIP"] = BDSRandomPrivateIPv4();' in plugin
@@ -372,7 +377,7 @@ assert 'batteryIdleSecondsPerPct' in plugin and 'batteryLastMilli' in plugin
 assert 'values[@"batteryBasePct"]' in plugin, '一键基础必须写入电池基准'
 assert '@"batteryBasePct": @0' in plugin, '默认配置需含电池基准键'
 assert 'kCFAbsoluteTimeIntervalSince1970' in plugin, '基准时刻需换算成 CFAbsoluteTime'
-assert 'config[@"wifiSSID"] = BDSRandomCommonSSID();' in manager
+assert 'NSDictionary *wifi = BDSRandomWiFiPair();' in manager
 # SSID 必须是“常见形态”，不能用随机乱码；且长度远小于 g_wifiSSID 的 64 字节缓冲。
 # 组合生成空间要足够大：多设备场景（几十台）下撞名会变成关联信号。
 for _needle in ['ChinaNet-', 'CMCC-', 'ChinaUnicom-', 'TP-LINK_', 'MERCURY_',
@@ -435,4 +440,4 @@ sync=function(plugin,'BDSBaiduScreenSyncValues')
 for bad in ['spoofBaiduTargetedModel','spoofBaiduTargetedSystem',
             'spoofBaiduTargetedPush','spoofBaiduTargeted"']:
     assert bad not in sync, bad
-print('PASS UI1.3 12.3.37: orange total random keeps the three separate random buttons, four rare actions are two rows, runtime switch honored by the cash blocker, X/M advanced-random parity, SE2 out of the random pool, boundary-matched dlopen paths, measured C-hook self-check, 9 baseline jailbreak functions unchanged')
+print('PASS UI1.3 12.3.38: orange total random keeps the three separate random buttons, four rare actions are two rows, runtime switch honored by the cash blocker, X/M advanced-random parity, SE2 out of the random pool, boundary-matched dlopen paths, measured C-hook self-check, 9 baseline jailbreak functions unchanged')

@@ -311,7 +311,7 @@ static NSMutableDictionary *BDSCreateConfigForDevice(NSDictionary *existing,
         NSNumber *disk = disks[arc4random_uniform((uint32_t)disks.count)];
         // 设备名按真人习惯随机，规则与卐解 BDSRandomDeviceName 一致。
         // 原来用 "iPhone-" + 6 位十六进制，是明显的程序生成特征。
-        NSString *deviceName = BDSRandomDeviceName();
+        NSString *deviceName = BDSRandomDeviceNameForModel(device[@"name"]);
         [config addEntriesFromDictionary:@{
             @"deviceProfileName": device[@"name"],
             @"deviceModel": @"iPhone",
@@ -332,11 +332,11 @@ static NSMutableDictionary *BDSCreateConfigForDevice(NSDictionary *existing,
             @"nativeScreenHeight": device[@"nativeHeight"],
             @"bootTimeOffsetSeconds": @(86400 + arc4random_uniform(7 * 86400)),
         }];
-        [config addEntriesFromDictionary:BDSRandomCarrier()];
-        // WiFi SSID 一起随机，规则与卐解一致：配一个常见名字，
-        // 让 CNCopyCurrentNetworkInfo 钩子返回伪造值而不是 NULL。
-        config[@"wifiSSID"] = BDSRandomCommonSSID();
-        config[@"wifiBSSID"] = BDSRandomBSSID();
+        // Wi-Fi 名字和路由器厂商成套。运营商跟这张卡走，不在这里另抽。
+        NSDictionary *wifi = BDSRandomWiFiPair();
+        config[@"wifiSSID"] = wifi[@"ssid"];
+        config[@"wifiBSSID"] = wifi[@"bssid"];
+        config[@"diskFreePercent"] = @(BDSRandomDiskFreePercent());
         NSArray<NSArray<NSDictionary *> *> *groups = BDSSettingGroups();
         for (NSString *key in BDSFirstEnabledKeys(groups[0], 6)) config[key] = @YES;
         for (NSString *key in BDSFirstEnabledKeys(groups[1], 3)) config[key] = @YES;
@@ -664,7 +664,7 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.3.37";
+    self.title = @"卍解 12.3.38";
     self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.selectedContainerIDs = [NSMutableSet set];
     self.targetedSelectionKeys = [NSMutableSet set];

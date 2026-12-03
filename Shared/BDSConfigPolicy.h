@@ -231,16 +231,45 @@ static NSString *BDSRandomCommonSSID(void) {
     return fixed[arc4random_uniform((uint32_t)fixed.count)];
 }
 // 家用路由器地址。前三字节用常见厂商号，后三字节随机。跟 SSID 一起写入配置，重开不换。
-static NSString *BDSRandomBSSID(void) {
-    static const char *ouis[] = {
-        "50:c7:bf", "14:cc:20", "30:b5:c2", "b0:95:8e",
-        "48:ad:08", "04:f9:38", "00:e0:fc",
-        "28:6c:07", "64:09:80", "50:64:2b",
-        "c8:3a:35"
-    };
-    const char *oui = ouis[arc4random_uniform((uint32_t)(sizeof(ouis) / sizeof(ouis[0])))];
+// 名字和路由器厂商要成套：水星用 TP-Link 的号，光猫用华为的号。
+static int BDSWiFiBrandForSSID(NSString *ssid) {
+    if ([ssid hasPrefix:@"TP-LINK"] || [ssid hasPrefix:@"MERCURY"]) return 1;
+    if ([ssid hasPrefix:@"HUAWEI"] || [ssid hasPrefix:@"ChinaNet"] || [ssid hasPrefix:@"CMCC"] ||
+        [ssid hasPrefix:@"ChinaUnicom"] || [ssid hasPrefix:@"ChinaTelecom"] || [ssid hasPrefix:@"CU-"]) return 2;
+    if ([ssid hasPrefix:@"Xiaomi"]) return 3;
+    if ([ssid hasPrefix:@"Tenda"]) return 4;
+    return 0;
+}
+static const char *BDSWiFiOUIForBrand(int brand) {
+    static const char *tplink[] = {"50:c7:bf", "14:cc:20", "b0:95:8e"};
+    static const char *huawei[] = {"00:e0:fc", "04:f9:38", "48:ad:08"};
+    static const char *xiaomi[] = {"28:6c:07", "64:09:80", "50:64:2b"};
+    static const char *tenda[] = {"c8:3a:35"};
+    static const char *home[] = {"50:c7:bf", "14:cc:20", "00:e0:fc", "28:6c:07", "c8:3a:35"};
+    const char **list = home;
+    uint32_t count = 5;
+    if (brand == 1) { list = tplink; count = 3; }
+    else if (brand == 2) { list = huawei; count = 3; }
+    else if (brand == 3) { list = xiaomi; count = 3; }
+    else if (brand == 4) { list = tenda; count = 1; }
+    return list[arc4random_uniform(count)];
+}
+static NSString *BDSRandomBSSIDWithOUI(const char *oui) {
     return [NSString stringWithFormat:@"%s:%02x:%02x:%02x",
             oui, arc4random_uniform(256), arc4random_uniform(256), arc4random_uniform(256)];
+}
+static NSString *BDSRandomBSSIDForSSID(NSString *ssid) {
+    return BDSRandomBSSIDWithOUI(BDSWiFiOUIForBrand(BDSWiFiBrandForSSID(ssid)));
+}
+static NSDictionary *BDSRandomWiFiPair(void) {
+    NSString *ssid = BDSRandomCommonSSID();
+    return @{@"ssid": ssid, @"bssid": BDSRandomBSSIDForSSID(ssid)};
+}
+// 剩余空间按容量的 18%–76% 抽，避开刚好一半。同一个容器抽一次就固定。
+static NSUInteger BDSRandomDiskFreePercent(void) {
+    NSUInteger pct = 18 + arc4random_uniform(59);
+    if (pct == 50) pct = 37;
+    return pct;
 }
 static BOOL BDSBSSIDLooksReal(NSString *bssid) {
     if (bssid.length != 17) return NO;
@@ -268,13 +297,12 @@ static BOOL BDSBSSIDLooksReal(NSString *bssid) {
 //   名字 + 的iPhone（最多）/ 名字 + 的iPhone 型号 / 家庭称呼 / 网名外号 / 英文名 / 纯型号
 // 组合空间约万级，70 台设备偶有重名也正常（真人本来就会重名）。
 // 长度全部远小于 32 字符上限。
-static NSString *BDSRandomDeviceName(void) {
+static NSString *BDSRandomDeviceNameForModel(NSString *marketingName) {
     static NSArray<NSString *> *surnames;
     static NSArray<NSString *> *givens;
     static NSArray<NSString *> *nicknames;
     static NSArray<NSString *> *family;
     static NSArray<NSString *> *english;
-    static NSArray<NSString *> *models;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         surnames = @[@"王", @"李", @"张", @"刘", @"陈", @"杨", @"黄", @"赵", @"吴", @"周",
@@ -303,9 +331,8 @@ static NSString *BDSRandomDeviceName(void) {
                    @"老妈的"];
         english = @[@"David", @"Amy", @"Kevin", @"Lily", @"Tom", @"Jack", @"Lucy",
                     @"Sunny", @"Jason", @"Cindy", @"Peter", @"Alice"];
-        models = @[@"iPhone", @"iPhone 13", @"iPhone 14", @"iPhone 15", @"iPhone 16",
-                   @"iPhone 17"];
     });
+    NSString *model = marketingName.length ? marketingName : @"iPhone";
 
     NSUInteger kind = arc4random_uniform(100);
     // 0-44   姓 + 名 + 的iPhone
@@ -326,7 +353,7 @@ static NSString *BDSRandomDeviceName(void) {
         if (r == 0) who = [@"老" stringByAppendingString:surnames[arc4random_uniform((uint32_t)surnames.count)]];
         else if (r == 1) who = [@"小" stringByAppendingString:surnames[arc4random_uniform((uint32_t)surnames.count)]];
         else who = [@"阿" stringByAppendingString:givens[arc4random_uniform((uint32_t)givens.count)]];
-        return [who stringByAppendingFormat:@"的%@", models[arc4random_uniform((uint32_t)models.count)]];
+        return [who stringByAppendingFormat:@"的%@", model];
     }
     // 家庭称呼 + 的iPhone（family 里带“的”的项直接接 iPhone）
     if (kind < 75) {
@@ -344,6 +371,6 @@ static NSString *BDSRandomDeviceName(void) {
         NSString *e = english[arc4random_uniform((uint32_t)english.count)];
         return arc4random_uniform(2) ? [e stringByAppendingString:@"的iPhone"] : e;
     }
-    // 纯型号
-    return models[arc4random_uniform((uint32_t)models.count)];
+    // 纯型号：用这次抽中的机型，不再另抽一个对不上的代数。
+    return model;
 }
