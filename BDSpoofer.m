@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.24：没读到关注时也读右边这一列的类名。
 //  12.3.23：不猜点赞按钮。认不到时写出关注下面的类名。
 //  12.3.22：不看点赞数字。关注下面的点赞按钮算有点赞。
 //  12.3.21：点赞没有「点赞」两个字时，认右边点赞下面的数字。
@@ -2228,7 +2229,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.23）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.24）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -7411,22 +7412,37 @@ static BOOL BDSSwipeShouldSwipe(void) {
     return BDSSwipeAdPageVisible();
 }
 
+static void BDSCollectHitClass(UIView *view, NSMutableArray<NSString *> *names) {
+    for (UIView *item = view; item && names.count < 4; item = item.superview) {
+        if ([item isKindOfClass:UIWindow.class]) break;
+        NSString *name = NSStringFromClass(item.class);
+        if (!name.length || [names containsObject:name]) continue;
+        if ([name isEqualToString:@"UIView"] || [name isEqualToString:@"UIWindow"] || [name isEqualToString:@"BBAConsoleWindow"]) continue;
+        [names addObject:name];
+    }
+}
+
 static NSString *BDSSwipeLikeClassName(void) {
     NSMutableArray<NSString *> *names = [NSMutableArray array];
+    BOOL sawFollow = NO;
     for (UIWindow *window in BDSSwipeVisibleWindows()) {
         BDSRailHit hit = {0};
         BDSScanRail(window, window, 0, &hit);
-        if (!hit.hasFollowBox) continue;
-        CGFloat x = CGRectGetMidX(hit.followBox);
-        CGFloat y = CGRectGetMidY(hit.followBox);
-        CGFloat offsets[3] = {40, 78, 120};
-        for (int i = 0; i < 3 && names.count < 4; i++) {
-            CGPoint point = CGPointMake(x, y + offsets[i]);
-            if (!CGRectContainsPoint(window.bounds, point)) continue;
-            BDSCollectLikeClass([window.layer hitTest:point], names);
+        if (hit.follow) sawFollow = YES;
+        CGSize size = window.bounds.size;
+        if (size.width < 20 || size.height < 20) continue;
+        CGFloat xs[3] = {0.84, 0.90, 0.96};
+        for (int col = 0; col < 3 && names.count < 4; col++) {
+            for (int row = 0; row < 6 && names.count < 4; row++) {
+                CGPoint point = CGPointMake(size.width * xs[col], size.height * (0.34 + row * 0.07));
+                if (!CGRectContainsPoint(window.bounds, point)) continue;
+                BDSCollectHitClass([window hitTest:point withEvent:nil], names);
+                BDSCollectLikeClass([window.layer hitTest:point], names);
+            }
         }
     }
-    return names.count ? [names componentsJoinedByString:@" "] : @"无类";
+    if (names.count) return [names componentsJoinedByString:@" "];
+    return sawFollow ? @"读到关注 无类" : @"没读到关注";
 }
 
 static void BDSSwipeTick(uint64_t generation) {
@@ -7777,7 +7793,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.23";
+    page.title=@"卐解 12.3.24";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
