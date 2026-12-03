@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.35：总一键从三段内网里抽一个地址，这个容器一直报这一个。没抽过仍返回空。
 //  12.3.34：反关联只把启动时间和 CPU 默认打开，其余保持原来的默认开。
 //  12.3.33：反关联手动关掉也会弹回开。重启后仍是开。
 //  12.3.32：反关联注入后一直开。广告标识没点一键基础或总一键之前关着。
@@ -261,6 +262,8 @@ static char g_kernOSVersion[16] = "19E258";
 static char g_kernHostname[65] = "iPhone";
 static char g_wifiSSID[64] = "";
 static char g_wifiBSSID[18] = "";
+static struct in_addr g_fakeLocalIPv4 = {0};
+static int g_fakeLocalIPv4Ready = 0;
 
 // 伪造的启动时间（constructor 中初始化为当前时间减去随机 1-7 天）
 static struct timeval g_fakeBootTime = {0, 0};
@@ -345,8 +348,8 @@ static NSDictionary *BDSDefaultConfig(void) {
             @"blockLaunchTimeUpload": @YES,
             @"wifiSSID": @"",
             @"wifiBSSID": @"",
-            // 伪造的本地 IP（常见家庭网段，一键基础随机生成）。
-            // 留空则钩子不改动，退回“查不到本地 IP”的旧行为。
+            // 内网地址。只有总一键才抽一个，写进这个容器。没抽过就仍返回空。
+            @"localIP": @"",
             // 时区固定按内地。默认开启，与“语言与地区”一起生效。
             @"spoofTimeZone": @YES,
             @"localTimeZone": @"Asia/Shanghai",
@@ -551,6 +554,19 @@ static void bds_apply_machine_chip(const char *machine) {
     if (platform) snprintf(g_cpuPlatform, sizeof(g_cpuPlatform), "%s", platform);
 }
 
+static int bds_private_ipv4(const char *text, struct in_addr *out) {
+    struct in_addr addr;
+    if (!text || !text[0] || inet_pton(AF_INET, text, &addr) != 1) return 0;
+    uint32_t v = ntohl(addr.s_addr);
+    unsigned a = (v >> 24) & 0xffu;
+    unsigned b = (v >> 16) & 0xffu;
+    unsigned d = v & 0xffu;
+    if (d == 0 || d == 255) return 0;
+    if (!(a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168))) return 0;
+    if (out) *out = addr;
+    return 1;
+}
+
 static void bds_update_c_cache(void) {
     NSString *v;
     v = cfgStr(@"hwMachine", @"iPhone14,6");
@@ -590,6 +606,11 @@ static void bds_update_c_cache(void) {
         snprintf(g_wifiBSSID, sizeof(g_wifiBSSID), "%s", v.UTF8String);
     } else {
         g_wifiBSSID[0] = '\0';
+    }
+    g_fakeLocalIPv4Ready = 0;
+    v = cfgStr(@"localIP", @"");
+    if (cfgBool(@"spoofLocalIP", NO) && bds_private_ipv4(v.UTF8String, &g_fakeLocalIPv4)) {
+        g_fakeLocalIPv4Ready = 1;
     }
     bds_disk_size_set((long long)cfgInt(@"diskSize", 64) * 1024LL * 1024LL * 1024LL);
 }
@@ -2242,7 +2263,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.34）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.35）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -5060,6 +5081,7 @@ static NSString *bds_format_duration(NSTimeInterval seconds) {
 }
 
 static int (*orig_getifaddrs)(struct ifaddrs **);
+static int (*orig_getsockname)(int, struct sockaddr *, socklen_t *);
 
 // 极速用网卡名判断 VPN：utun / ppp / ipsec。名字就地改成 lo0，地址清掉。
 // 不改成 en0，避免排在真 Wi-Fi 前面时把本地 IP 读丢。链表结构不动，freeifaddrs 仍可释放。
@@ -5097,7 +5119,7 @@ static int bds_my_getifaddrs(struct ifaddrs **ifap) {
         BDS_DIAG_RECORD(g_diagLocalIP, BDSDiagStatePassed);
         return result;
     }
-    // 纯拦截：不生成任何假 IP，只把 en0 的地址项标记为未指定（查不到）。
+    // 总一键抽过内网地址：en0 的 IPv4 改成这个地址。没抽过，或是 IPv6，仍标成未指定。
     // 调用方仍可按原约定 freeifaddrs() 释放完整链表。
     int localChanged = 0;
     int vpnChanged = 0;
@@ -5111,7 +5133,18 @@ static int bds_my_getifaddrs(struct ifaddrs **ifap) {
         }
         if (hideLocal && ifa->ifa_addr && strcmp(ifa->ifa_name, "en0") == 0) {
             sa_family_t family = ifa->ifa_addr->sa_family;
-            if (family == AF_INET || family == AF_INET6) {
+            if (family == AF_INET && g_fakeLocalIPv4Ready) {
+                struct sockaddr_in *sin = (struct sockaddr_in *)ifa->ifa_addr;
+                sin->sin_addr = g_fakeLocalIPv4;
+                if (ifa->ifa_netmask && ifa->ifa_netmask->sa_family == AF_INET) {
+                    ((struct sockaddr_in *)ifa->ifa_netmask)->sin_addr.s_addr = htonl(0xffffff00u);
+                }
+                if (ifa->ifa_dstaddr && ifa->ifa_dstaddr->sa_family == AF_INET) {
+                    uint32_t host = ntohl(g_fakeLocalIPv4.s_addr);
+                    ((struct sockaddr_in *)ifa->ifa_dstaddr)->sin_addr.s_addr = htonl((host & 0xffffff00u) | 0xffu);
+                }
+                localChanged = 1;
+            } else if (family == AF_INET || family == AF_INET6) {
                 bds_blank_ifa_addr(ifa);
                 localChanged = 1;
             }
@@ -5119,6 +5152,23 @@ static int bds_my_getifaddrs(struct ifaddrs **ifap) {
     }
     BDS_DIAG_RECORD(g_diagLocalIP, localChanged ? BDSDiagStateChanged : BDSDiagStatePassed);
     if (hideVpn) BDS_DIAG_RECORD(g_diagProxy, vpnChanged ? BDSDiagStateChanged : BDSDiagStatePassed);
+    return result;
+}
+
+// UDP connect 不发包再 getsockname，是另一条读内网地址的路。只改写私网地址。
+static int bds_my_getsockname(int fd, struct sockaddr *addr, socklen_t *len) {
+    if (!orig_getsockname) return -1;
+    int result = orig_getsockname(fd, addr, len);
+    if (result != 0 || !addr || !len) return result;
+    if (!BDS_ATOMIC_GET(g_enabledC) || !BDS_ATOMIC_GET(g_spoofLocalIPC) || !g_fakeLocalIPv4Ready) return result;
+    if (addr->sa_family != AF_INET || *len < (socklen_t)sizeof(struct sockaddr_in)) return result;
+    struct sockaddr_in *sin = (struct sockaddr_in *)addr;
+    uint32_t v = ntohl(sin->sin_addr.s_addr);
+    unsigned a = (v >> 24) & 0xffu;
+    unsigned b = (v >> 16) & 0xffu;
+    if (!(a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168))) return result;
+    sin->sin_addr = g_fakeLocalIPv4;
+    BDS_DIAG_RECORD(g_diagLocalIP, BDSDiagStateChanged);
     return result;
 }
 
@@ -5426,6 +5476,7 @@ static void installCHooks(void) {
         {"opendir", (void *)bds_my_opendir, (void **)&orig_opendir},
         {"CNCopyCurrentNetworkInfo", (void *)bds_my_CNCopyCurrentNetworkInfo, (void **)&orig_CNCopyCurrentNetworkInfo},
         {"getifaddrs", (void *)bds_my_getifaddrs, (void **)&orig_getifaddrs},
+        {"getsockname", (void *)bds_my_getsockname, (void **)&orig_getsockname},
         {"IOPSGetPowerSourceDescription", (void *)bds_my_IOPSGetPowerSourceDescription, (void **)&orig_IOPSGetPowerSourceDescription},
         {"CFNetworkCopySystemProxySettings", (void *)bds_my_CFNetworkCopySystemProxySettings, (void **)&orig_CFNetworkCopySystemProxySettings},
         {"SCDynamicStoreCopyProxies", (void *)bds_my_SCDynamicStoreCopyProxies, (void **)&orig_SCDynamicStoreCopyProxies},
@@ -7544,6 +7595,37 @@ static void BDSSwipeArmIfEnabled(void) {
     });
 }
 
+// 三段内网按地址数量均匀抽：10/8、172.16/12、192.168/16。主机号 1–254。
+// 同一个容器抽一次就固定，下次总一键再换。
+static NSString *BDSRandomPrivateIPv4(void) {
+    const uint32_t n10 = 256u * 256u * 254u;
+    const uint32_t n172 = 16u * 256u * 254u;
+    const uint32_t n192 = 256u * 254u;
+    uint32_t pick = arc4random_uniform(n10 + n172 + n192);
+    unsigned a, b, c, d;
+    if (pick < n10) {
+        a = 10;
+        b = pick / (256u * 254u);
+        uint32_t rem = pick % (256u * 254u);
+        c = rem / 254u;
+        d = (rem % 254u) + 1u;
+    } else if (pick < n10 + n172) {
+        pick -= n10;
+        a = 172;
+        b = 16u + pick / (256u * 254u);
+        uint32_t rem = pick % (256u * 254u);
+        c = rem / 254u;
+        d = (rem % 254u) + 1u;
+    } else {
+        pick -= n10 + n172;
+        a = 192;
+        b = 168;
+        c = pick / 254u;
+        d = (pick % 254u) + 1u;
+    }
+    return [NSString stringWithFormat:@"%u.%u.%u.%u", a, b, c, d];
+}
+
 @implementation BDSUIController
 
 + (instancetype)shared {
@@ -7782,7 +7864,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.34";
+    page.title=@"卐解 12.3.35";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
@@ -8002,6 +8084,7 @@ static void BDSCaptureScreen(void) {
         [values addEntriesFromDictionary:BDSBaiduSystemSyncValues(g_lastBasicSystem)];
     }
     [values addEntriesFromDictionary:BDSRandomIdentityValues()];
+    values[@"localIP"] = BDSRandomPrivateIPv4();
     [values removeObjectForKey:@"cuid"];
     BDSMarkRandomModeRun(values, @"advanced");
     values[@"configVersion"] = @190;
@@ -8013,8 +8096,8 @@ static void BDSCaptureScreen(void) {
         @"已随机基础参数和高级身份。设备标识保持关闭，CUID 没有换。\n"
          "高级里防越狱检测、Keychain、App Group、WebKit Cookie、自定义 User-Agent 保持关闭。\n"
          "请彻底关闭 App 后重新打开。\n\n"
-         "机型：%@\n系统：%@ (%@)",
-        values[@"deviceProfileName"], values[@"systemVersion"], values[@"systemBuild"]];
+         "机型：%@\n系统：%@ (%@)\n本地 IP：%@",
+        values[@"deviceProfileName"], values[@"systemVersion"], values[@"systemBuild"], values[@"localIP"]];
     [self presentMessage:message title:@"总一键随机已完成"];
 }
 
@@ -8950,10 +9033,12 @@ static NSString *BDSAlignmentSelfCheck(void) {
         }
     }
 
-    // 本地 IP：真值直接问内核（绕过钩子）；当前值走 getifaddrs。
-    // 现在的策略是纯拦截（把 en0 标记为未指定），所以"当前"正常就应该是(无地址)。
+    // 本地 IP：真值直接问内核（绕过钩子）；当前值走 getifaddrs，也就是百度读到的。
+    // 总一键抽过就报那个内网地址。没抽过，当前是无地址。
     NSString *realLocalIP = bds_real_lan_ip();
     NSString *currentLocalIP = bds_current_lan_ip();
+    NSString *cfgLocalIP = cfgStr(@"localIP", @"");
+    NSString *cfgLocalText = cfgLocalIP.length ? cfgLocalIP : @"(未抽到，返回空)";
 
     NSString *message = [NSString stringWithFormat:
         @"状态：%@\n\n"
@@ -8982,7 +9067,7 @@ static NSString *BDSAlignmentSelfCheck(void) {
         realTimeZone, cfgStr(@"localTimeZone", @"Asia/Shanghai"), currentTimeZone,
         realSSID, (cfgStr(@"wifiSSID", @"").length ? cfgStr(@"wifiSSID", @"") : @"(未配置，返回空)"), currentSSID,
         realBSSID, (BDSBSSIDLooksReal(cfgStr(@"wifiBSSID", @"")) ? cfgStr(@"wifiBSSID", @"") : @"(未配置)"), currentBSSID,
-        realLocalIP, (cfgBool(@"spoofLocalIP", NO) ? @"已拦截" : @"未拦截"), currentLocalIP,
+        realLocalIP, cfgLocalText, currentLocalIP,
         bootRealText,
         bds_format_duration((NSTimeInterval)cfgInt(@"bootTimeOffsetSeconds", 0)),
         bootFakeText,
