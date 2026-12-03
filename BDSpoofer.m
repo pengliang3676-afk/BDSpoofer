@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.31：没点总一键时，广告标识关，启动时间和 CPU 开。
 //  12.3.30：退回 12.3.28、12.3.29。已经开过的容器重置不了，只有新容器才换 CUID。
 //  12.3.29：设备标识开关已经开着时，这次重开也更换一次。清锁后本进程不再把旧值写回去。
 //  12.3.28：设备标识总开关或子开关手动打开，清掉旧锁，下次重开更换一次。
@@ -597,7 +598,8 @@ static void loadConfig() {
         // 其他开关保持关（用户策略）。cfgBool 默认值也兜底 YES，这里只是让 UI 显示开。
         g_config = @{@"blockLaunchTimeUpload": @YES,
                      @"blockStatCashTelemetry": @YES, @"cashBlockDefault192": @YES,
-                     @"spoofProxyDetection": @YES, @"proxyHideDefaultOn": @YES};
+                     @"spoofProxyDetection": @YES, @"proxyHideDefaultOn": @YES,
+                     @"spoofBootTime": @YES, @"spoofCPU": @YES};
         bds_update_c_cache();
         return;
     }
@@ -865,11 +867,11 @@ static void loadConfig() {
         BDSKeepProxyHideOn(merged, loaded);
         [merged writeToFile:p1 atomically:YES];
     }
-    // 没点过一键基础：内存里关掉机型伪装，不把默认 SE 写回文件。
+    // 没点过一键基础：内存里关掉机型伪装和广告标识。启动时间、CPU 保持开。不把默认 SE 写回文件。
     if (!BDSRandomModeWasRun(merged, @"basic")) {
-        for (NSString *key in @[@"enabled", @"spoofProcessHardware", @"spoofStorage",
-                                @"spoofSysctl", @"spoofCPU", @"spoofCarrier",
-                                @"spoofBootTime", @"spoofLocale", @"spoofBaiduSDK",
+        for (NSString *key in @[@"enabled", @"spoofAdvertisingIdentifiers", @"spoofProcessHardware", @"spoofStorage",
+                                @"spoofSysctl", @"spoofCarrier",
+                                @"spoofLocale", @"spoofBaiduSDK",
                                 @"deviceProfileName", @"hwMachine", @"hwModel",
                                 @"systemVersion", @"systemBuild", @"kernOSVersion",
                                 @"deviceModel", @"marketingModel", @"deviceName",
@@ -877,6 +879,8 @@ static void loadConfig() {
             if ([key hasPrefix:@"spoof"] || [key isEqualToString:@"enabled"]) merged[key] = @NO;
             else [merged removeObjectForKey:key];
         }
+        merged[@"spoofBootTime"] = @YES;
+        merged[@"spoofCPU"] = @YES;
     }
     // 没点过一键高级：不使用启动时自动生成的五项身份。
     if (!BDSRandomModeWasRun(merged, @"advanced")) {
@@ -2235,7 +2239,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.30）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.31）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -7775,7 +7779,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.30";
+    page.title=@"卐解 12.3.31";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
