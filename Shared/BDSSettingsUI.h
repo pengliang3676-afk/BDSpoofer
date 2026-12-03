@@ -300,10 +300,6 @@ static UIColor *BDSRandomButtonColor(NSUInteger index) {
     return cell;
 }
 - (void)changeSwitch:(UISwitch *)sender {
-    if (sender.tag/100 == 2 && !sender.on) {
-        sender.on = YES;
-        return;
-    }
     NSString *key=BDSSettingGroups()[sender.tag/100][sender.tag%100][@"key"];
     NSDictionary *changes=@{key:@(sender.on)};
     if(self.saveChanges && self.saveChanges(changes)) {
