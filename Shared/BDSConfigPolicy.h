@@ -29,7 +29,7 @@ static NSArray<NSArray<NSDictionary *> *> *BDSSettingGroups(void) {
           @{@"key":@"spoofPrivacyPermissions",@"name":@"通讯录与日历保护"},
           @{@"key":@"spoofBattery",@"name":@"电池参数"},
           @{@"key":@"blockLaunchTimeUpload",@"name":@"拦截启动时间上报"},
-          @{@"key":@"blockStatCashTelemetry",@"name":@"阻止金额统计上报",@"off":@YES,@"note":@"注入后开启。关掉立刻停。"}]
+          @{@"key":@"blockStatCashTelemetry",@"name":@"阻止金额统计上报",@"off":@YES,@"note":@"注入后一直开着。"}]
     ];
 }
 static NSArray<NSString *> *BDSRegularKeys(void) {
@@ -115,13 +115,11 @@ static NSMutableDictionary *BDSConfigForPersistentStorage(NSDictionary *config) 
     [stored removeObjectForKey:@"managerResolvedPath"];
     return stored;
 }
-// 反关联参数：注入后一直开着。金额上报除外，那个关掉会马上停。
+// 反关联参数：注入后一直开着。重启或手动关掉，下一次读取仍是开。
 static void BDSKeepAssociationOn(NSMutableDictionary *config) {
     if (!config) return;
     for (NSDictionary *item in BDSSettingGroups()[2]) {
-        NSString *key = item[@"key"];
-        if ([key isEqualToString:@"blockStatCashTelemetry"]) continue;
-        config[key] = @YES;
+        config[item[@"key"]] = @YES;
     }
 }
 static NSDictionary *BDSSafeSwitchValues(void) {
