@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.22：不看点赞数字。关注下面的点赞按钮算有点赞。
 //  12.3.21：点赞没有「点赞」两个字时，认右边点赞下面的数字。
 //  12.3.20：返回间隔改成 60–120 秒。列表不在最前面时，改成在屏幕上向上滑。
 //  12.3.19：返回间隔先改成 20–30 秒，方便测试。
@@ -2226,7 +2227,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.21）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.22）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6327,7 +6328,7 @@ static void BDSAppendRecent(NSMutableString *text, NSArray<NSString *> *log) {
 
 static NSString *BDSSwipeDiagnostics(void) {
     NSMutableString *text = [NSMutableString string];
-    [text appendFormat:@"\n\n--- 第一部分 上滑和返回 ---\n开关：%@\n上滑 10–20 秒，返回 60–120 秒。右边有关注，并且有点赞或点赞数字，或出现广告，就上滑。出现立即支付就返回。",
+    [text appendFormat:@"\n\n--- 第一部分 上滑和返回 ---\n开关：%@\n上滑 10–20 秒，返回 60–120 秒。右边有关注，并且关注下面有点赞按钮，或出现广告，就上滑。出现立即支付就返回。",
      g_bdsSwipeOn ? @"开" : @"关"];
     [text appendFormat:@"\n上滑 %llu  返回 %llu  跳过 %llu",
      (unsigned long long)g_bdsSwipeUp, (unsigned long long)g_bdsSwipeBack,
@@ -7348,30 +7349,58 @@ static BOOL BDSRightRailWord(UIView *view, UIWindow *window, NSString *word) {
            CGRectGetMidY(box) < screen.height * 0.88;
 }
 
-static BOOL BDSRightRailCount(UIView *view, UIWindow *window) {
+static BOOL BDSRightRailIcon(UIView *view, UIWindow *window, CGRect *boxOut) {
     if (!BDSAdOnScreen(view, window)) return NO;
-    NSString *text = BDSSwipeViewText(view);
-    if (!text.length) text = view.accessibilityLabel;
-    text = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (text.length < 1 || text.length > 8) return NO;
-    if ([text hasSuffix:@"万"]) text = [text substringToIndex:text.length - 1];
-    if (!text.length) return NO;
-    NSCharacterSet *ok = [NSCharacterSet characterSetWithCharactersInString:@"0123456789."];
-    if ([text rangeOfCharacterFromSet:[ok invertedSet]].location != NSNotFound) return NO;
-    if ([text rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet].location == NSNotFound) return NO;
+    if (![view isKindOfClass:UIControl.class] && ![view isKindOfClass:UIImageView.class]) return NO;
+    if (BDSRightRailWord(view, window, @"关注")) return NO;
     CGRect box = [view convertRect:view.bounds toView:window];
+    if (box.size.width < 20 || box.size.height < 20 || box.size.width > 88 || box.size.height > 88) return NO;
     CGSize screen = window.bounds.size;
-    return CGRectGetMidX(box) > screen.width * 0.62 &&
-           CGRectGetMidY(box) > screen.height * 0.12 &&
-           CGRectGetMidY(box) < screen.height * 0.88;
+    if (CGRectGetMidX(box) <= screen.width * 0.62) return NO;
+    if (CGRectGetMidY(box) <= screen.height * 0.12 || CGRectGetMidY(box) >= screen.height * 0.88) return NO;
+    if (boxOut) *boxOut = box;
+    return YES;
 }
 
-static void BDSScanFollowLike(UIView *view, UIWindow *window, int depth, BOOL *follow, BOOL *like) {
-    if (!view || !window || depth > 128 || view.hidden) return;
-    if (BDSRightRailWord(view, window, @"关注")) *follow = YES;
-    if (BDSRightRailWord(view, window, @"点赞") || BDSRightRailCount(view, window)) *like = YES;
-    if (*follow && *like) return;
-    for (UIView *sub in view.subviews) BDSScanFollowLike(sub, window, depth + 1, follow, like);
+typedef struct {
+    BOOL follow;
+    BOOL likeWord;
+    BOOL hasFollowBox;
+    CGRect followBox;
+    CGRect icons[24];
+    int iconCount;
+} BDSRailHit;
+
+static void BDSScanRail(UIView *view, UIWindow *window, int depth, BDSRailHit *hit) {
+    if (!view || !window || !hit || depth > 128 || view.hidden) return;
+    if (BDSRightRailWord(view, window, @"关注")) {
+        hit->follow = YES;
+        CGRect box = [view convertRect:view.bounds toView:window];
+        if (!hit->hasFollowBox || box.size.width * box.size.height < CGRectGetWidth(hit->followBox) * CGRectGetHeight(hit->followBox)) {
+            hit->followBox = box;
+            hit->hasFollowBox = YES;
+        }
+    }
+    if (BDSRightRailWord(view, window, @"点赞")) hit->likeWord = YES;
+    if (hit->iconCount < 24 && BDSRightRailIcon(view, window, &hit->icons[hit->iconCount])) hit->iconCount += 1;
+    if (hit->follow && hit->likeWord) return;
+    for (UIView *sub in view.subviews) BDSScanRail(sub, window, depth + 1, hit);
+}
+
+static BOOL BDSRailHasLike(BDSRailHit *hit) {
+    if (!hit) return NO;
+    if (hit->likeWord) return YES;
+    if (!hit->hasFollowBox) return NO;
+    CGFloat followX = CGRectGetMidX(hit->followBox);
+    CGFloat followY = CGRectGetMidY(hit->followBox);
+    for (int i = 0; i < hit->iconCount; i++) {
+        CGFloat x = CGRectGetMidX(hit->icons[i]);
+        CGFloat y = CGRectGetMidY(hit->icons[i]);
+        if (y < followY + 12 || y - followY > 200) continue;
+        if (fabs(x - followX) > 56) continue;
+        return YES;
+    }
+    return NO;
 }
 
 static BOOL BDSFindPaySheet(UIView *view, UIWindow *window, int depth) {
@@ -7394,11 +7423,10 @@ static BOOL BDSSwipePaySheetVisible(void) {
 }
 
 static BOOL BDSSwipeShouldSwipe(void) {
-    BOOL follow = NO;
-    BOOL like = NO;
     for (UIWindow *window in BDSSwipeVisibleWindows()) {
-        BDSScanFollowLike(window, window, 0, &follow, &like);
-        if (follow && like) return YES;
+        BDSRailHit hit = {0};
+        BDSScanRail(window, window, 0, &hit);
+        if (hit.follow && BDSRailHasLike(&hit)) return YES;
     }
     return BDSSwipeAdPageVisible();
 }
@@ -7751,7 +7779,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.21";
+    page.title=@"卐解 12.3.22";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
