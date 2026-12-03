@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.36：内网地址先抽段，192.168 占一半，10 和 172 各占四分之一。
 //  12.3.35：总一键从三段内网里抽一个地址，这个容器一直报这一个。没抽过仍返回空。
 //  12.3.34：反关联只把启动时间和 CPU 默认打开，其余保持原来的默认开。
 //  12.3.33：反关联手动关掉也会弹回开。重启后仍是开。
@@ -2263,7 +2264,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.35）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.36）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -7595,29 +7596,31 @@ static void BDSSwipeArmIfEnabled(void) {
     });
 }
 
-// 三段内网按地址数量均匀抽：10/8、172.16/12、192.168/16。主机号 1–254。
+// 先抽段：192.168 占一半，10 和 172.16–31 各占四分之一。段里再均匀抽一个地址。主机号 1–254。
 // 同一个容器抽一次就固定，下次总一键再换。
 static NSString *BDSRandomPrivateIPv4(void) {
     const uint32_t n10 = 256u * 256u * 254u;
     const uint32_t n172 = 16u * 256u * 254u;
     const uint32_t n192 = 256u * 254u;
-    uint32_t pick = arc4random_uniform(n10 + n172 + n192);
+    uint32_t band = arc4random_uniform(4u);
+    uint32_t pick;
     unsigned a, b, c, d;
-    if (pick < n10) {
+    if (band == 0) {
+        pick = arc4random_uniform(n10);
         a = 10;
         b = pick / (256u * 254u);
         uint32_t rem = pick % (256u * 254u);
         c = rem / 254u;
         d = (rem % 254u) + 1u;
-    } else if (pick < n10 + n172) {
-        pick -= n10;
+    } else if (band == 1) {
+        pick = arc4random_uniform(n172);
         a = 172;
         b = 16u + pick / (256u * 254u);
         uint32_t rem = pick % (256u * 254u);
         c = rem / 254u;
         d = (rem % 254u) + 1u;
     } else {
-        pick -= n10 + n172;
+        pick = arc4random_uniform(n192);
         a = 192;
         b = 168;
         c = pick / 254u;
@@ -7864,7 +7867,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.35";
+    page.title=@"卐解 12.3.36";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
