@@ -115,6 +115,15 @@ static NSMutableDictionary *BDSConfigForPersistentStorage(NSDictionary *config) 
     [stored removeObjectForKey:@"managerResolvedPath"];
     return stored;
 }
+// 反关联参数：注入后一直开着。金额上报除外，那个关掉会马上停。
+static void BDSKeepAssociationOn(NSMutableDictionary *config) {
+    if (!config) return;
+    for (NSDictionary *item in BDSSettingGroups()[2]) {
+        NSString *key = item[@"key"];
+        if ([key isEqualToString:@"blockStatCashTelemetry"]) continue;
+        config[key] = @YES;
+    }
+}
 static NSDictionary *BDSSafeSwitchValues(void) {
     NSMutableDictionary *values=[NSMutableDictionary dictionary];
     for(NSString *key in BDSRegularKeys()) values[key]=@NO;
@@ -130,6 +139,7 @@ static NSDictionary *BDSSafeSwitchValues(void) {
     // 恢复安全会关掉其它开关。代理检测隐藏保持开，不跟随机、也不跟这一键走。
     values[@"spoofProxyDetection"]=@YES;
     values[@"proxyHideDefaultOn"]=@YES;
+    BDSKeepAssociationOn(values);
     return values;
 }
 // 老配置在 1.8.1 被写成关，只有一键基础才会再打开。这里补开一次。
