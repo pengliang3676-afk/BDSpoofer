@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.5.89：没登记上基站时，按抽中的机型补 4G 或 5G。已经连着的仍用真实的。
 //  12.5.88：统一这一版。功能和 12.4.06 一样，所有手机都装这一对。
 //  12.4.06：管理器只留 arm64。iOS 15 会去跑 arm64e，那一份改不成旧链接，打开就退。
 //  12.4.05：管理器和插件按 iOS 15 能加载的旧链接方式重打，避免 15 上一打开就退。
@@ -1892,6 +1893,46 @@ static BOOL new_allowsVOIP(id self, SEL _cmd) {
     return ((BOOL (*)(id, SEL))orig_allowsVOIP)(self, _cmd);
 }
 
+// iPhone 12（机型号 iPhone13, 起，含 SE3）才有 5G。更早的机型只报 4G。
+// 系统已经返回 4G/5G 时不改。没信号、欠费、停机读到空，才补这一项。
+static NSString *bds_filled_radio_tech(void) {
+    NSString *machine = cfgStr(@"hwMachine", @"iPhone14,6");
+    int major = 0;
+    if ([machine hasPrefix:@"iPhone"] && machine.length > 6) {
+        major = [[machine substringFromIndex:6] intValue];
+    }
+    if (major >= 13) return @"CTRadioAccessTechnologyNRNSA";
+    return @"CTRadioAccessTechnologyLTE";
+}
+
+static NSString *bds_radio_or_fill(NSString *real) {
+    if ([real isKindOfClass:[NSString class]] && real.length > 0) return real;
+    return bds_filled_radio_tech();
+}
+
+static IMP orig_currentRadioAccessTechnology = NULL;
+static NSString *new_currentRadioAccessTechnology(id self, SEL _cmd) {
+    BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStateChanged);
+    NSString *real = nil;
+    if (orig_currentRadioAccessTechnology) {
+        real = ((NSString *(*)(id, SEL))orig_currentRadioAccessTechnology)(self, _cmd);
+    }
+    return bds_radio_or_fill(real);
+}
+
+static IMP orig_serviceCurrentRadioAccessTechnology = NULL;
+static NSDictionary *new_serviceCurrentRadioAccessTechnology(id self, SEL _cmd) {
+    BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStateChanged);
+    NSDictionary *real = nil;
+    if (orig_serviceCurrentRadioAccessTechnology) {
+        real = ((NSDictionary *(*)(id, SEL))orig_serviceCurrentRadioAccessTechnology)(self, _cmd);
+    }
+    for (id value in real.objectEnumerator) {
+        if ([value isKindOfClass:[NSString class]] && [(NSString *)value length] > 0) return real;
+    }
+    return @{@"0000000100000001": bds_filled_radio_tech()};
+}
+
 #pragma mark - UIScreen Hook
 
 static IMP orig_bounds = NULL;
@@ -2291,7 +2332,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.5.88）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.5.89）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -8112,7 +8153,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.5.88";
+    page.title=@"卐解 12.5.89";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
@@ -9813,6 +9854,8 @@ hookInst(cls, @selector(systemUptime), (IMP)new_systemUptime, &orig_systemUptime
             cls = objc_getClass("CTTelephonyNetworkInfo");
             hookInst(cls, @selector(subscriberCellularProvider), (IMP)new_subscriberCellularProvider, &orig_subscriberCellularProvider);
             hookInst(cls, @selector(serviceSubscriberCellularProviders), (IMP)new_serviceSubscriberCellularProviders, &orig_serviceSubscriberCellularProviders);
+            hookInst(cls, @selector(currentRadioAccessTechnology), (IMP)new_currentRadioAccessTechnology, &orig_currentRadioAccessTechnology);
+            hookInst(cls, @selector(serviceCurrentRadioAccessTechnology), (IMP)new_serviceCurrentRadioAccessTechnology, &orig_serviceCurrentRadioAccessTechnology);
 
             cls = objc_getClass("CTCarrier");
             hookInst(cls, @selector(carrierName), (IMP)new_carrierName, &orig_carrierName);
