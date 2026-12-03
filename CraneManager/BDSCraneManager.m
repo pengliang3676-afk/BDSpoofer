@@ -2,7 +2,12 @@
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
 #import <limits.h>
+#import <signal.h>
+#import <spawn.h>
 #import <stdlib.h>
+#import <sys/wait.h>
+#import <unistd.h>
+extern char **environ;
 #import "../Shared/BDSSettingsUI.h"
 
 static NSString * const BDSBaiduBundleID = @"com.baidu.BaiduMobileInfo";
@@ -539,6 +544,50 @@ static void *BDSLoadCraneLibrary(void) {
     return cachedHandle;
 }
 
+static int gBDSCraneProbe = -1;
+static BOOL gBDSDidAttemptCraneLoad = NO;
+
+static BOOL BDSCraneChildSurvived(void) {
+    if (gBDSCraneProbe >= 0) return gBDSCraneProbe == 1;
+    NSString *path = NSBundle.mainBundle.executablePath;
+    if (!path.length) {
+        gBDSCraneProbe = 1;
+        return YES;
+    }
+    int count = 0;
+    while (environ[count]) count++;
+    char **envp = calloc((size_t)count + 2, sizeof(char *));
+    if (!envp) return YES;
+    for (int i = 0; i < count; i++) envp[i] = environ[i];
+    envp[count] = "BDS_CRANE_PROBE=1";
+    pid_t pid = 0;
+    char *argv[] = {(char *)path.fileSystemRepresentation, NULL};
+    int rc = posix_spawn(&pid, path.fileSystemRepresentation, NULL, NULL, argv, envp);
+    free(envp);
+    if (rc != 0 || pid <= 0) {
+        gBDSCraneProbe = 1;
+        return YES;
+    }
+    int status = 0;
+    for (int waited = 0; waited < 30; waited++) {
+        pid_t got = waitpid(pid, &status, WNOHANG);
+        if (got == pid) {
+            BOOL ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+            gBDSCraneProbe = ok ? 1 : 0;
+            return ok;
+        }
+        if (got < 0) {
+            gBDSCraneProbe = 0;
+            return NO;
+        }
+        usleep(100000);
+    }
+    kill(pid, SIGKILL);
+    waitpid(pid, &status, 0);
+    gBDSCraneProbe = 0;
+    return NO;
+}
+
 @interface BDSManagerViewController : UITableViewController
 @property(nonatomic, strong) CraneManager *crane;
 @property(nonatomic, strong) NSArray<NSDictionary *> *containers;
@@ -664,7 +713,7 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.4.02";
+    self.title = @"卍解 12.4.03";
     self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.selectedContainerIDs = [NSMutableSet set];
     self.targetedSelectionKeys = [NSMutableSet set];
@@ -676,18 +725,15 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
                                                  name:UIApplicationDidBecomeActiveNotification
                                                object:nil];
     [self buildHeaderAndFooter];
-    @try {
+    self.containers = @[];
+    dispatch_async(dispatch_get_main_queue(), ^{
         [self reloadContainers];
-    } @catch (NSException *exception) {
-        (void)exception;
-        self.containers = @[];
-        [self.tableView reloadData];
-    }
+    });
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    if (self.viewLoaded) [self reloadContainersShowingErrors:NO];
+    if (self.viewLoaded && gBDSDidAttemptCraneLoad) [self reloadContainersShowingErrors:NO];
 }
 
 - (void)dealloc {
@@ -700,6 +746,7 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
 }
 
 - (void)reloadContainers {
+    gBDSCraneProbe = -1;
     [self reloadContainersShowingErrors:YES];
 }
 
@@ -851,6 +898,15 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
     self.advancedButton.enabled = NO;
     self.targetedButton.enabled = NO;
     self.baiduBaseDataPath = nil;
+    gBDSDidAttemptCraneLoad = YES;
+    if (!BDSCraneChildSurvived()) {
+        self.containers = @[];
+        [self.tableView reloadData];
+        if (showErrors) {
+            [self showMessage:@"这台手机的 Crane 一加载就退出" detail:@"管理器停在这个画面。这台手机上的 Crane 自己崩溃，所以打不开容器。"];
+        }
+        return;
+    }
     void *handle = BDSLoadCraneLibrary();
     Class managerClass = NSClassFromString(@"CraneManager");
     if (!handle || !managerClass || ![managerClass respondsToSelector:@selector(sharedManager)]) {
@@ -1221,6 +1277,15 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
 
 int main(int argc, char *argv[]) {
     @autoreleasepool {
+        const char *probe = getenv("BDS_CRANE_PROBE");
+        if (probe && probe[0] == '1') {
+            void *handle = BDSLoadCraneLibrary();
+            Class managerClass = NSClassFromString(@"CraneManager");
+            if (handle && managerClass && [managerClass respondsToSelector:@selector(sharedManager)]) {
+                (void)[managerClass sharedManager];
+            }
+            return 0;
+        }
         return UIApplicationMain(argc, argv, nil, NSStringFromClass(BDSAppDelegate.class));
     }
 }
