@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.20：返回间隔改成 60–120 秒。列表不在最前面时，改成在屏幕上向上滑。
 //  12.3.19：返回间隔先改成 20–30 秒，方便测试。
 //  12.3.18：出现立即支付或剩余支付时间，按返回处理。
 //  12.3.17：不管主页，右边有关注和点赞，或出现广告，到点就上滑。
@@ -2224,7 +2225,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.19）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.20）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6232,8 +6233,8 @@ static void bds_probe_enum_instance_methods(NSMutableString *out, NSString *cls,
 
 static const double kBDSSwipeMinSeconds = 10;
 static const double kBDSSwipeMaxSeconds = 20;
-static const double kBDSBackMinSeconds = 20;
-static const double kBDSBackMaxSeconds = 30;
+static const double kBDSBackMinSeconds = 60;
+static const double kBDSBackMaxSeconds = 120;
 
 static uint64_t g_bdsSwipeGen = 0;
 static NSMutableArray<NSString *> *g_bdsSwipeLog;
@@ -6325,7 +6326,7 @@ static void BDSAppendRecent(NSMutableString *text, NSArray<NSString *> *log) {
 
 static NSString *BDSSwipeDiagnostics(void) {
     NSMutableString *text = [NSMutableString string];
-    [text appendFormat:@"\n\n--- 第一部分 上滑和返回 ---\n开关：%@\n上滑 10–20 秒，返回 20–30 秒。右边有关注和点赞，或出现广告，就上滑。出现立即支付就返回。",
+    [text appendFormat:@"\n\n--- 第一部分 上滑和返回 ---\n开关：%@\n上滑 10–20 秒，返回 60–120 秒。右边有关注和点赞，或出现广告，就上滑。出现立即支付就返回。",
      g_bdsSwipeOn ? @"开" : @"关"];
     [text appendFormat:@"\n上滑 %llu  返回 %llu  跳过 %llu",
      (unsigned long long)g_bdsSwipeUp, (unsigned long long)g_bdsSwipeBack,
@@ -6551,7 +6552,11 @@ static BOOL BDSSwipeFeedBetter(UIScrollView *candidate, UIScrollView *current) {
 }
 
 static void BDSSwipeWalk(UIView *view, UIWindow *window, BDSSwipeLook *look, BOOL contentWindow, int depth) {
-    if (!view || !look || depth > 40 || view.hidden || view.alpha < 0.04) return;
+    if (!view || !look || depth > 128 || view.hidden) return;
+    if (view.alpha < 0.04) {
+        for (UIView *sub in view.subviews) BDSSwipeWalk(sub, window, look, contentWindow, depth + 1);
+        return;
+    }
     CGSize screen = window.bounds.size;
     if (depth == 0) {
         BOOL full = NO;
@@ -6773,8 +6778,8 @@ static BOOL BDSSwipeTapVideo(UIWindow *window) {
     return BDSSwipeTapPoint(hit, point);
 }
 
-static BOOL BDSSwipeTapPoint(UIView *view, CGPoint windowPoint) {
-    if (!view.window) return NO;
+static BOOL BDSSwipeSendTouch(UITouch *touch, UIView *view, CGPoint windowPoint, NSInteger phase, NSTimeInterval timestamp, BOOL resetPrevious) {
+    if (!touch || !view.window) return NO;
     SEL setTimestamp = NSSelectorFromString(@"setTimestamp:");
     SEL setPhase = NSSelectorFromString(@"setPhase:");
     SEL setTapCount = NSSelectorFromString(@"setTapCount:");
@@ -6785,43 +6790,79 @@ static BOOL BDSSwipeTapPoint(UIView *view, CGPoint windowPoint) {
     SEL clearTouches = NSSelectorFromString(@"_clearTouches");
     SEL addTouch = NSSelectorFromString(@"_addTouch:forDelayedDelivery:");
     UIApplication *app = UIApplication.sharedApplication;
-    UITouch *touch = [UITouch new];
     if (![touch respondsToSelector:setLoc] || ![app respondsToSelector:touchesEvent]) return NO;
     @try {
-        for (NSInteger phase = 0; phase <= 3; phase += 3) {
-            NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-            ((void (*)(id, SEL, NSTimeInterval))objc_msgSend)(touch, setTimestamp, now);
-            ((void (*)(id, SEL, NSInteger))objc_msgSend)(touch, setPhase, phase);
-            ((void (*)(id, SEL, NSUInteger))objc_msgSend)(touch, setTapCount, 1);
-            ((void (*)(id, SEL, id))objc_msgSend)(touch, setWindow, view.window);
-            ((void (*)(id, SEL, id))objc_msgSend)(touch, setView, view);
-            BOOL reset = phase == 0;
-            NSMethodSignature *sig = [touch methodSignatureForSelector:setLoc];
-            if (!sig) return NO;
-            NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
-            [inv setSelector:setLoc];
-            [inv setArgument:&windowPoint atIndex:2];
-            [inv setArgument:&reset atIndex:3];
-            [inv invokeWithTarget:touch];
-            UIEvent *event = ((id (*)(id, SEL))objc_msgSend)(app, touchesEvent);
-            if ([event respondsToSelector:clearTouches]) ((void (*)(id, SEL))objc_msgSend)(event, clearTouches);
-            if ([event respondsToSelector:addTouch]) {
-                BOOL delayed = NO;
-                NSMethodSignature *asig = [event methodSignatureForSelector:addTouch];
-                if (!asig) return NO;
-                NSInvocation *ainv = [NSInvocation invocationWithMethodSignature:asig];
-                [ainv setSelector:addTouch];
-                [ainv setArgument:&touch atIndex:2];
-                [ainv setArgument:&delayed atIndex:3];
-                [ainv invokeWithTarget:event];
-            }
-            [app sendEvent:event];
+        ((void (*)(id, SEL, NSTimeInterval))objc_msgSend)(touch, setTimestamp, timestamp);
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(touch, setPhase, phase);
+        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(touch, setTapCount, 1);
+        ((void (*)(id, SEL, id))objc_msgSend)(touch, setWindow, view.window);
+        ((void (*)(id, SEL, id))objc_msgSend)(touch, setView, view);
+        BOOL reset = resetPrevious;
+        NSMethodSignature *sig = [touch methodSignatureForSelector:setLoc];
+        if (!sig) return NO;
+        NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+        [inv setSelector:setLoc];
+        [inv setArgument:&windowPoint atIndex:2];
+        [inv setArgument:&reset atIndex:3];
+        [inv invokeWithTarget:touch];
+        UIEvent *event = ((id (*)(id, SEL))objc_msgSend)(app, touchesEvent);
+        if ([event respondsToSelector:clearTouches]) ((void (*)(id, SEL))objc_msgSend)(event, clearTouches);
+        if ([event respondsToSelector:addTouch]) {
+            BOOL delayed = NO;
+            NSMethodSignature *asig = [event methodSignatureForSelector:addTouch];
+            if (!asig) return NO;
+            NSInvocation *ainv = [NSInvocation invocationWithMethodSignature:asig];
+            [ainv setSelector:addTouch];
+            [ainv setArgument:&touch atIndex:2];
+            [ainv setArgument:&delayed atIndex:3];
+            [ainv invokeWithTarget:event];
         }
+        [app sendEvent:event];
         return YES;
     } @catch (NSException *exception) {
         (void)exception;
         return NO;
     }
+}
+
+static BOOL BDSSwipeTapPoint(UIView *view, CGPoint windowPoint) {
+    UITouch *touch = [UITouch new];
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (!BDSSwipeSendTouch(touch, view, windowPoint, 0, now, YES)) return NO;
+    return BDSSwipeSendTouch(touch, view, windowPoint, 3, now, NO);
+}
+
+static BOOL BDSSwipeFeedIsFront(UIScrollView *scroll) {
+    UIWindow *window = scroll.window;
+    if (!window) return NO;
+    CGPoint mid = [scroll convertPoint:CGPointMake(CGRectGetMidX(scroll.bounds), CGRectGetMidY(scroll.bounds)) toView:window];
+    if (!CGRectContainsPoint(window.bounds, mid)) return NO;
+    UIView *hit = [window hitTest:mid withEvent:nil];
+    for (UIView *view = hit; view; view = view.superview) {
+        if (view == scroll) return YES;
+    }
+    return NO;
+}
+
+static BOOL BDSSwipeDragUp(UIWindow *window) {
+    if (!window) return NO;
+    CGSize screen = window.bounds.size;
+    if (screen.width < 40 || screen.height < 40) return NO;
+    CGPoint start = CGPointMake(screen.width * 0.42, screen.height * 0.72);
+    CGPoint end = CGPointMake(screen.width * 0.42, screen.height * 0.30);
+    UIView *view = [window hitTest:start withEvent:nil] ?: window;
+    if (view.window != window) view = window;
+    UITouch *touch = [UITouch new];
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (!BDSSwipeSendTouch(touch, view, start, 0, now, YES)) return NO;
+    NSInteger steps = 6;
+    for (NSInteger i = 1; i <= steps; i++) {
+        CGFloat part = (CGFloat)i / (CGFloat)steps;
+        CGPoint point = CGPointMake(start.x + (end.x - start.x) * part, start.y + (end.y - start.y) * part);
+        NSInteger phase = i == steps ? 3 : 1;
+        if (!BDSSwipeSendTouch(touch, view, point, phase, now + 0.016 * i, NO)) return NO;
+    }
+    return YES;
 }
 
 static BOOL g_bdsSwipeHoldNoted = NO;
@@ -6989,7 +7030,8 @@ static void BDSSwipeAct(BOOL back) {
         for (UIWindow *window in BDSSwipeVisibleWindows()) {
             BDSSwipeWalk(window, window, look, window == content, 0);
         }
-        if (look.feed && BDSSwipeMoveFeed(look.feed, NO)) {
+        BOOL feedFront = look.feed && BDSSwipeFeedIsFront(look.feed);
+        if ((feedFront && BDSSwipeMoveFeed(look.feed, NO)) || BDSSwipeDragUp(content)) {
             g_bdsSwipeUp++;
             BDSSwipeNote(@"上滑");
         } else {
@@ -7690,7 +7732,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.19";
+    page.title=@"卐解 12.3.20";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
