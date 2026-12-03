@@ -664,7 +664,7 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.4.01";
+    self.title = @"卍解 12.4.02";
     self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.selectedContainerIDs = [NSMutableSet set];
     self.targetedSelectionKeys = [NSMutableSet set];
@@ -676,7 +676,13 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
                                                  name:UIApplicationDidBecomeActiveNotification
                                                object:nil];
     [self buildHeaderAndFooter];
-    [self reloadContainers];
+    @try {
+        [self reloadContainers];
+    } @catch (NSException *exception) {
+        (void)exception;
+        self.containers = @[];
+        [self.tableView reloadData];
+    }
 }
 
 - (void)viewWillAppear:(BOOL)animated {

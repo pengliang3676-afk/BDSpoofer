@@ -449,6 +449,7 @@ static UIColor *BDSRandomButtonColor(NSUInteger index) {
 }
 @end
 
+#if !BDS_MANAGER_BUILD
 @interface BDSSwipeParamsPage : UITableViewController <UITextFieldDelegate>
 @property(nonatomic,assign) BOOL moveOn;
 @property(nonatomic,assign) BOOL backOn;
@@ -596,3 +597,4 @@ static UIColor *BDSRandomButtonColor(NSUInteger index) {
 }
 - (void)textFieldDidEndEditing:(UITextField *)textField { [self secondsEnded:textField]; }
 @end
+#endif
