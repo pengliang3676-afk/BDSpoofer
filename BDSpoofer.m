@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.39：上滑挪到高级功能右边。参数里上下滑、返回、点击各自开关，每次打开都是关。
 //  12.3.38：设备名跟抽中的机型，Wi-Fi 名字和厂商成套，只在连着 Wi-Fi 时报名字，剩余空间不再刚好一半，运营商跟这张卡。
 //  12.3.37：管理器总一键在打开极速之前写入参数，并打开设备标识五项。
 //  12.3.36：内网地址先抽段，192.168 占一半，10 和 172 各占四分之一。
@@ -2283,7 +2284,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.38）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.39）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6362,6 +6363,13 @@ static BOOL g_bdsClaimHoldNoted = NO;
 static NSTimeInterval g_bdsClaimAt = 0;
 static NSMutableArray<NSString *> *g_bdsClaimLog;
 static BOOL g_bdsSwipeOn = NO; // 每次打开都是关，手动开，不记住。cfgBool(@"autoSwipe", NO)
+static BOOL g_bdsMoveOn = NO;   // 上下滑。每次打开都是关。
+static BOOL g_bdsBackOn = NO;   // 返回。每次打开都是关。
+static BOOL g_bdsTapOn = NO;    // 点击。每次打开都是关。
+static double BDSSwipeLo(void);
+static double BDSSwipeHi(void);
+static double BDSSwipeBackLo(void);
+static double BDSSwipeBackHi(void);
 static NSMutableArray<NSString *> *g_bdsAdLog;
 
 static BOOL BDSSwipeTapPoint(UIView *view, CGPoint windowPoint);
@@ -6433,11 +6441,14 @@ static void BDSAppendRecent(NSMutableString *text, NSArray<NSString *> *log) {
 
 static NSString *BDSSwipeDiagnostics(void) {
     NSMutableString *text = [NSMutableString string];
-    [text appendFormat:@"\n\n--- 第一部分 上滑和返回 ---\n开关：%@\n上滑 125–185 秒，返回 420–720 秒。默认关，手动开。到点就上滑，到点就返回。出现立即支付就返回。",
-     g_bdsSwipeOn ? @"开" : @"关"];
-    [text appendFormat:@"\n上滑 %llu  返回 %llu  跳过 %llu",
-     (unsigned long long)g_bdsSwipeUp, (unsigned long long)g_bdsSwipeBack,
-     (unsigned long long)g_bdsSwipeSkip];
+    [text appendFormat:@"\n\n--- 第一部分 上滑和返回 ---\n总开关：%@  上下滑：%@  返回：%@  点击：%@",
+     g_bdsSwipeOn ? @"开" : @"关", g_bdsMoveOn ? @"开" : @"关",
+     g_bdsBackOn ? @"开" : @"关", g_bdsTapOn ? @"开" : @"关"];
+    [text appendFormat:@"\n上下滑 %.0f–%.0f 秒，返回 %.0f–%.0f 秒。100 次里 5 次向下。",
+     BDSSwipeLo(), BDSSwipeHi(), BDSSwipeBackLo(), BDSSwipeBackHi()];
+    [text appendFormat:@"\n上滑 %llu  下滑 %llu  返回 %llu  跳过 %llu",
+     (unsigned long long)g_bdsSwipeUp, (unsigned long long)g_bdsSwipeDown,
+     (unsigned long long)g_bdsSwipeBack, (unsigned long long)g_bdsSwipeSkip];
     BDSAppendRecent(text, g_bdsSwipeLog);
     [text appendString:@"\n\n--- 第二部分 广告出现后的 X 或关闭 = 广告关闭 ---"];
     [text appendFormat:@"\n关闭 %llu", (unsigned long long)g_bdsSwipeClose];
@@ -6453,6 +6464,32 @@ static NSTimeInterval BDSSwipeDelay(double lo, double hi) {
     if (span < 0) span = 0;
     uint32_t steps = (uint32_t)(span * 10.0);
     return lo + (arc4random_uniform(steps + 1) / 10.0);
+}
+
+static double BDSSwipeCfgSeconds(NSString *key, double fallback) {
+    NSInteger value = cfgInt(key, (NSInteger)fallback);
+    if (value < 1 || value > 7200) return fallback;
+    return (double)value;
+}
+static double BDSSwipeLo(void) {
+    double lo = BDSSwipeCfgSeconds(@"swipeMinSeconds", kBDSSwipeMinSeconds);
+    double hi = BDSSwipeCfgSeconds(@"swipeMaxSeconds", kBDSSwipeMaxSeconds);
+    return lo < hi ? lo : kBDSSwipeMinSeconds;
+}
+static double BDSSwipeHi(void) {
+    double lo = BDSSwipeCfgSeconds(@"swipeMinSeconds", kBDSSwipeMinSeconds);
+    double hi = BDSSwipeCfgSeconds(@"swipeMaxSeconds", kBDSSwipeMaxSeconds);
+    return lo < hi ? hi : kBDSSwipeMaxSeconds;
+}
+static double BDSSwipeBackLo(void) {
+    double lo = BDSSwipeCfgSeconds(@"backMinSeconds", kBDSBackMinSeconds);
+    double hi = BDSSwipeCfgSeconds(@"backMaxSeconds", kBDSBackMaxSeconds);
+    return lo < hi ? lo : kBDSBackMinSeconds;
+}
+static double BDSSwipeBackHi(void) {
+    double lo = BDSSwipeCfgSeconds(@"backMinSeconds", kBDSBackMinSeconds);
+    double hi = BDSSwipeCfgSeconds(@"backMaxSeconds", kBDSBackMaxSeconds);
+    return lo < hi ? hi : kBDSBackMaxSeconds;
 }
 
 static UIWindow *BDSSwipeContentWindow(void) {
@@ -6951,12 +6988,12 @@ static BOOL BDSSwipeFeedIsFront(UIScrollView *scroll) {
     return NO;
 }
 
-static BOOL BDSSwipeDragUp(UIWindow *window) {
+static BOOL BDSSwipeDrag(UIWindow *window, BOOL down) {
     if (!window) return NO;
     CGSize screen = window.bounds.size;
     if (screen.width < 40 || screen.height < 40) return NO;
-    CGPoint start = CGPointMake(screen.width * 0.42, screen.height * 0.72);
-    CGPoint end = CGPointMake(screen.width * 0.42, screen.height * 0.30);
+    CGPoint start = CGPointMake(screen.width * 0.42, screen.height * (down ? 0.30 : 0.72));
+    CGPoint end = CGPointMake(screen.width * 0.42, screen.height * (down ? 0.72 : 0.30));
     UIView *view = [window hitTest:start withEvent:nil] ?: window;
     if (view.window != window) view = window;
     UITouch *touch = [UITouch new];
@@ -7137,10 +7174,16 @@ static void BDSSwipeAct(BOOL back) {
         for (UIWindow *window in BDSSwipeVisibleWindows()) {
             BDSSwipeWalk(window, window, look, window == content, 0);
         }
+        BOOL down = arc4random_uniform(100) < 5;
         BOOL feedFront = look.feed && BDSSwipeFeedIsFront(look.feed);
-        if ((feedFront && BDSSwipeMoveFeed(look.feed, NO)) || BDSSwipeDragUp(content)) {
-            g_bdsSwipeUp++;
-            BDSSwipeNote(@"上滑");
+        if ((feedFront && BDSSwipeMoveFeed(look.feed, down)) || BDSSwipeDrag(content, down)) {
+            if (down) {
+                g_bdsSwipeDown++;
+                BDSSwipeNote(@"下滑");
+            } else {
+                g_bdsSwipeUp++;
+                BDSSwipeNote(@"上滑");
+            }
         } else {
             g_bdsSwipeSkip++;
             BDSSwipeNote(look.feed ? @"跳过 列表到头" : @"跳过 没有列表");
@@ -7398,6 +7441,13 @@ static BOOL BDSFindRewardTitle(UIView *view, UIWindow *window, int depth) {
     return NO;
 }
 
+static BOOL BDSSwipeRewardCardUp(void) {
+    for (UIWindow *window in BDSSwipeVisibleWindows()) {
+        if (BDSFindRewardTitle(window, window, 0) && BDSFindExactWord(window, window, @"立即领取", 0)) return YES;
+    }
+    return NO;
+}
+
 static BOOL BDSSwipeClaimReward(void) {
     UIView *button = nil;
     UIWindow *host = nil;
@@ -7557,10 +7607,13 @@ static void BDSSwipeTick(uint64_t generation) {
         if (generation != g_bdsSwipeGen || !g_bdsSwipeOn) return;
         BOOL active = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
         if (active && !BDSSwipePanelOpen()) {
-            BDSSwipeCloseFinishedAd();
-            BOOL reward = BDSSwipeClaimReward();
+            BOOL reward = BDSSwipeRewardCardUp();
+            if (g_bdsTapOn) {
+                BDSSwipeCloseFinishedAd();
+                if (reward) BDSSwipeClaimReward();
+            }
             BOOL pay = BDSSwipePaySheetVisible();
-            if (pay) {
+            if (pay && g_bdsBackOn) {
                 static NSTimeInterval payAt = 0;
                 NSTimeInterval payNow = NSDate.date.timeIntervalSince1970;
                 if (payNow - payAt >= 3) {
@@ -7579,7 +7632,7 @@ static void BDSSwipeTick(uint64_t generation) {
             } else if (!adPage) {
                 g_bdsAdSeenNoted = NO;
             }
-            if (g_bdsSwipeDue > 0 && now >= g_bdsSwipeDue) {
+            if (g_bdsMoveOn && g_bdsSwipeDue > 0 && now >= g_bdsSwipeDue) {
                 if (reward) {
                     if (!g_bdsClaimHoldNoted) {
                         g_bdsClaimHoldNoted = YES;
@@ -7590,16 +7643,16 @@ static void BDSSwipeTick(uint64_t generation) {
                 } else {
                     g_bdsSwipeHoldNoted = NO;
                     BDSSwipeAct(NO);
-                    g_bdsSwipeDue = NSDate.date.timeIntervalSince1970 + BDSSwipeDelay(kBDSSwipeMinSeconds, kBDSSwipeMaxSeconds);
+                    g_bdsSwipeDue = NSDate.date.timeIntervalSince1970 + BDSSwipeDelay(BDSSwipeLo(), BDSSwipeHi());
                 }
             }
-            if (generation == g_bdsSwipeGen && g_bdsBackDue > 0 && NSDate.date.timeIntervalSince1970 >= g_bdsBackDue) {
+            if (g_bdsBackOn && generation == g_bdsSwipeGen && g_bdsBackDue > 0 && NSDate.date.timeIntervalSince1970 >= g_bdsBackDue) {
                 if (reward || pay) {
                     g_bdsClaimHoldNoted = YES;
                 } else {
                     g_bdsBackHoldNoted = NO;
                     BDSSwipeAct(YES);
-                    g_bdsBackDue = NSDate.date.timeIntervalSince1970 + BDSSwipeDelay(kBDSBackMinSeconds, kBDSBackMaxSeconds);
+                    g_bdsBackDue = NSDate.date.timeIntervalSince1970 + BDSSwipeDelay(BDSSwipeBackLo(), BDSSwipeBackHi());
                 }
             }
         }
@@ -7609,9 +7662,23 @@ static void BDSSwipeTick(uint64_t generation) {
 
 static void BDSSwipeArm(uint64_t generation) {
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
-    g_bdsSwipeDue = now + BDSSwipeDelay(kBDSSwipeMinSeconds, kBDSSwipeMaxSeconds);
-    g_bdsBackDue = now + BDSSwipeDelay(kBDSBackMinSeconds, kBDSBackMaxSeconds);
+    g_bdsSwipeDue = g_bdsMoveOn ? now + BDSSwipeDelay(BDSSwipeLo(), BDSSwipeHi()) : 0;
+    g_bdsBackDue = g_bdsBackOn ? now + BDSSwipeDelay(BDSSwipeBackLo(), BDSSwipeBackHi()) : 0;
     BDSSwipeTick(generation);
+}
+
+static void BDSSwipeSetMove(BOOL on) {
+    g_bdsMoveOn = on;
+    if (!g_bdsSwipeOn) return;
+    g_bdsSwipeDue = on ? NSDate.date.timeIntervalSince1970 + BDSSwipeDelay(BDSSwipeLo(), BDSSwipeHi()) : 0;
+}
+static void BDSSwipeSetBack(BOOL on) {
+    g_bdsBackOn = on;
+    if (!g_bdsSwipeOn) return;
+    g_bdsBackDue = on ? NSDate.date.timeIntervalSince1970 + BDSSwipeDelay(BDSSwipeBackLo(), BDSSwipeBackHi()) : 0;
+}
+static void BDSSwipeSetTap(BOOL on) {
+    g_bdsTapOn = on;
 }
 
 static void BDSSwipeSetEnabled(BOOL on) {
@@ -7905,7 +7972,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.38";
+    page.title=@"卐解 12.3.39";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
@@ -7927,6 +7994,24 @@ static void BDSCaptureScreen(void) {
         weakPage.summaryRest=BDSConfigRest();
         weakPage.pageSummary=BDSConfigSummary();
         [weakPage.tableView reloadData];
+    };
+    page.openSwipeParams = ^{
+        if (!weakPage.navigationController) return;
+        BDSSwipeParamsPage *params = [[BDSSwipeParamsPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
+        params.moveOn = g_bdsMoveOn;
+        params.backOn = g_bdsBackOn;
+        params.tapOn = g_bdsTapOn;
+        params.swipeMin = (NSInteger)BDSSwipeLo();
+        params.swipeMax = (NSInteger)BDSSwipeHi();
+        params.backMin = (NSInteger)BDSSwipeBackLo();
+        params.backMax = (NSInteger)BDSSwipeBackHi();
+        params.setMove = ^(BOOL on) { BDSSwipeSetMove(on); };
+        params.setBack = ^(BOOL on) { BDSSwipeSetBack(on); };
+        params.setTap = ^(BOOL on) { BDSSwipeSetTap(on); };
+        params.saveSeconds = ^(NSString *key, NSInteger value) {
+            saveConfigValues(@{key: @(value)});
+        };
+        [weakPage.navigationController pushViewController:params animated:YES];
     };
     page.captureScreen = ^{
         UIWindow *overlay = BDSFloatingOverlayWindow();
