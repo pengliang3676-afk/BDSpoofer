@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.23：不猜点赞按钮。认不到时写出关注下面的类名。
 //  12.3.22：不看点赞数字。关注下面的点赞按钮算有点赞。
 //  12.3.21：点赞没有「点赞」两个字时，认右边点赞下面的数字。
 //  12.3.20：返回间隔改成 60–120 秒。列表不在最前面时，改成在屏幕上向上滑。
@@ -2227,7 +2228,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.22）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.23）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6328,7 +6329,7 @@ static void BDSAppendRecent(NSMutableString *text, NSArray<NSString *> *log) {
 
 static NSString *BDSSwipeDiagnostics(void) {
     NSMutableString *text = [NSMutableString string];
-    [text appendFormat:@"\n\n--- 第一部分 上滑和返回 ---\n开关：%@\n上滑 10–20 秒，返回 60–120 秒。右边有关注，并且关注下面有点赞按钮，或出现广告，就上滑。出现立即支付就返回。",
+    [text appendFormat:@"\n\n--- 第一部分 上滑和返回 ---\n开关：%@\n上滑 10–20 秒，返回 60–120 秒。右边有关注和点赞，或出现广告，就上滑。出现立即支付就返回。",
      g_bdsSwipeOn ? @"开" : @"关"];
     [text appendFormat:@"\n上滑 %llu  返回 %llu  跳过 %llu",
      (unsigned long long)g_bdsSwipeUp, (unsigned long long)g_bdsSwipeBack,
@@ -7349,26 +7350,11 @@ static BOOL BDSRightRailWord(UIView *view, UIWindow *window, NSString *word) {
            CGRectGetMidY(box) < screen.height * 0.88;
 }
 
-static BOOL BDSRightRailIcon(UIView *view, UIWindow *window, CGRect *boxOut) {
-    if (!BDSAdOnScreen(view, window)) return NO;
-    if (![view isKindOfClass:UIControl.class] && ![view isKindOfClass:UIImageView.class]) return NO;
-    if (BDSRightRailWord(view, window, @"关注")) return NO;
-    CGRect box = [view convertRect:view.bounds toView:window];
-    if (box.size.width < 20 || box.size.height < 20 || box.size.width > 88 || box.size.height > 88) return NO;
-    CGSize screen = window.bounds.size;
-    if (CGRectGetMidX(box) <= screen.width * 0.62) return NO;
-    if (CGRectGetMidY(box) <= screen.height * 0.12 || CGRectGetMidY(box) >= screen.height * 0.88) return NO;
-    if (boxOut) *boxOut = box;
-    return YES;
-}
-
 typedef struct {
     BOOL follow;
     BOOL likeWord;
     BOOL hasFollowBox;
     CGRect followBox;
-    CGRect icons[24];
-    int iconCount;
 } BDSRailHit;
 
 static void BDSScanRail(UIView *view, UIWindow *window, int depth, BDSRailHit *hit) {
@@ -7382,25 +7368,19 @@ static void BDSScanRail(UIView *view, UIWindow *window, int depth, BDSRailHit *h
         }
     }
     if (BDSRightRailWord(view, window, @"点赞")) hit->likeWord = YES;
-    if (hit->iconCount < 24 && BDSRightRailIcon(view, window, &hit->icons[hit->iconCount])) hit->iconCount += 1;
     if (hit->follow && hit->likeWord) return;
     for (UIView *sub in view.subviews) BDSScanRail(sub, window, depth + 1, hit);
 }
 
-static BOOL BDSRailHasLike(BDSRailHit *hit) {
-    if (!hit) return NO;
-    if (hit->likeWord) return YES;
-    if (!hit->hasFollowBox) return NO;
-    CGFloat followX = CGRectGetMidX(hit->followBox);
-    CGFloat followY = CGRectGetMidY(hit->followBox);
-    for (int i = 0; i < hit->iconCount; i++) {
-        CGFloat x = CGRectGetMidX(hit->icons[i]);
-        CGFloat y = CGRectGetMidY(hit->icons[i]);
-        if (y < followY + 12 || y - followY > 200) continue;
-        if (fabs(x - followX) > 56) continue;
-        return YES;
+static void BDSCollectLikeClass(CALayer *layer, NSMutableArray<NSString *> *names) {
+    for (int i = 0; layer && i < 6 && names.count < 4; i++, layer = layer.superlayer) {
+        id delegate = layer.delegate;
+        NSString *name = [delegate isKindOfClass:UIView.class] ? NSStringFromClass([delegate class]) : NSStringFromClass(layer.class);
+        if (!name.length || [names containsObject:name]) continue;
+        if ([name isEqualToString:@"UIView"] || [name isEqualToString:@"CALayer"] ||
+            [name isEqualToString:@"UIWindow"] || [name isEqualToString:@"BBAConsoleWindow"]) continue;
+        [names addObject:name];
     }
-    return NO;
 }
 
 static BOOL BDSFindPaySheet(UIView *view, UIWindow *window, int depth) {
@@ -7426,9 +7406,27 @@ static BOOL BDSSwipeShouldSwipe(void) {
     for (UIWindow *window in BDSSwipeVisibleWindows()) {
         BDSRailHit hit = {0};
         BDSScanRail(window, window, 0, &hit);
-        if (hit.follow && BDSRailHasLike(&hit)) return YES;
+        if (hit.follow && hit.likeWord) return YES;
     }
     return BDSSwipeAdPageVisible();
+}
+
+static NSString *BDSSwipeLikeClassName(void) {
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (UIWindow *window in BDSSwipeVisibleWindows()) {
+        BDSRailHit hit = {0};
+        BDSScanRail(window, window, 0, &hit);
+        if (!hit.hasFollowBox) continue;
+        CGFloat x = CGRectGetMidX(hit.followBox);
+        CGFloat y = CGRectGetMidY(hit.followBox);
+        CGFloat offsets[3] = {40, 78, 120};
+        for (int i = 0; i < 3 && names.count < 4; i++) {
+            CGPoint point = CGPointMake(x, y + offsets[i]);
+            if (!CGRectContainsPoint(window.bounds, point)) continue;
+            BDSCollectLikeClass([window.layer hitTest:point], names);
+        }
+    }
+    return names.count ? [names componentsJoinedByString:@" "] : @"无类";
 }
 
 static void BDSSwipeTick(uint64_t generation) {
@@ -7477,7 +7475,7 @@ static void BDSSwipeTick(uint64_t generation) {
                     g_bdsSwipeDue = NSDate.date.timeIntervalSince1970 + BDSSwipeDelay(kBDSSwipeMinSeconds, kBDSSwipeMaxSeconds);
                 } else if (!g_bdsSwipeHoldNoted) {
                     g_bdsSwipeHoldNoted = YES;
-                    BDSSwipeNote(@"暂停 没有关注点赞");
+                    BDSSwipeNote([NSString stringWithFormat:@"暂停 没有关注点赞 %@", BDSSwipeLikeClassName()]);
                 }
             }
             if (generation == g_bdsSwipeGen && g_bdsBackDue > 0 && NSDate.date.timeIntervalSince1970 >= g_bdsBackDue) {
@@ -7779,7 +7777,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.22";
+    page.title=@"卐解 12.3.23";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
