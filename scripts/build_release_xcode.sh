@@ -65,6 +65,29 @@ COPYFILE_DISABLE=1 tar -C "$GUARD_ROOT" --exclude='./DEBIAN' -czf build-ui1/guar
 python3 scripts/make_deb_ar.py dist-ui1/L2TPGuard_10.17.09_RootHide.deb build-ui1/guarddeb/debian-binary build-ui1/guarddeb/control.tar.gz build-ui1/guarddeb/data.tar.gz
 (cd dist-ui1 && shasum -a 256 L2TPGuard_10.17.09_RootHide.deb >> SHA256SUMS.txt)
 
+# AppData 置顶：只注入 SpringBoard，把长按菜单里的 AppData 放回第一项。
+TOP_ROOT=build-ui1/appdatatop
+rm -rf "$TOP_ROOT"
+mkdir -p "$TOP_ROOT/var/jb/Library/MobileSubstrate/DynamicLibraries" \
+         "$TOP_ROOT/DEBIAN" build-ui1/topdeb
+for BDS_ARCH in arm64 arm64e; do
+    xcrun --sdk iphoneos clang -arch "$BDS_ARCH" "${BDS_COMMON[@]}" \
+        -framework Foundation \
+        -dynamiclib -install_name @rpath/AppDataTop.dylib \
+        AppDataTop/AppDataTop.m -o "build-ui1/AppDataTop_$BDS_ARCH.dylib"
+done
+lipo -create build-ui1/AppDataTop_arm64.dylib build-ui1/AppDataTop_arm64e.dylib \
+    -output "$TOP_ROOT/var/jb/Library/MobileSubstrate/DynamicLibraries/AppDataTop.dylib"
+cp AppDataTop/AppDataTop.plist "$TOP_ROOT/var/jb/Library/MobileSubstrate/DynamicLibraries/AppDataTop.plist"
+cp AppDataTop/control AppDataTop/postinst "$TOP_ROOT/DEBIAN/"
+chmod 0755 "$TOP_ROOT/DEBIAN/postinst"
+codesign --force --sign - --timestamp=none "$TOP_ROOT/var/jb/Library/MobileSubstrate/DynamicLibraries/AppDataTop.dylib"
+printf '2.0\n' > build-ui1/topdeb/debian-binary
+COPYFILE_DISABLE=1 tar -C "$TOP_ROOT/DEBIAN" -czf build-ui1/topdeb/control.tar.gz .
+COPYFILE_DISABLE=1 tar -C "$TOP_ROOT" --exclude='./DEBIAN' -czf build-ui1/topdeb/data.tar.gz .
+python3 scripts/make_deb_ar.py dist-ui1/AppDataTop_1.0.0_RootHide.deb build-ui1/topdeb/debian-binary build-ui1/topdeb/control.tar.gz build-ui1/topdeb/data.tar.gz
+(cd dist-ui1 && shasum -a 256 AppDataTop_1.0.0_RootHide.deb >> SHA256SUMS.txt)
+
 # ── 快手检测探针（只读，不修改 App 逻辑）──
 for BDS_ARCH in arm64 arm64e; do
     xcrun --sdk iphoneos clang -arch "$BDS_ARCH" "${BDS_COMMON[@]}" \
