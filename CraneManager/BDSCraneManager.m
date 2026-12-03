@@ -211,6 +211,7 @@ typedef NS_ENUM(NSInteger, BDSRandomMode) {
     BDSRandomModeBasic = 0,
     BDSRandomModeAdvanced = 1,
     BDSRandomModeTargeted = 2,
+    BDSRandomModeAll = 3,
 };
 
 static NSArray<NSString *> *BDSTargetedKeys(void) {
@@ -396,9 +397,60 @@ static NSMutableDictionary *BDSCreateConfigForDevice(NSDictionary *existing,
     return config;
 }
 
+// 先抽段：192.168 占一半，10 和 172.16–31 各占四分之一。段里再均匀抽一个地址。主机号 1–254。
+static NSString *BDSRandomPrivateIPv4(void) {
+    const uint32_t n10 = 256u * 256u * 254u;
+    const uint32_t n172 = 16u * 256u * 254u;
+    const uint32_t n192 = 256u * 254u;
+    uint32_t band = arc4random_uniform(4u);
+    uint32_t pick;
+    unsigned a, b, c, d;
+    if (band == 0) {
+        pick = arc4random_uniform(n10);
+        a = 10;
+        b = pick / (256u * 254u);
+        uint32_t rem = pick % (256u * 254u);
+        c = rem / 254u;
+        d = (rem % 254u) + 1u;
+    } else if (band == 1) {
+        pick = arc4random_uniform(n172);
+        a = 172;
+        b = 16u + pick / (256u * 254u);
+        uint32_t rem = pick % (256u * 254u);
+        c = rem / 254u;
+        d = (rem % 254u) + 1u;
+    } else {
+        pick = arc4random_uniform(n192);
+        a = 192;
+        b = 168;
+        c = pick / 254u;
+        d = (pick % 254u) + 1u;
+    }
+    return [NSString stringWithFormat:@"%u.%u.%u.%u", a, b, c, d];
+}
+
 static NSMutableDictionary *BDSCreateRandomConfig(NSDictionary *existing,
                                                    BDSRandomMode mode,
                                                    NSSet<NSString *> *selectedTargetedKeys) {
+    if (mode == BDSRandomModeAll) {
+        NSMutableDictionary *config = BDSCreateRandomConfig(existing, BDSRandomModeBasic, nil);
+        if (!config) return nil;
+        BDSMarkRandomModeRun(config, @"advanced");
+        config[@"managerRandomMode"] = @"all";
+        config[@"configVersion"] = @192;
+        config[@"cashBlockDefault192"] = @YES;
+        config[@"blockStatCashTelemetry"] = @YES;
+        config[@"idfa"] = NSUUID.UUID.UUIDString.uppercaseString;
+        config[@"idfv"] = NSUUID.UUID.UUIDString.uppercaseString;
+        config[@"deviceID"] = NSUUID.UUID.UUIDString.uppercaseString;
+        config[@"utdid"] = BDSRandomHex(32, NO);
+        [config removeObjectForKey:@"cuid"];
+        config[@"localIP"] = BDSRandomPrivateIPv4();
+        config[@"cuidIsolation"] = @YES;
+        config[@"cuidOff112404"] = @YES;
+        for (NSString *slot in BDSCuidSlotKeys()) config[BDSCuidChildKeyForSlot(slot)] = @YES;
+        return config;
+    }
     if (mode == BDSRandomModeAdvanced) {
         NSMutableDictionary *config = BDSMergedConfig(existing);
         config[@"managerGeneratedAt"] = @([[NSDate date] timeIntervalSince1970]);
@@ -494,10 +546,12 @@ static void *BDSLoadCraneLibrary(void) {
 @property(nonatomic, copy) NSString *displayCurrentContainerID;
 @property(nonatomic, copy) NSString *baiduBaseDataPath;
 @property(nonatomic, strong) UILabel *statusLabel;
+@property(nonatomic, strong) UIButton *totalButton;
 @property(nonatomic, strong) UIButton *basicButton;
 @property(nonatomic, strong) UIButton *advancedButton;
 @property(nonatomic, strong) UIButton *targetedButton;
 @property(nonatomic, strong) NSMutableSet<NSString *> *targetedSelectionKeys;
+- (void)randomizeAllForSelectedContainers;
 - (void)randomizeBasicForSelectedContainers;
 - (void)showAssociationSettings;
 - (void)showCuidSettings;
@@ -610,7 +664,7 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.3.36";
+    self.title = @"卍解 12.3.37";
     self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.selectedContainerIDs = [NSMutableSet set];
     self.targetedSelectionKeys = [NSMutableSet set];
@@ -647,26 +701,30 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
     CGFloat width=CGRectGetWidth(self.tableView.bounds);
     UIView *header=[[UIView alloc] initWithFrame:CGRectMake(0,0,width,8)];
     self.tableView.tableHeaderView=header;
-    UIView *footer=[[UIView alloc] initWithFrame:CGRectMake(0,0,width,344)];
-    NSArray *titles=@[@"一键随机基础整套设置",@"一键随机高级整套设置",@"一键随机定向指纹设置",@"反关联项",@"恢复安全",@"清除推送编号",@"设备标识(CUID)"];
-    NSArray *selectors=@[NSStringFromSelector(@selector(randomizeBasicForSelectedContainers)),NSStringFromSelector(@selector(randomizeAdvancedForSelectedContainers)),NSStringFromSelector(@selector(randomizeTargetedForSelectedContainers)),NSStringFromSelector(@selector(showAssociationSettings)),NSStringFromSelector(@selector(restoreSafeSettings)),NSStringFromSelector(@selector(clearPushIdentityForSelectedContainers)),NSStringFromSelector(@selector(showCuidSettings))];
+    UIView *footer=[[UIView alloc] initWithFrame:CGRectMake(0,0,width,400)];
+    NSArray *titles=@[@"总一键随机",@"一键随机基础整套设置",@"一键随机高级整套设置",@"一键随机定向指纹设置",@"反关联项",@"恢复安全",@"清除推送编号",@"设备标识(CUID)"];
+    NSArray *tags=@[@1007,@1000,@1001,@1002,@1003,@1004,@1005,@1006];
+    NSArray *selectors=@[NSStringFromSelector(@selector(randomizeAllForSelectedContainers)),NSStringFromSelector(@selector(randomizeBasicForSelectedContainers)),NSStringFromSelector(@selector(randomizeAdvancedForSelectedContainers)),NSStringFromSelector(@selector(randomizeTargetedForSelectedContainers)),NSStringFromSelector(@selector(showAssociationSettings)),NSStringFromSelector(@selector(restoreSafeSettings)),NSStringFromSelector(@selector(clearPushIdentityForSelectedContainers)),NSStringFromSelector(@selector(showCuidSettings))];
     for(NSUInteger i=0;i<titles.count;i++) {
         UIButton *button=[UIButton buttonWithType:UIButtonTypeSystem];
         button.autoresizingMask=UIViewAutoresizingFlexibleWidth;
-        button.tag=1000+i;
+        button.tag=[tags[i] integerValue];
         button.layer.cornerRadius=12;
         button.layer.masksToBounds=YES;
-        button.backgroundColor=i<3?BDSRandomButtonColor(i):UIColor.secondarySystemGroupedBackgroundColor;
-        [button setTitleColor:i<3?UIColor.whiteColor:UIColor.labelColor forState:UIControlStateNormal];
+        if (button.tag==1007) button.backgroundColor=[UIColor colorWithRed:0.92 green:0.42 blue:0.02 alpha:1];
+        else if (button.tag<=1002) button.backgroundColor=BDSRandomButtonColor((NSUInteger)(button.tag-1000));
+        else button.backgroundColor=UIColor.secondarySystemGroupedBackgroundColor;
+        [button setTitleColor:button.tag<=1002 || button.tag==1007 ? UIColor.whiteColor : UIColor.labelColor forState:UIControlStateNormal];
         [button setTitle:titles[i] forState:UIControlStateNormal];
         button.titleLabel.font=[UIFont boldSystemFontOfSize:17];
         button.titleLabel.adjustsFontSizeToFitWidth=YES;
         button.titleLabel.minimumScaleFactor=0.7;
         [button addTarget:self action:NSSelectorFromString(selectors[i]) forControlEvents:UIControlEventTouchUpInside];
         [footer addSubview:button];
-        if(i==0) self.basicButton=button;
-        else if(i==1) self.advancedButton=button;
-        else if(i==2) self.targetedButton=button;
+        if(button.tag==1007) self.totalButton=button;
+        else if(button.tag==1000) self.basicButton=button;
+        else if(button.tag==1001) self.advancedButton=button;
+        else if(button.tag==1002) self.targetedButton=button;
     }
     self.tableView.tableFooterView=footer;
     [self layoutFooterButtons];
@@ -686,16 +744,17 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
     CGFloat buttonWidth=MAX(0,CGRectGetWidth(footer.bounds)-sideInset*2.0);
     CGFloat buttonHeight=48.0;
     CGFloat rowStep=56.0;
+    [footer viewWithTag:1007].frame=CGRectMake(sideInset,6,buttonWidth,buttonHeight);
     for(NSUInteger i=0;i<3;i++) {
         UIButton *button=[footer viewWithTag:1000+i];
-        button.frame=CGRectMake(sideInset,6+i*rowStep,buttonWidth,buttonHeight);
+        button.frame=CGRectMake(sideInset,6+(i+1)*rowStep,buttonWidth,buttonHeight);
     }
     CGFloat pairGap=6.0;
     CGFloat pairWidth=MAX(0,(buttonWidth-pairGap)/2.0);
-    [footer viewWithTag:1003].frame=CGRectMake(sideInset,6+3*rowStep,pairWidth,buttonHeight);
-    [footer viewWithTag:1004].frame=CGRectMake(sideInset+pairWidth+pairGap,6+3*rowStep,pairWidth,buttonHeight);
-    [footer viewWithTag:1005].frame=CGRectMake(sideInset,6+4*rowStep,buttonWidth,buttonHeight);
-    [footer viewWithTag:1006].frame=CGRectMake(sideInset,6+5*rowStep,buttonWidth,buttonHeight);
+    [footer viewWithTag:1003].frame=CGRectMake(sideInset,6+4*rowStep,pairWidth,buttonHeight);
+    [footer viewWithTag:1004].frame=CGRectMake(sideInset+pairWidth+pairGap,6+4*rowStep,pairWidth,buttonHeight);
+    [footer viewWithTag:1005].frame=CGRectMake(sideInset,6+5*rowStep,buttonWidth,buttonHeight);
+    [footer viewWithTag:1006].frame=CGRectMake(sideInset,6+6*rowStep,buttonWidth,buttonHeight);
 }
 
 - (void)viewDidLayoutSubviews {
@@ -781,6 +840,7 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
 }
 
 - (void)reloadContainersShowingErrors:(BOOL)showErrors {
+    self.totalButton.enabled = NO;
     self.basicButton.enabled = NO;
     self.advancedButton.enabled = NO;
     self.targetedButton.enabled = NO;
@@ -789,6 +849,7 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
     Class managerClass = NSClassFromString(@"CraneManager");
     if (!handle || !managerClass || ![managerClass respondsToSelector:@selector(sharedManager)]) {
         if (!showErrors) {
+            self.totalButton.enabled = self.containers.count > 0;
             self.basicButton.enabled = self.containers.count > 0;
             self.advancedButton.enabled = self.containers.count > 0;
             self.targetedButton.enabled = self.containers.count > 0;
@@ -806,6 +867,7 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
     self.crane = [managerClass sharedManager];
     if (![self.crane isApplicationSupportedByCrane:BDSBaiduBundleID]) {
         if (!showErrors) {
+            self.totalButton.enabled = self.containers.count > 0;
             self.basicButton.enabled = self.containers.count > 0;
             self.advancedButton.enabled = self.containers.count > 0;
             self.targetedButton.enabled = self.containers.count > 0;
@@ -848,6 +910,7 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
     self.displayCurrentContainerID = configuredDefaultID ?: systemDefaultID ?: actuallyActiveID;
     self.containers = rows;
     [self.selectedContainerIDs intersectSet:[NSSet setWithArray:[rows valueForKey:@"id"]]];
+    self.totalButton.enabled = rows.count > 0;
     self.basicButton.enabled = rows.count > 0;
     self.advancedButton.enabled = rows.count > 0;
     self.targetedButton.enabled = rows.count > 0;
@@ -887,6 +950,10 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
     if ([self.selectedContainerIDs containsObject:containerID]) [self.selectedContainerIDs removeObject:containerID];
     else [self.selectedContainerIDs addObject:containerID];
     [tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationAutomatic];
+}
+
+- (void)randomizeAllForSelectedContainers {
+    [self applySelectedContainersWithMode:BDSRandomModeAll];
 }
 
 - (void)randomizeBasicForSelectedContainers {
@@ -1075,7 +1142,12 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
                 row[@"name"], configPath]];
             continue;
         }
-        if (mode == BDSRandomModeAdvanced) {
+        if (mode == BDSRandomModeAll) {
+            NSString *lockPath = [documents stringByAppendingPathComponent:@"bds_cuid_lock.plist"];
+            [[NSFileManager defaultManager] removeItemAtPath:lockPath error:nil];
+            [successes addObject:[NSString stringWithFormat:@"%@：%@ / iOS %@\n本地 IP：%@\n设备标识五项已打开",
+                row[@"name"], config[@"deviceProfileName"], config[@"systemVersion"], config[@"localIP"]]];
+        } else if (mode == BDSRandomModeAdvanced) {
             [successes addObject:[NSString stringWithFormat:@"%@：五项高级身份参数已更换", row[@"name"]]];
         } else {
             if (mode == BDSRandomModeTargeted) {
@@ -1101,14 +1173,18 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
     if (successes.count) [detail appendFormat:@"成功：\n%@", [successes componentsJoinedByString:@"\n"]];
     if (failures.count) [detail appendFormat:@"%@失败：\n%@", detail.length ? @"\n\n" : @"", [failures componentsJoinedByString:@"\n"]];
     if (successes.count) {
-        if (mode == BDSRandomModeBasic) {
+        if (mode == BDSRandomModeAll) {
+            [detail appendString:@"\n\n基础参数、高级身份、本地 IP 已写入，设备标识五项已打开。现在再打开极速。容器必须是还没打开过极速的。"];
+        } else if (mode == BDSRandomModeBasic) {
             [detail appendString:@"\n\n仅基础参数已更换；高级身份、定向参数与所有开关保持不变。"];
         } else if (mode == BDSRandomModeAdvanced) {
             [detail appendString:@"\n\n只更换 IDFA、IDFV、DeviceID、CUID、UTDID；其他参数和开关均未改变。"];
         } else {
             [detail appendString:@"\n\n仅已选择的定向参数已更换；基础参数、高级身份及常规开关保持不变。"];
         }
-        [detail appendString:@"\n未运行的容器可直接首次打开；已在后台运行的百度仍需彻底结束一次再打开。"];
+        if (mode != BDSRandomModeAll) {
+            [detail appendString:@"\n未运行的容器可直接首次打开；已在后台运行的百度仍需彻底结束一次再打开。"];
+        }
     }
     [self showMessage:failures.count ? @"配置完成（部分失败）" : @"配置已写入" detail:detail];
 }

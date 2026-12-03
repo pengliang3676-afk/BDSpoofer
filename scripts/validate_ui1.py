@@ -36,14 +36,17 @@ assert 'usesCompactActionRow' in settings_ui and 'UIStackViewDistributionFillEqu
 assert 'BDSCuidPage' in settings_ui and 'BDSCuidChildEnabled' in settings_ui, 'X 必须有 CUID 子开关页面'
 assert 'i==5 ? UIColor.systemRedColor' not in settings_ui
 assert 'CGRectMake(0,0,width,8)' in manager and 'CGRectMake(0,0,width,100)' not in manager
-assert 'CGRectMake(0,0,width,344)' in manager and 'layoutFooterButtons' in manager
+assert 'CGRectMake(0,0,width,400)' in manager and 'layoutFooterButtons' in manager
+assert '总一键随机' in manager and 'viewWithTag:1007' in manager
+assert 'config[@"cuidIsolation"] = @YES' in manager and 'config[@"cuidOff112404"] = @YES' in manager
+assert 'config[@"localIP"] = BDSRandomPrivateIPv4();' in manager
 assert 'viewWithTag:1003' in manager and 'viewWithTag:1004' in manager and 'viewWithTag:1005' in manager and 'viewWithTag:1006' in manager
 assert '清除推送编号' in manager and '设备标识(CUID)' in manager and 'showCuidSettings' in manager
 assert 'closeApp' not in manager and 'NSSelectorFromString(@"suspend")' not in manager
 assert 'config[@"deviceProfileName"] ?: config[@"hwMachine"]' in manager
 assert 'config[@"targetedDeviceProfileName"] ?: config[@"targetedHwMachine"]' in manager
 assert 'NSString *currentSuffix = @"（当前）"' in manager and 'UIColor.systemRedColor' in manager
-assert 'page.title=@"卐解 12.3.36"' in plugin
+assert 'page.title=@"卐解 12.3.37"' in plugin
 assert 'hw.memsize' in plugin and 'hw.cpufamily' in plugin and 'MGCopyAnswer' in plugin
 assert 'ProductType' in plugin and 'HWModelStr' in plugin and 'kern.osrelease' in plugin
 assert 'BDSAlignmentSelfCheck' in plugin
@@ -84,8 +87,8 @@ assert 'y_mission_withdraw' in blocker and 'c_pv_withdraw' in blocker
 assert 'BDSInstallCashTelemetryBlocking();' in plugin
 assert plugin.count('loadConfig();') >= 3
 assert '0.50' not in release and '触发风控' not in release
-assert 'BDSpoofer_1.8.1_UI1.3_12.3.36.dylib' in build and 'UI1.1.dylib' not in build
-assert 'BDSpooferCraneManager_1.0.3-ui1_12.3.36_RootHide.deb' in build
+assert 'BDSpoofer_1.8.1_UI1.3_12.3.37.dylib' in build and 'UI1.1.dylib' not in build
+assert 'BDSpooferCraneManager_1.0.3-ui1_12.3.37_RootHide.deb' in build
 assert 'bds_cuidPurgeMTJPasteboard' in plugin and 'com.baidu.mtj.pasteboard.cuid.name' in plugin and 'setItems:@[]' in plugin
 # 10.27.04：CUID 隔离改为 X 面板单独控制（总开关 + 5 子开关）；M 一键基础不自动开
 assert '@"key":@"cuidIsolation"' in policy and '设备标识(CUID)隔离' in policy
@@ -102,7 +105,7 @@ assert 'cfgBool(@"cuidIsolation", NO) || !bds_cuidSlotChildActive(slot) || !orig
 assert 'BDSLoginDeviceDict' in plugin and 'ssologin' in plugin
 assert 'BDSPassEncryptedDi' in plugin and 'deviceInfoForLogin' in plugin
 assert 'BDSPassEnsureDVIF' in plugin and 'bds_my_uname' in plugin and '{"uname"' in plugin
-assert 'self.title = @"卍解 12.3.36"' in manager
+assert 'self.title = @"卍解 12.3.37"' in manager
 assert '[verified isEqualToDictionary:config]' in manager
 assert 'targetedScreenHwMachine' in plugin and 'targetedScreenHwMachine' in manager
 def function(text,name):
@@ -176,7 +179,7 @@ for name in ['bds_my_stat','bds_my_lstat','bds_my_access','bds_my_fopen','bds_my
     assert strip_guards(plugin,name)==strip_guards(base,name),name
 for path in ['bdspoofer_config.plist','CraneManager/Info.plist','CraneManager/BDSCraneManager.entitlements','CraneManager/BDSCraneManager.libSandy.plist']:plistlib.loads((root/path).read_bytes())
 manager_info=plistlib.loads((root/'CraneManager/Info.plist').read_bytes())
-assert manager_info['CFBundleVersion']=='12.3.36' and manager_info['CFBundleShortVersionString']=='1.0.3-12.3.36'
+assert manager_info['CFBundleVersion']=='12.3.37' and manager_info['CFBundleShortVersionString']=='1.0.3-12.3.37'
 assert 'CPU iPhone OS ' in plugin and 'setCustomUserAgent:' in plugin
 assert 'if (hw.length && f.count > 3) f[3] = hw;' in plugin
 assert 'if (sv.length && f.count > 4) f[4] = sv;' in plugin
@@ -302,7 +305,7 @@ for _bad in ['工作机', '备用机']:
 _nameblk = policy[policy.index('BDSRandomDeviceName(void)'):]
 assert _nameblk.count('@"') > 200, _nameblk.count('@"')
 
-# 12.3.36 本地 IP：先抽段，192.168 一半，10 和 172 各四分之一。段里再均匀抽地址。
+# 12.3.37 本地 IP：先抽段，192.168 一半，10 和 172 各四分之一。段里再均匀抽地址。
 # 没抽过仍把 en0 标成未指定。抽过之后改写 en0 的 IPv4。getsockname 的私网地址一并改。
 assert 'static NSString *BDSRandomPrivateIPv4(void)' in plugin
 assert 'values[@"localIP"] = BDSRandomPrivateIPv4();' in plugin
@@ -432,4 +435,4 @@ sync=function(plugin,'BDSBaiduScreenSyncValues')
 for bad in ['spoofBaiduTargetedModel','spoofBaiduTargetedSystem',
             'spoofBaiduTargetedPush','spoofBaiduTargeted"']:
     assert bad not in sync, bad
-print('PASS UI1.3 12.3.36: orange total random keeps the three separate random buttons, four rare actions are two rows, runtime switch honored by the cash blocker, X/M advanced-random parity, SE2 out of the random pool, boundary-matched dlopen paths, measured C-hook self-check, 9 baseline jailbreak functions unchanged')
+print('PASS UI1.3 12.3.37: orange total random keeps the three separate random buttons, four rare actions are two rows, runtime switch honored by the cash blocker, X/M advanced-random parity, SE2 out of the random pool, boundary-matched dlopen paths, measured C-hook self-check, 9 baseline jailbreak functions unchanged')

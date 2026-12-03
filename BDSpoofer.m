@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.37：管理器总一键在打开极速之前写入参数，并打开设备标识五项。
 //  12.3.36：内网地址先抽段，192.168 占一半，10 和 172 各占四分之一。
 //  12.3.35：总一键从三段内网里抽一个地址，这个容器一直报这一个。没抽过仍返回空。
 //  12.3.34：反关联只把启动时间和 CPU 默认打开，其余保持原来的默认开。
@@ -2264,7 +2265,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.36）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.37）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -7867,7 +7868,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.36";
+    page.title=@"卐解 12.3.37";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
