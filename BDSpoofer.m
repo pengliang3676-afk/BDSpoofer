@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.4.01：上滑不再看列表在不在最前面。画面盖住列表时，按手指拖动去翻。
 //  12.3.39：上滑挪到高级功能右边。参数里上下滑、返回、点击各自开关，每次打开都是关。
 //  12.3.38：设备名跟抽中的机型，Wi-Fi 名字和厂商成套，只在连着 Wi-Fi 时报名字，剩余空间不再刚好一半，运营商跟这张卡。
 //  12.3.37：管理器总一键在打开极速之前写入参数，并打开设备标识五项。
@@ -2284,7 +2285,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.39）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.4.01）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -7145,6 +7146,141 @@ static void BDSSwipeEnterVideoIfHome(uint64_t generation, int tries) {
     });
 }
 
+static UIScrollView *BDSSwipeBestList(UIView *view, UIWindow *window, UIScrollView *best, int depth) {
+    if (!view || !window || depth > 128 || view.hidden || view.alpha < 0.04) return best;
+    CGSize screen = window.bounds.size;
+    if ([view isKindOfClass:UIScrollView.class] && ![view isKindOfClass:UITextView.class]) {
+        UIScrollView *scroll = (UIScrollView *)view;
+        CGRect box = [scroll convertRect:scroll.bounds toView:window];
+        BOOL big = box.size.width > screen.width * 0.55 && box.size.height > screen.height * 0.55;
+        BOOL vertical = scroll.bounds.size.height + 2 >= scroll.bounds.size.width;
+        if (big && vertical && scroll.scrollEnabled) {
+            NSInteger bestScore = best ? (best.pagingEnabled ? 4 : 0) + ([best isKindOfClass:UICollectionView.class] ? 2 : 0) : -1;
+            NSInteger score = (scroll.pagingEnabled ? 4 : 0) + ([scroll isKindOfClass:UICollectionView.class] ? 2 : 0);
+            if (scroll.contentSize.height - scroll.bounds.size.height > 20) score += 1;
+            CGFloat bestArea = best ? best.bounds.size.width * best.bounds.size.height : 0;
+            CGFloat area = scroll.bounds.size.width * scroll.bounds.size.height;
+            if (!best || score > bestScore || (score == bestScore && area > bestArea)) best = scroll;
+        }
+    }
+    for (UIView *sub in view.subviews) best = BDSSwipeBestList(sub, window, best, depth + 1);
+    return best;
+}
+
+static void BDSSwipeSetPanState(UIPanGestureRecognizer *pan, UIGestureRecognizerState state) {
+    SEL setState = NSSelectorFromString(@"setState:");
+    if (pan && [pan respondsToSelector:setState]) {
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(pan, setState, (NSInteger)state);
+    }
+}
+
+static BOOL BDSSwipeListMoved(UIScrollView *scroll, CGPoint before, NSIndexPath *beforeItem) {
+    if (fabs(scroll.contentOffset.y - before.y) > 20) return YES;
+    if (beforeItem && [scroll isKindOfClass:UICollectionView.class]) {
+        NSIndexPath *now = BDSSwipeCurrentItem((UICollectionView *)scroll);
+        if (now && ![now isEqual:beforeItem]) return YES;
+    }
+    return NO;
+}
+
+// 画面盖住列表时，假触摸落在画面上，列表收不到。这里直接把列表当成手指在拖。
+static BOOL BDSSwipeDrive(UIScrollView *scroll, BOOL down) {
+    if (!scroll || !scroll.window) return NO;
+    CGPoint before = scroll.contentOffset;
+    NSIndexPath *beforeItem = [scroll isKindOfClass:UICollectionView.class] ? BDSSwipeCurrentItem((UICollectionView *)scroll) : nil;
+    CGFloat page = scroll.bounds.size.height;
+    if (page < 40) return NO;
+    CGPoint target = CGPointMake(before.x, before.y + (down ? -page : page));
+    @try {
+        UIPanGestureRecognizer *pan = scroll.panGestureRecognizer;
+        if (pan) {
+            [pan setTranslation:CGPointZero inView:scroll];
+            BDSSwipeSetPanState(pan, UIGestureRecognizerStateBegan);
+            [pan setTranslation:CGPointMake(0, down ? page * 0.72 : -page * 0.72) inView:scroll];
+            BDSSwipeSetPanState(pan, UIGestureRecognizerStateChanged);
+        }
+        BOOL fed = BDSSwipeMoveFeed(scroll, down);
+        if (!fed) {
+            id delegate = scroll.delegate;
+            if ([delegate respondsToSelector:@selector(scrollViewWillBeginDragging:)]) {
+                [delegate scrollViewWillBeginDragging:scroll];
+            }
+            SEL endDrag = @selector(scrollViewWillEndDragging:withVelocity:targetContentOffset:);
+            if ([delegate respondsToSelector:endDrag]) {
+                NSMethodSignature *sig = [delegate methodSignatureForSelector:endDrag];
+                NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+                UIScrollView *argScroll = scroll;
+                CGPoint velocity = CGPointMake(0, down ? -1.4 : 1.4);
+                CGPoint *targetPtr = &target;
+                [inv setTarget:delegate];
+                [inv setSelector:endDrag];
+                [inv setArgument:&argScroll atIndex:2];
+                [inv setArgument:&velocity atIndex:3];
+                [inv setArgument:&targetPtr atIndex:4];
+                [inv invoke];
+            }
+            CGFloat minY = -scroll.adjustedContentInset.top;
+            CGFloat maxY = MAX(minY, scroll.contentSize.height - page + scroll.adjustedContentInset.bottom);
+            CGFloat y = target.y;
+            if (y < minY) y = minY;
+            if (y > maxY) y = maxY;
+            if (fabs(y - scroll.contentOffset.y) > 8) {
+                [scroll setContentOffset:CGPointMake(scroll.contentOffset.x, y) animated:NO];
+            }
+            if ([delegate respondsToSelector:@selector(scrollViewDidScroll:)]) {
+                [delegate scrollViewDidScroll:scroll];
+            }
+            SEL didEnd = @selector(scrollViewDidEndDragging:willDecelerate:);
+            if ([delegate respondsToSelector:didEnd]) {
+                BOOL decelerate = YES;
+                NSMethodSignature *sig = [delegate methodSignatureForSelector:didEnd];
+                NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+                UIScrollView *argScroll = scroll;
+                [inv setTarget:delegate];
+                [inv setSelector:didEnd];
+                [inv setArgument:&argScroll atIndex:2];
+                [inv setArgument:&decelerate atIndex:3];
+                [inv invoke];
+            }
+            if ([delegate respondsToSelector:@selector(scrollViewDidEndDecelerating:)]) {
+                [delegate scrollViewDidEndDecelerating:scroll];
+            }
+        }
+        if (pan) BDSSwipeSetPanState(pan, UIGestureRecognizerStateEnded);
+    } @catch (NSException *exception) {
+        (void)exception;
+    }
+    return BDSSwipeListMoved(scroll, before, beforeItem);
+}
+
+static BOOL BDSSwipeDriveCustomPan(UIWindow *window, BOOL down) {
+    if (!window) return NO;
+    CGSize screen = window.bounds.size;
+    CGPoint point = CGPointMake(screen.width * 0.40, screen.height * 0.55);
+    UIView *hit = [window hitTest:point withEvent:nil];
+    for (UIView *view = hit; view; view = view.superview) {
+        if (view.bounds.size.height < screen.height * 0.55 || view.bounds.size.width < screen.width * 0.55) continue;
+        for (UIGestureRecognizer *gesture in view.gestureRecognizers) {
+            if (![gesture isKindOfClass:UIPanGestureRecognizer.class]) continue;
+            if ([view isKindOfClass:UIScrollView.class] && gesture == ((UIScrollView *)view).panGestureRecognizer) continue;
+            UIPanGestureRecognizer *pan = (UIPanGestureRecognizer *)gesture;
+            @try {
+                [pan setTranslation:CGPointZero inView:view];
+                BDSSwipeSetPanState(pan, UIGestureRecognizerStateBegan);
+                if (pan.state != UIGestureRecognizerStateBegan && pan.state != UIGestureRecognizerStateChanged) continue;
+                CGFloat dy = down ? screen.height * 0.45 : -screen.height * 0.45;
+                [pan setTranslation:CGPointMake(0, dy) inView:view];
+                BDSSwipeSetPanState(pan, UIGestureRecognizerStateChanged);
+                BDSSwipeSetPanState(pan, UIGestureRecognizerStateEnded);
+                return YES;
+            } @catch (NSException *exception) {
+                (void)exception;
+            }
+        }
+    }
+    return NO;
+}
+
 static void BDSSwipeAct(BOOL back) {
     if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     if (BDSSwipePanelOpen()) {
@@ -7170,13 +7306,11 @@ static void BDSSwipeAct(BOOL back) {
             }
             return;
         }
-        BDSSwipeLook *look = [BDSSwipeLook new];
-        for (UIWindow *window in BDSSwipeVisibleWindows()) {
-            BDSSwipeWalk(window, window, look, window == content, 0);
-        }
         BOOL down = arc4random_uniform(100) < 5;
-        BOOL feedFront = look.feed && BDSSwipeFeedIsFront(look.feed);
-        if ((feedFront && BDSSwipeMoveFeed(look.feed, down)) || BDSSwipeDrag(content, down)) {
+        UIScrollView *list = BDSSwipeBestList(content, content, nil, 0);
+        BOOL moved = list && BDSSwipeDrive(list, down);
+        if (!moved) moved = BDSSwipeDriveCustomPan(content, down);
+        if (moved) {
             if (down) {
                 g_bdsSwipeDown++;
                 BDSSwipeNote(@"下滑");
@@ -7186,7 +7320,7 @@ static void BDSSwipeAct(BOOL back) {
             }
         } else {
             g_bdsSwipeSkip++;
-            BDSSwipeNote(look.feed ? @"跳过 列表到头" : @"跳过 没有列表");
+            BDSSwipeNote(list ? @"跳过 列表没动" : @"跳过 没有列表");
         }
     } @catch (NSException *exception) {
         (void)exception;
@@ -7972,7 +8106,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.39";
+    page.title=@"卐解 12.4.01";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
