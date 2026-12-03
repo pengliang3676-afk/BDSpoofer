@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.3.29：设备标识开关已经开着时，这次重开也更换一次。清锁后本进程不再把旧值写回去。
 //  12.3.28：设备标识总开关或子开关手动打开，清掉旧锁，下次重开更换一次。
 //  12.3.27：滑屏默认关，手动开。上滑 125–185 秒，返回 420–720 秒。
 //  12.3.26：上滑和返回不看页面，到点就执行。
@@ -1954,14 +1955,6 @@ static NSMutableDictionary *bds_cuidLockRoot(void) {
     if (![root isKindOfClass:NSMutableDictionary.class]) root = [NSMutableDictionary dictionary];
     return root;
 }
-static void bds_cuidLockWrite(NSDictionary *root) {
-    if (root) [root writeToFile:bds_cuidLockPath() atomically:YES];
-}
-// 一键随机后调用：删掉锁文件，下次启动重新清空钥匙串、重新捕获。
-static void bds_cuidLockInvalidate(void) {
-    [[NSFileManager defaultManager] removeItemAtPath:bds_cuidLockPath() error:nil];
-}
-
 // ---- 内存槽位（slot -> 锁定值）----
 static NSMutableDictionary<NSString *, NSString *> *g_cuidSlots = nil;
 static NSString *g_cuidResetUDID = nil;
@@ -1969,6 +1962,25 @@ static NSString *g_cuidBeforeReset = nil;
 static NSMutableString *g_cuidResetLog = nil;
 static NSMutableString *g_mtjPasteboardLog = nil;
 static BOOL g_cuidResetRanThisLaunch = NO;
+// 本进程已经作废旧锁。拦住 hook 把内存里的旧 CUID 再写回文件。
+static BOOL g_cuidHoldLock = NO;
+static NSString *bds_cuidPendingPath(void) {
+    return [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/bds_cuid_pending_reset"];
+}
+static void bds_cuidLockWrite(NSDictionary *root) {
+    if (g_cuidHoldLock) return;
+    if (root) [root writeToFile:bds_cuidLockPath() atomically:YES];
+}
+// 删掉锁文件，并记一笔待更换。下次启动清空钥匙串、重新捕获。
+// 本进程里的 hook 不得把内存中的旧值写回去。
+static void bds_cuidLockInvalidate(void) {
+    g_cuidHoldLock = YES;
+    g_cuidResetUDID = nil;
+    if (g_cuidSlots) [g_cuidSlots removeAllObjects];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm removeItemAtPath:bds_cuidLockPath() error:nil];
+    [@"1" writeToFile:bds_cuidPendingPath() atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
 
 static OSStatus (*bds_realSecItemDelete)(CFDictionaryRef) = NULL;
 static OSStatus (*bds_realSecItemCopyRaw)(CFDictionaryRef, CFTypeRef *) = NULL;
@@ -2134,7 +2146,15 @@ static void bds_cuidResetIfNeeded(void) {
             NSString *udid = bds_udid_value();
             if (!udid.length) return;
 
-            if (g_cuidResetUDID.length && [g_cuidResetUDID isEqualToString:udid]) {
+            // 手动打开会留下待更换标记。12.3.28 清锁后，本进程又把旧值写了回去，
+            // 所以开关已经开着的，这版再强制更换一次。
+            BOOL pending = [[NSFileManager defaultManager] fileExistsAtPath:bds_cuidPendingPath()];
+            BOOL forceOnce = !cfgBool(@"cuidReset12329", NO);
+            if (forceOnce && [bds_cuidLockRoot()[@"didForce12329"] boolValue]) {
+                forceOnce = NO;
+                saveConfigValues(@{@"cuidReset12329": @YES});
+            }
+            if (!pending && !forceOnce && g_cuidResetUDID.length && [g_cuidResetUDID isEqualToString:udid]) {
                 return;  // 本容器已重置过，保持稳定
             }
             // 按子开关选择要清空的共享存储：
@@ -2154,7 +2174,10 @@ static void bds_cuidResetIfNeeded(void) {
             NSMutableDictionary *newRoot = [NSMutableDictionary dictionary];
             newRoot[@"resetUDID"] = udid;
             newRoot[@"slots"] = g_cuidSlots;
+            newRoot[@"didForce12329"] = @YES;
             bds_cuidLockWrite(newRoot);
+            [[NSFileManager defaultManager] removeItemAtPath:bds_cuidPendingPath() error:nil];
+            if (!cfgBool(@"cuidReset12329", NO)) saveConfigValues(@{@"cuidReset12329": @YES});
             g_cuidResetUDID = udid;
             g_cuidResetRanThisLaunch = YES;
         }
@@ -2190,6 +2213,13 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
             return ((NSString *(*)(id, SEL))orig)(self, _cmd);
         }
         return nil;
+    }
+
+    // 刚刚清过锁：本进程只透传，不把内存里的旧 CUID 再锁回去。
+    if (g_cuidHoldLock) {
+        IMP orig = [origValue pointerValue];
+        [g_baiduLock unlock];
+        return ((NSString *(*)(id, SEL))orig)(self, _cmd);
     }
 
     bds_cuidEnsureSlots();
@@ -2233,7 +2263,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.28）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.3.29）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -7773,7 +7803,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.3.28";
+    page.title=@"卐解 12.3.29";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
