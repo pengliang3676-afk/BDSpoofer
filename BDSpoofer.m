@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.5.91：已解锁付费章节且没有 X、关闭时，点右上角倒三角，没有再点左下角返回。
 //  12.5.90：自检「公开 API 返回值」里写出蜂窝。原始是系统读到的，当前是交给极速的。
 //  12.5.89：没登记上基站时，按抽中的机型补 4G 或 5G。已经连着的仍用真实的。
 //  12.5.88：统一这一版。功能和 12.4.06 一样，所有手机都装这一对。
@@ -2368,7 +2369,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.5.90）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.5.91）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6434,6 +6435,7 @@ static uint64_t g_bdsSwipeUp = 0;
 static uint64_t g_bdsSwipeDown = 0;
 static uint64_t g_bdsSwipeBack = 0;
 static uint64_t g_bdsSwipeClose = 0;
+static uint64_t g_bdsUnlockClose = 0;
 static uint64_t g_bdsSwipeSkip = 0;
 static NSString *g_bdsSwipeLast;
 static NSTimeInterval g_bdsSwipeDue = 0;
@@ -6455,6 +6457,7 @@ static double BDSSwipeHi(void);
 static double BDSSwipeBackLo(void);
 static double BDSSwipeBackHi(void);
 static NSMutableArray<NSString *> *g_bdsAdLog;
+static NSMutableArray<NSString *> *g_bdsUnlockLog;
 
 static BOOL BDSSwipeTapPoint(UIView *view, CGPoint windowPoint);
 static BOOL BDSSwipeShown(UIView *view);
@@ -6479,6 +6482,7 @@ static void BDSSwipeResetLog(void) {
     g_bdsSwipeDown = 0;
     g_bdsSwipeBack = 0;
     g_bdsSwipeClose = 0;
+    g_bdsUnlockClose = 0;
     g_bdsSwipeSkip = 0;
     g_bdsClaim = 0;
     g_bdsClaimSeenNoted = NO;
@@ -6486,6 +6490,7 @@ static void BDSSwipeResetLog(void) {
     g_bdsSwipeLast = nil;
     [g_bdsSwipeLog removeAllObjects];
     [g_bdsAdLog removeAllObjects];
+    [g_bdsUnlockLog removeAllObjects];
     [g_bdsClaimLog removeAllObjects];
 }
 
@@ -6506,6 +6511,12 @@ static void BDSAdNote(NSString *what) {
     if (!g_bdsAdLog) g_bdsAdLog = [NSMutableArray array];
     [g_bdsAdLog addObject:BDSNoteLine(what)];
     while (g_bdsAdLog.count > 12) [g_bdsAdLog removeObjectAtIndex:0];
+}
+
+static void BDSUnlockNote(NSString *what) {
+    if (!g_bdsUnlockLog) g_bdsUnlockLog = [NSMutableArray array];
+    [g_bdsUnlockLog addObject:BDSNoteLine(what)];
+    while (g_bdsUnlockLog.count > 12) [g_bdsUnlockLog removeObjectAtIndex:0];
 }
 
 static void BDSClaimNote(NSString *what) {
@@ -6537,7 +6548,10 @@ static NSString *BDSSwipeDiagnostics(void) {
     [text appendString:@"\n\n--- 第二部分 广告出现后的 X 或关闭 = 广告关闭 ---"];
     [text appendFormat:@"\n关闭 %llu", (unsigned long long)g_bdsSwipeClose];
     BDSAppendRecent(text, g_bdsAdLog);
-    [text appendString:@"\n\n--- 第三部分 连续看视频奖励 = 立即领取 ---"];
+    [text appendString:@"\n\n--- 第三部分 已解锁付费章节 = 倒三角或返回 ---"];
+    [text appendFormat:@"\n关闭 %llu", (unsigned long long)g_bdsUnlockClose];
+    BDSAppendRecent(text, g_bdsUnlockLog);
+    [text appendString:@"\n\n--- 第四部分 连续看视频奖励 = 立即领取 ---"];
     [text appendFormat:@"\n领取 %llu", (unsigned long long)g_bdsClaim];
     BDSAppendRecent(text, g_bdsClaimLog);
     return text;
@@ -7630,6 +7644,140 @@ static void BDSSwipeCloseFinishedAd(void) {
     }
 }
 
+static UIView *BDSFindUnlockTitle(UIView *view, UIWindow *window, int depth) {
+    if (!view || !window || depth > 128 || view.hidden) return nil;
+    NSString *text = BDSSwipeViewText(view);
+    if (!text.length) text = view.accessibilityLabel;
+    if (BDSAdOnScreen(view, window) && text.length && text.length <= 40 && [text containsString:@"已解锁付费章节"]) return view;
+    for (UIView *sub in view.subviews) {
+        UIView *found = BDSFindUnlockTitle(sub, window, depth + 1);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static BOOL BDSUnlockSkipText(NSString *text) {
+    if (BDSAdRefuseText(text)) return YES;
+    return [text isEqualToString:@"是"] || [text isEqualToString:@"不是"] ||
+           [text containsString:@"已解锁"] || [text containsString:@"顾问"] ||
+           [text containsString:@"细胞"] || [text containsString:@"服务"];
+}
+
+static void BDSCollectUnlockChevron(UIView *view, UIWindow *window, CGRect titleBox, UIView **best, CGFloat *bestX, int depth) {
+    if (!view || !window || !best || !bestX || depth > 12 || view.hidden) return;
+    if (![view isKindOfClass:UITextField.class] && ![view isKindOfClass:UITextView.class]) {
+        NSString *text = BDSSwipeViewText(view);
+        if (!text.length) text = view.accessibilityLabel ?: @"";
+        if (!BDSUnlockSkipText(text)) {
+            CGRect box = [view convertRect:view.bounds toView:window];
+            BOOL small = box.size.width >= 12 && box.size.width <= 56 && box.size.height >= 12 && box.size.height <= 56;
+            BOOL row = fabs(CGRectGetMidY(box) - CGRectGetMidY(titleBox)) <= 28;
+            BOOL right = CGRectGetMidX(box) > CGRectGetMaxX(titleBox) + 8;
+            BOOL top = CGRectGetMidY(box) < window.bounds.size.height * 0.22;
+            if (small && row && right && top && CGRectIntersectsRect(box, window.bounds) && CGRectGetMidX(box) > *bestX) {
+                *bestX = CGRectGetMidX(box);
+                *best = view;
+            }
+        }
+    }
+    for (UIView *sub in view.subviews) BDSCollectUnlockChevron(sub, window, titleBox, best, bestX, depth + 1);
+}
+
+static UIView *BDSFindUnlockChevron(UIWindow *window, UIView *title) {
+    if (!window || !title) return nil;
+    CGRect titleBox = [title convertRect:title.bounds toView:window];
+    UIView *best = nil;
+    CGFloat bestX = -1;
+    UIView *parent = title.superview;
+    for (int level = 0; level < 6 && parent; level++, parent = parent.superview) {
+        BDSCollectUnlockChevron(parent, window, titleBox, &best, &bestX, 0);
+        if (best) break;
+    }
+    return best;
+}
+
+static void BDSCollectBottomBack(UIView *view, UIWindow *window, UIView **best, CGFloat *bestX, int depth) {
+    if (!view || !window || !best || !bestX || depth > 128 || view.hidden) return;
+    if (![view isKindOfClass:UITextField.class] && ![view isKindOfClass:UITextView.class]) {
+        NSString *text = BDSSwipeViewText(view);
+        if (!text.length) text = view.accessibilityLabel ?: @"";
+        CGRect box = [view convertRect:view.bounds toView:window];
+        BOOL named = [text isEqualToString:@"返回"] || [text isEqualToString:@"<"] || [text isEqualToString:@"‹"] ||
+                     [text isEqualToString:@"＜"] || [text isEqualToString:@"〈"];
+        BOOL small = box.size.width >= 16 && box.size.width <= 64 && box.size.height >= 16 && box.size.height <= 64;
+        BOOL zone = CGRectGetMidX(box) < window.bounds.size.width * 0.22 &&
+                    CGRectGetMidY(box) > window.bounds.size.height * 0.72;
+        BOOL plain = text.length <= 2 && !BDSUnlockSkipText(text);
+        if (small && CGRectIntersectsRect(box, window.bounds) && ((named && CGRectGetMidY(box) > window.bounds.size.height * 0.45) || (zone && plain))) {
+            if (!*best || CGRectGetMidX(box) < *bestX) {
+                *bestX = CGRectGetMidX(box);
+                *best = view;
+            }
+        }
+    }
+    for (UIView *sub in view.subviews) BDSCollectBottomBack(sub, window, best, bestX, depth + 1);
+}
+
+static BOOL BDSSwipeTapChosen(UIView *target, UIWindow *host) {
+    if (!target || !host) return NO;
+    CGRect box = [target convertRect:target.bounds toView:host];
+    CGPoint point = CGPointMake(CGRectGetMidX(box), CGRectGetMidY(box));
+    UIView *hit = [host hitTest:point withEvent:nil] ?: target;
+    NSString *hitText = BDSSwipeViewText(hit) ?: hit.accessibilityLabel ?: @"";
+    if (BDSUnlockSkipText(hitText)) return NO;
+    if ([target isKindOfClass:UIControl.class]) {
+        [(UIControl *)target sendActionsForControlEvents:UIControlEventTouchUpInside];
+    }
+    BDSSwipeTapPoint(target, point);
+    return YES;
+}
+
+static void BDSSwipeCloseUnlockChapter(void) {
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive || BDSSwipePanelOpen()) return;
+    @try {
+        UIView *title = nil;
+        UIWindow *host = nil;
+        for (UIWindow *window in BDSSwipeVisibleWindows()) {
+            UIView *found = BDSFindUnlockTitle(window, window, 0);
+            if (!found) continue;
+            title = found;
+            host = window;
+            break;
+        }
+        if (!title || !host) return;
+        if (BDSFindPopupClose(host, host, 0, nil)) return;
+        BOOL countdown = NO;
+        for (UIWindow *window in BDSSwipeVisibleWindows()) {
+            if (BDSFindAdCountdown(window, window, 0)) { countdown = YES; break; }
+        }
+        if (countdown) return;
+        NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+        if (now - g_bdsAdCloseAt < 3) return;
+        UIView *chevron = BDSFindUnlockChevron(host, title);
+        NSString *note = @"关闭弹窗=解锁章节倒三角";
+        UIView *target = chevron;
+        if (!target) {
+            UIView *back = nil;
+            CGFloat backX = CGFLOAT_MAX;
+            BDSCollectBottomBack(host, host, &back, &backX, 0);
+            target = back;
+            note = @"关闭弹窗=解锁章节返回";
+        }
+        if (target) {
+            if (!BDSSwipeTapChosen(target, host)) return;
+        } else if (!BDSSwipePop()) {
+            return;
+        } else {
+            note = @"关闭弹窗=解锁章节系统返回";
+        }
+        g_bdsAdCloseAt = now;
+        g_bdsUnlockClose++;
+        BDSUnlockNote(note);
+    } @catch (NSException *exception) {
+        (void)exception;
+    }
+}
+
 static NSString *BDSViewWord(UIView *view) {
     NSString *text = BDSSwipeViewText(view);
     if (!text.length) text = view.accessibilityLabel;
@@ -7827,6 +7975,7 @@ static void BDSSwipeTick(uint64_t generation) {
             BOOL reward = BDSSwipeRewardCardUp();
             if (g_bdsTapOn) {
                 BDSSwipeCloseFinishedAd();
+                BDSSwipeCloseUnlockChapter();
                 if (reward) BDSSwipeClaimReward();
             }
             BOOL pay = BDSSwipePaySheetVisible();
@@ -8189,7 +8338,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.5.90";
+    page.title=@"卐解 12.5.91";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
