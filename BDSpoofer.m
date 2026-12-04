@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.5.93：首次重置时再清 MTJ 钥匙串、推送、baiduopenuid、vipPurchase_ 前缀。
 //  12.5.92：首次重置时清掉 OpenUDID 剪贴板槽、上次登录和安全模块钥匙串。
 //  12.5.91：已解锁付费章节且没有 X、关闭时，点右上角倒三角，没有再点左下角返回。
 //  12.5.90：自检「公开 API 返回值」里写出蜂窝。原始是系统读到的，当前是交给极速的。
@@ -2353,6 +2354,69 @@ static void bds_purgeSsdkKeychain(void) {
     });
 }
 
+// 探针见过、12.5.92 没删的四条。vipPurchase_ 后面的数字跟着登录号变，按前缀删。
+static void bds_purgeNamedLeftovers(void) {
+    NSArray *classes = @[(__bridge id)kSecClassGenericPassword, (__bridge id)kSecClassInternetPassword];
+    for (id cls in classes) {
+        bds_extraDelete(@"MTJ", @{
+            (__bridge id)kSecClass: cls,
+            (__bridge id)kSecAttrService: @"BaiduMtjId1",
+            (__bridge id)kSecAttrAccount: @"BaiduMtjId1",
+            (__bridge id)kSecAttrAccessGroup: @"B83JBVZ6M5.com.baidu.mtjgroup"
+        });
+        bds_extraDelete(@"Push", @{
+            (__bridge id)kSecClass: cls,
+            (__bridge id)kSecAttrService: @"kBDPushKeychainServiceName",
+            (__bridge id)kSecAttrAccount: @"kBDPushKeychainAccount"
+        });
+        bds_extraDelete(@"openuid", @{
+            (__bridge id)kSecClass: cls,
+            (__bridge id)kSecAttrService: @"baiduopenuid",
+            (__bridge id)kSecAttrAccount: @"baiduopenuid"
+        });
+    }
+    if (!g_bdsExtraPurgeLog) g_bdsExtraPurgeLog = [NSMutableString string];
+    if (!bds_realSecItemCopyRaw || !bds_realSecItemDelete) {
+        [g_bdsExtraPurgeLog appendString:@"vip清掉=钥匙串还不可用 "];
+        return;
+    }
+    int removed = 0;
+    for (id cls in classes) {
+        NSDictionary *query = @{
+            (__bridge id)kSecClass: cls,
+            (__bridge id)kSecAttrService: @"com.baidu.BaiduMobileInfo",
+            (__bridge id)kSecMatchLimit: (__bridge id)kSecMatchLimitAll,
+            (__bridge id)kSecReturnAttributes: @YES,
+            (__bridge id)kSecReturnData: @NO
+        };
+        CFTypeRef result = NULL;
+        OSStatus st = bds_realSecItemCopyRaw((__bridge CFDictionaryRef)query, &result);
+        if (st != errSecSuccess || !result) {
+            if (result) CFRelease(result);
+            continue;
+        }
+        NSArray *items = nil;
+        if (CFGetTypeID(result) == CFArrayGetTypeID()) {
+            items = (__bridge NSArray *)result;
+        } else if (CFGetTypeID(result) == CFDictionaryGetTypeID()) {
+            items = @[ (__bridge NSDictionary *)result ];
+        }
+        for (id item in items) {
+            if (![item isKindOfClass:NSDictionary.class]) continue;
+            NSString *account = ((NSDictionary *)item)[(__bridge id)kSecAttrAccount];
+            if (![account isKindOfClass:NSString.class] || ![account hasPrefix:@"vipPurchase_"]) continue;
+            bds_extraDelete(@"vip.st", @{
+                (__bridge id)kSecClass: cls,
+                (__bridge id)kSecAttrService: @"com.baidu.BaiduMobileInfo",
+                (__bridge id)kSecAttrAccount: account
+            });
+            removed++;
+        }
+        CFRelease(result);
+    }
+    [g_bdsExtraPurgeLog appendFormat:@"vip清掉=%d ", removed];
+}
+
 // 新容器首次启动（总开关开）：按子开关清空对应共享存储，让 SDK 自然重生。
 static void bds_cuidResetIfNeeded(void) {
     static dispatch_once_t once;
@@ -2380,6 +2444,7 @@ static void bds_cuidResetIfNeeded(void) {
             bds_purgeShareLogin();
             bds_purgeSsdkKeychain();
             bds_purgeOpenUDIDSlots();
+            bds_purgeNamedLeftovers();
             // 只清"要重新隔离"的子项锁定值；未选中的子项保持原锁定（透传/不隔离）。
             for (NSString *slot in BDSCuidSlotKeys()) {
                 if (bds_cuidSlotChildActive(slot)) [g_cuidSlots removeObjectForKey:slot];
@@ -2467,7 +2532,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.5.92）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.5.93）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -8437,7 +8502,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.5.92";
+    page.title=@"卐解 12.5.93";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
