@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.5.92：首次重置时清掉 OpenUDID 剪贴板槽、上次登录和安全模块钥匙串。
 //  12.5.91：已解锁付费章节且没有 X、关闭时，点右上角倒三角，没有再点左下角返回。
 //  12.5.90：自检「公开 API 返回值」里写出蜂窝。原始是系统读到的，当前是交给极速的。
 //  12.5.89：没登记上基站时，按抽中的机型补 4G 或 5G。已经连着的仍用真实的。
@@ -2258,6 +2259,100 @@ static BOOL bds_cuidSlotChildActive(NSString *slot) {
     return cfgBool(BDSCuidChildKeyForSlot(slot), NO);
 }
 
+static NSMutableString *g_bdsExtraPurgeLog = nil;
+
+static void bds_extraDelete(NSString *tag, NSDictionary *query) {
+    if (!bds_realSecItemDelete || !tag.length || !query) return;
+    if (!g_bdsExtraPurgeLog) g_bdsExtraPurgeLog = [NSMutableString string];
+    OSStatus st = bds_realSecItemDelete((__bridge CFDictionaryRef)query);
+    [g_bdsExtraPurgeLog appendFormat:@"%@=%d ", tag, (int)st];
+}
+
+// OpenUDID 的 100 个剪贴板槽。广告唯一号和语音身份读的就是这套。
+static void bds_purgeOpenUDIDSlots(void) {
+    if (!g_bdsExtraPurgeLog) g_bdsExtraPurgeLog = [NSMutableString string];
+    Class PB = objc_getClass("UIPasteboard");
+    SEL getSel = NSSelectorFromString(@"pasteboardWithName:create:");
+    if (!PB || ![PB respondsToSelector:getSel]) {
+        [g_bdsExtraPurgeLog appendString:@"OpenUDID槽=剪贴板还不可用 "];
+        return;
+    }
+    typedef UIPasteboard *(*BDSGetPB)(id, SEL, NSString *, BOOL);
+    BDSGetPB getPB = (BDSGetPB)[PB methodForSelector:getSel];
+    int had = 0, cleared = 0;
+    for (int i = 0; i < 100; i++) {
+        @try {
+            NSString *name = [NSString stringWithFormat:@"org.OpenUDID.slot.%d", i];
+            UIPasteboard *pb = getPB(PB, getSel, name, NO);
+            if (!pb) continue;
+            NSUInteger n = 0;
+            @try { n = pb.numberOfItems; } @catch (NSException *e) {}
+            if (n == 0) continue;
+            had++;
+            @try { [pb setItems:@[]]; } @catch (NSException *e) {}
+            NSUInteger left = 1;
+            @try { left = pb.numberOfItems; } @catch (NSException *e) {}
+            if (left == 0) cleared++;
+        } @catch (NSException *e) {}
+    }
+    [g_bdsExtraPurgeLog appendFormat:@"OpenUDID槽 有内容=%d 已清空=%d ", had, cleared];
+}
+
+// 上次登录：钥匙串组和 App Group 里探针读到的那几个键。
+static void bds_purgeShareLogin(void) {
+    NSArray *classes = @[(__bridge id)kSecClassGenericPassword, (__bridge id)kSecClassInternetPassword];
+    for (id cls in classes) {
+        bds_extraDelete(@"share.grp", @{
+            (__bridge id)kSecClass: cls,
+            (__bridge id)kSecAttrAccessGroup: @"B83JBVZ6M5.com.baidu.shareLoginAccount"
+        });
+        bds_extraDelete(@"share.svc", @{
+            (__bridge id)kSecClass: cls,
+            (__bridge id)kSecAttrService: @"sapi_share_login_model_service"
+        });
+    }
+    NSUserDefaults *suite = [[NSUserDefaults alloc] initWithSuiteName:@"group.com.baidu.BaiduMobileInfo"];
+    NSArray *keys = @[
+        @"SAPI_LOCAL_LOGINMODEL", @"SAPI_CURRENT_LOGINMODEL",
+        @"SAPI_LOCAL_STOKEN", @"SAPI_LOCAL_PTOKEN", @"sapi_login_history_model"
+    ];
+    int removed = 0;
+    for (NSString *key in keys) {
+        if ([suite objectForKey:key] == nil) continue;
+        [suite removeObjectForKey:key];
+        removed++;
+    }
+    if (!g_bdsExtraPurgeLog) g_bdsExtraPurgeLog = [NSMutableString string];
+    [g_bdsExtraPurgeLog appendFormat:@"AppGroup键清掉=%d ", removed];
+}
+
+// sf_zid 前面那个安全模块的钥匙串。按探针读到的 service 删。
+static void bds_purgeSsdkKeychain(void) {
+    NSArray *pairs = @[
+        @[@"SDKUID", @"iOSSSDK_SDKUID_Service"],
+        @[@"SDKUIDCD", @"iOSSSDK_SDKUID_Service_CD"],
+        @[@"Magic", @"iOSSSDK_Magic_Service"],
+        @[@"Backup", @"iOSSSDK_BackupRecover_Service"],
+        @[@"SASDK", @"SASDKUUID_Service"]
+    ];
+    NSArray *classes = @[(__bridge id)kSecClassGenericPassword, (__bridge id)kSecClassInternetPassword];
+    for (NSArray *pair in pairs) {
+        NSString *tag = pair[0];
+        NSString *service = pair[1];
+        for (id cls in classes) {
+            bds_extraDelete(tag, @{
+                (__bridge id)kSecClass: cls,
+                (__bridge id)kSecAttrService: service
+            });
+        }
+    }
+    bds_extraDelete(@"SDKUIDCD.g", @{
+        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrService: @"iOSSSDK_SDKUID_Service_CD",
+        (__bridge id)kSecAttrAccessGroup: @"B83JBVZ6M5."
+    });
+}
+
 // 新容器首次启动（总开关开）：按子开关清空对应共享存储，让 SDK 自然重生。
 static void bds_cuidResetIfNeeded(void) {
     static dispatch_once_t once;
@@ -2282,6 +2377,9 @@ static void bds_cuidResetIfNeeded(void) {
                 bds_cuidPurgeCUIDKeychain();
             if (bds_cuidSlotChildActive(@"utdid"))
                 bds_cuidPurgeUTDIDKeychain();
+            bds_purgeShareLogin();
+            bds_purgeSsdkKeychain();
+            bds_purgeOpenUDIDSlots();
             // 只清"要重新隔离"的子项锁定值；未选中的子项保持原锁定（透传/不隔离）。
             for (NSString *slot in BDSCuidSlotKeys()) {
                 if (bds_cuidSlotChildActive(slot)) [g_cuidSlots removeObjectForKey:slot];
@@ -2369,7 +2467,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.5.91）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.5.92）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -2384,6 +2482,7 @@ static NSString *bds_cuidDiagnosticsString(void) {
     [m appendFormat:@"\nSecItemDelete结果: %@", g_cuidResetLog.length ? g_cuidResetLog : @"(本次未执行)"];
     [m appendFormat:@"\n[OSStatus 0=成功, -25300=无此项(也属正常)]"];
     [m appendFormat:@"\n%@", g_mtjPasteboardLog.length ? g_mtjPasteboardLog : @"MTJ剪贴板: (SDK尚未读取MTJ CUID, 读取前会先清)"];
+    [m appendFormat:@"\n额外清理: %@", g_bdsExtraPurgeLog.length ? g_bdsExtraPurgeLog : @"(本次未执行)"];
     for (NSString *slot in @[@"cuid", @"cuidPrevious", @"iid", @"mtjNewCuid", @"ppaCuid", @"utdid"]) {
         NSString *v = g_cuidSlots[slot];
         [m appendFormat:@"\n[%@] len=%lu %@", slot, (unsigned long)v.length,
@@ -8338,7 +8437,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.5.91";
+    page.title=@"卐解 12.5.92";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
