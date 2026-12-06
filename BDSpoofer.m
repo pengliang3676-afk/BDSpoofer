@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.5.94：首次重置时再清反馈钥匙串、App Group 推送键、组内文件和 Cookie。
 //  12.5.93：首次重置时再清 MTJ 钥匙串、推送、baiduopenuid、vipPurchase_ 前缀。
 //  12.5.92：首次重置时清掉 OpenUDID 剪贴板槽、上次登录和安全模块钥匙串。
 //  12.5.91：已解锁付费章节且没有 X、关闭时，点右上角倒三角，没有再点左下角返回。
@@ -2315,7 +2316,13 @@ static void bds_purgeShareLogin(void) {
     NSUserDefaults *suite = [[NSUserDefaults alloc] initWithSuiteName:@"group.com.baidu.BaiduMobileInfo"];
     NSArray *keys = @[
         @"SAPI_LOCAL_LOGINMODEL", @"SAPI_CURRENT_LOGINMODEL",
-        @"SAPI_LOCAL_STOKEN", @"SAPI_LOCAL_PTOKEN", @"sapi_login_history_model"
+        @"SAPI_LOCAL_STOKEN", @"SAPI_LOCAL_PTOKEN", @"sapi_login_history_model",
+        @"SAPI_SHARE_GROUP_SERVER_CONFIG",
+        @"BNPush_appid", @"BNPush_cacheCuid", @"BNPush_channelid",
+        @"BNPush_cuid", @"BNPush_status", @"BNPush_token",
+        @"kBBAUserGrowthRightsQueryParamsKey", @"key_ios_app_group_rights",
+        @"rights_user_type", @"kAppGroupsIncognitoMode",
+        @"kLocationIPHistoryInfoForWidget"
     ];
     int removed = 0;
     for (NSString *key in keys) {
@@ -2374,6 +2381,16 @@ static void bds_purgeNamedLeftovers(void) {
             (__bridge id)kSecAttrService: @"baiduopenuid",
             (__bridge id)kSecAttrAccount: @"baiduopenuid"
         });
+        bds_extraDelete(@"feedback", @{
+            (__bridge id)kSecClass: cls,
+            (__bridge id)kSecAttrService: @"com.userfeedback.customkey.service",
+            (__bridge id)kSecAttrAccount: @"com.userfeedback.customkey.account.source"
+        });
+        // 探针盘点里有一条 tempCUID 落在 netdisk 组，按服务名再删一次。
+        bds_extraDelete(@"tempCUID", @{
+            (__bridge id)kSecClass: cls,
+            (__bridge id)kSecAttrService: @"com.baidu.baidumobile.tempCUID"
+        });
     }
     if (!g_bdsExtraPurgeLog) g_bdsExtraPurgeLog = [NSMutableString string];
     if (!bds_realSecItemCopyRaw || !bds_realSecItemDelete) {
@@ -2417,6 +2434,73 @@ static void bds_purgeNamedLeftovers(void) {
     [g_bdsExtraPurgeLog appendFormat:@"vip清掉=%d ", removed];
 }
 
+// App Group 里探针见到的文件。删掉组内业务文件，系统元数据留下。
+static void bds_purgeAppGroupFiles(void) {
+    if (!g_bdsExtraPurgeLog) g_bdsExtraPurgeLog = [NSMutableString string];
+    NSURL *root = nil;
+    @try {
+        root = [NSFileManager.defaultManager
+            containerURLForSecurityApplicationGroupIdentifier:@"group.com.baidu.BaiduMobileInfo"];
+    } @catch (NSException *e) {}
+    if (!root) {
+        [g_bdsExtraPurgeLog appendString:@"AppGroup文件=路径空 "];
+        return;
+    }
+    NSArray *names = @[
+        @"baidubox.rdb",
+        @"BaiduBoxApp/BBAprivacy.plist",
+        @"BaiduBoxApp/BBAweather.plist",
+        @"Library/Preferences/group.com.baidu.BaiduMobileInfo.plist"
+    ];
+    int removed = 0;
+    for (NSString *rel in names) {
+        NSString *path = [root.path stringByAppendingPathComponent:rel];
+        NSError *err = nil;
+        if (![NSFileManager.defaultManager fileExistsAtPath:path]) continue;
+        if ([NSFileManager.defaultManager removeItemAtPath:path error:&err]) removed++;
+    }
+    [g_bdsExtraPurgeLog appendFormat:@"AppGroup文件清掉=%d ", removed];
+}
+
+// Cookie 和网站数据。删容器数据清不掉这两类。
+static void bds_purgeCookies(void) {
+    if (!g_bdsExtraPurgeLog) g_bdsExtraPurgeLog = [NSMutableString string];
+    NSHTTPCookieStorage *store = NSHTTPCookieStorage.sharedHTTPCookieStorage;
+    NSArray *cookies = [store.cookies copy] ?: @[];
+    for (NSHTTPCookie *cookie in cookies) {
+        @try { [store deleteCookie:cookie]; } @catch (NSException *e) {}
+    }
+    [g_bdsExtraPurgeLog appendFormat:@"Cookie清掉=%lu ", (unsigned long)cookies.count];
+
+    WKWebsiteDataStore *wk = WKWebsiteDataStore.defaultDataStore;
+    NSSet *types = [NSSet setWithArray:@[
+        WKWebsiteDataTypeCookies,
+        WKWebsiteDataTypeDiskCache,
+        WKWebsiteDataTypeMemoryCache,
+        WKWebsiteDataTypeLocalStorage,
+        WKWebsiteDataTypeSessionStorage,
+        WKWebsiteDataTypeIndexedDBDatabases,
+        WKWebsiteDataTypeWebSQLDatabases
+    ]];
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    __block NSUInteger records = 0;
+    [wk fetchDataRecordsOfTypes:types completionHandler:^(NSArray<WKWebsiteDataRecord *> *list) {
+        records = list.count;
+        if (list.count == 0) {
+            dispatch_semaphore_signal(sem);
+            return;
+        }
+        [wk removeDataOfTypes:types forDataRecords:list completionHandler:^{
+            dispatch_semaphore_signal(sem);
+        }];
+    }];
+    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) != 0) {
+        [g_bdsExtraPurgeLog appendString:@"网站数据=超时 "];
+    } else {
+        [g_bdsExtraPurgeLog appendFormat:@"网站数据清掉=%lu ", (unsigned long)records];
+    }
+}
+
 // 新容器首次启动（总开关开）：按子开关清空对应共享存储，让 SDK 自然重生。
 static void bds_cuidResetIfNeeded(void) {
     static dispatch_once_t once;
@@ -2445,6 +2529,8 @@ static void bds_cuidResetIfNeeded(void) {
             bds_purgeSsdkKeychain();
             bds_purgeOpenUDIDSlots();
             bds_purgeNamedLeftovers();
+            bds_purgeAppGroupFiles();
+            bds_purgeCookies();
             // 只清"要重新隔离"的子项锁定值；未选中的子项保持原锁定（透传/不隔离）。
             for (NSString *slot in BDSCuidSlotKeys()) {
                 if (bds_cuidSlotChildActive(slot)) [g_cuidSlots removeObjectForKey:slot];
@@ -2532,7 +2618,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.5.93）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.5.94）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -8502,7 +8588,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.5.93";
+    page.title=@"卐解 12.5.94";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
