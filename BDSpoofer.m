@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.07.01：版本号改成发布日期。功能和 12.5.94 一样。
 //  12.5.94：首次重置时再清反馈钥匙串、App Group 推送键、组内文件和 Cookie。
 //  12.5.93：首次重置时再清 MTJ 钥匙串、推送、baiduopenuid、vipPurchase_ 前缀。
 //  12.5.92：首次重置时清掉 OpenUDID 剪贴板槽、上次登录和安全模块钥匙串。
@@ -2618,7 +2619,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.5.94）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.07.01）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -8588,7 +8589,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.5.94";
+    page.title=@"卐解 12.07.01";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
