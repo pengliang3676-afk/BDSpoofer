@@ -294,22 +294,23 @@ static NSMutableDictionary *BDSCreateConfigForDevice(NSDictionary *existing,
                                                        NSSet<NSString *> *selectedTargetedKeys) {
     if (![device isKindOfClass:NSDictionary.class]) return nil;
     if (mode == BDSRandomModeTargeted && !selectedTargetedKeys.count) return nil;
-    // 一键基础与极速里的 M 一样：只在已有文件上改，新容器不套用模板。
-    NSMutableDictionary *config = (mode == BDSRandomModeBasic)
+    // 一键基础 / 总一键与极速里的 M 一样：只在已有文件上改，新容器不套用模板。
+    BOOL isBasicOrAll = (mode == BDSRandomModeBasic || mode == BDSRandomModeAll);
+    NSMutableDictionary *config = isBasicOrAll
         ? (existing.count ? [existing mutableCopy] : [NSMutableDictionary dictionary])
         : BDSMergedConfig(existing);
 
     NSDictionary *system = BDSRandomSystemForDevice(device);
 
     NSMutableDictionary *stamp = [@{
-        @"configVersion": @189,
+        @"configVersion": mode == BDSRandomModeAll ? @192 : @189,
         @"managerGeneratedAt": @([[NSDate date] timeIntervalSince1970]),
         @"managerProfileVersion": @103,
-        @"managerRandomMode": mode == BDSRandomModeTargeted ? @"targeted" : @"basic",
+        @"managerRandomMode": mode == BDSRandomModeTargeted ? @"targeted" : (mode == BDSRandomModeAll ? @"all" : @"basic"),
     } mutableCopy];
     [config addEntriesFromDictionary:stamp];
 
-    if (mode == BDSRandomModeBasic) {
+    if (isBasicOrAll) {
         BDSMarkRandomModeRun(config, @"basic");
         NSArray *disks = device[@"disks"];
         if (![disks isKindOfClass:NSArray.class] || !disks.count) return nil;
@@ -437,25 +438,6 @@ static NSString *BDSRandomPrivateIPv4(void) {
 static NSMutableDictionary *BDSCreateRandomConfig(NSDictionary *existing,
                                                    BDSRandomMode mode,
                                                    NSSet<NSString *> *selectedTargetedKeys) {
-    if (mode == BDSRandomModeAll) {
-        NSMutableDictionary *config = BDSCreateRandomConfig(existing, BDSRandomModeBasic, nil);
-        if (!config) return nil;
-        BDSMarkRandomModeRun(config, @"advanced");
-        config[@"managerRandomMode"] = @"all";
-        config[@"configVersion"] = @192;
-        config[@"cashBlockDefault192"] = @YES;
-        config[@"blockStatCashTelemetry"] = @YES;
-        config[@"idfa"] = NSUUID.UUID.UUIDString.uppercaseString;
-        config[@"idfv"] = NSUUID.UUID.UUIDString.uppercaseString;
-        config[@"deviceID"] = NSUUID.UUID.UUIDString.uppercaseString;
-        config[@"utdid"] = BDSRandomHex(32, NO);
-        [config removeObjectForKey:@"cuid"];
-        config[@"localIP"] = BDSRandomPrivateIPv4();
-        config[@"cuidIsolation"] = @YES;
-        config[@"cuidOff112404"] = @YES;
-        for (NSString *slot in BDSCuidSlotKeys()) config[BDSCuidChildKeyForSlot(slot)] = @YES;
-        return config;
-    }
     if (mode == BDSRandomModeAdvanced) {
         NSMutableDictionary *config = BDSMergedConfig(existing);
         config[@"managerGeneratedAt"] = @([[NSDate date] timeIntervalSince1970]);
@@ -466,13 +448,13 @@ static NSMutableDictionary *BDSCreateRandomConfig(NSDictionary *existing,
         BDSSeedIdentityIfNeeded(config, YES);
         return config;
     }
-    // iPhone SE2 保留在机型池里，但不参与抽取，与區解 BDSRandomEligibleProfiles 一致。
+    // iPhone SE2 保留在机型池里，但不参与抽取，与卐解 BDSRandomEligibleProfiles 一致。
     NSMutableArray<NSDictionary *> *devices = [NSMutableArray array];
     for (NSDictionary *device in BDSDeviceProfiles()) {
         if ([device[@"machine"] isEqualToString:@"iPhone12,8"]) continue;
         [devices addObject:device];
     }
-    if (mode == BDSRandomModeBasic) {
+    if (mode == BDSRandomModeBasic || mode == BDSRandomModeAll) {
         NSString *current = [existing[@"hwMachine"] isKindOfClass:NSString.class] ? existing[@"hwMachine"] : @"";
         if (current.length) {
             [devices filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSDictionary *device, NSDictionary *bindings) {
@@ -483,7 +465,27 @@ static NSMutableDictionary *BDSCreateRandomConfig(NSDictionary *existing,
     }
     if (!devices.count) return nil;
     NSDictionary *device = devices[arc4random_uniform((uint32_t)devices.count)];
-    return BDSCreateConfigForDevice(existing, device, mode, selectedTargetedKeys);
+    NSMutableDictionary *config = BDSCreateConfigForDevice(existing, device, mode, selectedTargetedKeys);
+    if (mode == BDSRandomModeAll && config) {
+        BDSMarkRandomModeRun(config, @"advanced");
+        config[@"spoofBaiduTargeted"] = @NO;
+        config[@"spoofBaiduTargetedSystem"] = @NO;
+        config[@"spoofBaiduTargetedModel"] = @NO;
+        config[@"spoofBaiduTargetedPush"] = @NO;
+        config[@"cashBlockDefault192"] = @YES;
+        config[@"blockStatCashTelemetry"] = @YES;
+        config[@"idfa"] = NSUUID.UUID.UUIDString.uppercaseString;
+        config[@"idfv"] = NSUUID.UUID.UUIDString.uppercaseString;
+        config[@"deviceID"] = NSUUID.UUID.UUIDString.uppercaseString;
+        config[@"utdid"] = BDSRandomHex(32, NO);
+        [config removeObjectForKey:@"cuid"];
+        [config removeObjectForKey:@"spoofStatCash"];
+        config[@"localIP"] = BDSRandomPrivateIPv4();
+        config[@"cuidIsolation"] = @YES;
+        config[@"cuidOff112404"] = @YES;
+        for (NSString *slot in BDSCuidSlotKeys()) config[BDSCuidChildKeyForSlot(slot)] = @YES;
+    }
+    return config;
 }
 
 static NSString *gCraneLoadDetail;
@@ -1074,7 +1076,12 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
     BDSAssociationPage *page=[[BDSAssociationPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
     page.configuration=[self selectedSwitchConfiguration];
     __weak BDSManagerViewController *weakSelf=self;
-    page.saveChanges=^BOOL(NSDictionary *changes) { return [weakSelf saveSwitchChanges:changes]; };
+    page.saveChanges=^BOOL(NSDictionary *changes) {
+        NSMutableDictionary *merged = [changes mutableCopy] ?: [NSMutableDictionary dictionary];
+        if (changes[@"cuidIsolation"]) merged[@"cuidOff112404"] = @YES;
+        if (changes[@"blockStatCashTelemetry"]) merged[@"cashBlockDefault192"] = @YES;
+        return [weakSelf saveSwitchChanges:merged];
+    };
     [self.navigationController pushViewController:page animated:YES];
 }
 
@@ -1083,7 +1090,11 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
     BDSCuidPage *page=[[BDSCuidPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
     page.configuration=[self selectedSwitchConfiguration];
     __weak BDSManagerViewController *weakSelf=self;
-    page.saveChanges=^BOOL(NSDictionary *changes) { return [weakSelf saveSwitchChanges:changes]; };
+    page.saveChanges=^BOOL(NSDictionary *changes) {
+        NSMutableDictionary *merged = [changes mutableCopy] ?: [NSMutableDictionary dictionary];
+        merged[@"cuidOff112404"] = @YES;
+        return [weakSelf saveSwitchChanges:merged];
+    };
     [self.navigationController pushViewController:page animated:YES];
 }
 

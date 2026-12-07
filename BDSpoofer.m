@@ -636,6 +636,42 @@ static void bds_update_c_cache(void) {
     bds_disk_size_set((long long)cfgInt(@"diskSize", 64) * 1024LL * 1024LL * 1024LL);
 }
 
+static void (*bds_push_cash_switch)(BOOL on) = NULL;
+
+static void bds_sync_c_switches(void) {
+    // C 层 Hook 属于高级功能，不能被基础总开关 enabled 一并关闭。
+    BDS_ATOMIC_SET(g_enabledC, BDSHasEnabledCHookFeature() ? 1 : 0);
+    BDS_ATOMIC_SET(g_spoofSysctlC, cfgBool(@"spoofSysctl", NO) ? 1 : 0);
+    BDS_ATOMIC_SET(g_bypassJailbreakC, cfgBool(@"bypassJailbreakDetect", NO) ? 1 : 0);
+    BDS_ATOMIC_SET(g_spoofWiFiC, cfgBool(@"spoofWiFi", NO) ? 1 : 0);
+    BDS_ATOMIC_SET(g_spoofLocalIPC, cfgBool(@"spoofLocalIP", NO) ? 1 : 0);
+    BDS_ATOMIC_SET(g_spoofProxyC, cfgBool(@"spoofProxyDetection", YES) ? 1 : 0);
+    BDS_ATOMIC_SET(g_spoofBootTimeC, cfgBool(@"spoofBootTime", NO) ? 1 : 0);
+    BDS_ATOMIC_SET(g_spoofCPUC, cfgBool(@"spoofCPU", NO) ? 1 : 0);
+    BDS_ATOMIC_SET(g_spoofMemC, (cfgBool(@"enabled", NO) && cfgBool(@"spoofProcessHardware", NO)) ? 1 : 0);
+    BDS_ATOMIC_SET(g_spoofStatfsC, cfgBool(@"spoofStatfs", NO) ? 1 : 0);
+    BDS_ATOMIC_SET(g_spoofDlopenC, cfgBool(@"spoofDlopen", NO) ? 1 : 0);
+}
+
+static void bds_refresh_boot_time_cache(void) {
+    if (!BDS_ATOMIC_GET(g_spoofBootTimeC) || g_fakeBootTime.tv_sec == 0) return;
+    NSInteger offsetSeconds = cfgInt(@"bootTimeOffsetSeconds", 0);
+    if (!BDSBootOffsetSane(offsetSeconds) || (double)offsetSeconds == g_bootOffsetSeconds) return;
+    g_bootOffsetSeconds = (double)offsetSeconds;
+    NSTimeInterval realAwake = bds_real_awake_uptime();
+    g_realSystemUptime = realAwake;
+    NSTimeInterval wantFake = bds_wall_uptime_now() + (double)offsetSeconds;
+    g_uptimeAddOffset = wantFake - realAwake;
+    struct timeval realBootTime = {0, 0};
+    size_t realBootTimeLength = sizeof(realBootTime);
+    if (!orig_sysctlbyname ||
+        orig_sysctlbyname("kern.boottime", &realBootTime, &realBootTimeLength, NULL, 0) != 0) {
+        gettimeofday(&realBootTime, NULL);
+    }
+    g_fakeBootTime = realBootTime;
+    g_fakeBootTime.tv_sec -= offsetSeconds;
+}
+
 static void loadConfig() {
     NSString *p1 = configPath();
     if (![[NSFileManager defaultManager] fileExistsAtPath:p1]) {
@@ -643,9 +679,14 @@ static void loadConfig() {
         // 其他开关保持关（用户策略）。cfgBool 默认值也兜底 YES，这里只是让 UI 显示开。
         g_config = @{@"blockLaunchTimeUpload": @YES,
                      @"blockStatCashTelemetry": @YES, @"cashBlockDefault192": @YES,
+                     @"cuidOff112404": @YES,
                      @"spoofProxyDetection": @YES, @"proxyHideDefaultOn": @YES,
                      @"spoofBootTime": @YES, @"spoofCPU": @YES};
         bds_update_c_cache();
+        bds_sync_c_switches();
+        if (bds_push_cash_switch && [NSThread isMainThread]) {
+            bds_push_cash_switch(cfgBool(@"blockStatCashTelemetry", YES));
+        }
         return;
     }
     NSDictionary *loaded = [NSDictionary dictionaryWithContentsOfFile:p1];
@@ -864,10 +905,12 @@ static void loadConfig() {
         if (!loaded[@"targetedPushHwModel"]) merged[@"targetedPushHwModel"] = merged[@"targetedHwModel"] ?: @"D49AP";
         [merged writeToFile:p1 atomically:YES];
     }
-    if (ver < 187 || !loaded[@"blockStatCashTelemetry"] || loaded[@"spoofStatCash"]) {
-        // 1.8.1 UI1.2：新增金额统计上报控制，默认不阻止；旧试验键不继承。
-        merged[@"configVersion"] = @187;
-        if (!loaded[@"blockStatCashTelemetry"]) merged[@"blockStatCashTelemetry"] = @NO;
+    if (ver < 187 || loaded[@"spoofStatCash"]) {
+        // 1.8.1 UI1.2：旧试验键不继承；已处高版本时不得把版本号按回 187。
+        if (ver < 187) merged[@"configVersion"] = @187;
+        if (!loaded[@"blockStatCashTelemetry"] && [loaded[@"cashBlockDefault192"] boolValue]) {
+            merged[@"blockStatCashTelemetry"] = @NO;
+        }
         [merged removeObjectForKey:@"spoofStatCash"];
         [merged writeToFile:p1 atomically:YES];
     }
@@ -897,7 +940,7 @@ static void loadConfig() {
     if (![loaded[@"cashBlockDefault192"] boolValue]) {
         merged[@"blockStatCashTelemetry"] = @YES;
         merged[@"cashBlockDefault192"] = @YES;
-        merged[@"configVersion"] = @192;
+        if ([merged[@"configVersion"] integerValue] < 192) merged[@"configVersion"] = @192;
         [merged writeToFile:p1 atomically:YES];
     }
     // 11.24.04：设备标识总开关和五个子项默认保持关闭。总一键不打开。已经打开过的，这次启动关掉一次。
@@ -936,35 +979,33 @@ static void loadConfig() {
     [merged removeObjectForKey:@"autoSwipe"];
     g_config = [merged copy];
     bds_update_c_cache();
+    bds_sync_c_switches();
+    bds_refresh_boot_time_cache();
+    if (bds_push_cash_switch && [NSThread isMainThread]) {
+        bds_push_cash_switch(cfgBool(@"blockStatCashTelemetry", YES));
+    }
 }
 
-static void (*bds_push_cash_switch)(BOOL on) = NULL;
-
-static BOOL saveConfigValues(NSDictionary *values) {
-    if (!values.count) return NO;
+static BOOL saveConfigValuesRemoving(NSDictionary *values, NSArray<NSString *> *removeKeys) {
+    if (!values.count && !removeKeys.count) return NO;
     NSMutableDictionary *next = [g_config mutableCopy] ?: [NSMutableDictionary dictionary];
-    [next addEntriesFromDictionary:values];
+    if (values.count) [next addEntriesFromDictionary:values];
+    for (NSString *key in removeKeys) [next removeObjectForKey:key];
     BOOL saved = [BDSConfigForPersistentStorage(next) writeToFile:configPath() atomically:YES];
     if (saved) {
         g_config = [next copy];
         bds_update_c_cache();
-        // C 层 Hook 属于高级功能，不能被基础总开关 enabled 一并关闭。
-        BDS_ATOMIC_SET(g_enabledC, BDSHasEnabledCHookFeature() ? 1 : 0);
-        BDS_ATOMIC_SET(g_spoofSysctlC, cfgBool(@"spoofSysctl", NO) ? 1 : 0);
-        BDS_ATOMIC_SET(g_bypassJailbreakC, cfgBool(@"bypassJailbreakDetect", NO) ? 1 : 0);
-        BDS_ATOMIC_SET(g_spoofWiFiC, cfgBool(@"spoofWiFi", NO) ? 1 : 0);
-        BDS_ATOMIC_SET(g_spoofLocalIPC, cfgBool(@"spoofLocalIP", NO) ? 1 : 0);
-        BDS_ATOMIC_SET(g_spoofProxyC, cfgBool(@"spoofProxyDetection", YES) ? 1 : 0);
-        BDS_ATOMIC_SET(g_spoofBootTimeC, cfgBool(@"spoofBootTime", NO) ? 1 : 0);
-        BDS_ATOMIC_SET(g_spoofCPUC, cfgBool(@"spoofCPU", NO) ? 1 : 0);
-        BDS_ATOMIC_SET(g_spoofMemC, (cfgBool(@"enabled", NO) && cfgBool(@"spoofProcessHardware", NO)) ? 1 : 0);
-        BDS_ATOMIC_SET(g_spoofStatfsC, cfgBool(@"spoofStatfs", NO) ? 1 : 0);
-        BDS_ATOMIC_SET(g_spoofDlopenC, cfgBool(@"spoofDlopen", NO) ? 1 : 0);
+        bds_sync_c_switches();
+        bds_refresh_boot_time_cache();
         if (values[@"blockStatCashTelemetry"] && bds_push_cash_switch) {
             bds_push_cash_switch([values[@"blockStatCashTelemetry"] boolValue]);
         }
     }
     return saved;
+}
+
+static BOOL saveConfigValues(NSDictionary *values) {
+    return saveConfigValuesRemoving(values, nil);
 }
 
 #pragma mark - 1.7.1 只读诊断计数
@@ -1405,30 +1446,50 @@ static int bds_c_is_jailbreak_path(const char *path) {
 
 static IMP orig_systemVersion = NULL;
 static NSString *new_systemVersion(id self, SEL _cmd) {
+    if (!cfgBool(@"enabled", NO)) {
+        BDS_DIAG_RECORD(g_diagUIDevice, BDSDiagStatePassed);
+        return orig_systemVersion ? ((NSString *(*)(id, SEL))orig_systemVersion)(self, _cmd) : @"";
+    }
     BDS_DIAG_RECORD(g_diagUIDevice, BDSDiagStateChanged);
     return cfgStr(@"systemVersion", @"15.4.1");
 }
 
 static IMP orig_model = NULL;
 static NSString *new_model(id self, SEL _cmd) {
+    if (!cfgBool(@"enabled", NO)) {
+        BDS_DIAG_RECORD(g_diagUIDevice, BDSDiagStatePassed);
+        return orig_model ? ((NSString *(*)(id, SEL))orig_model)(self, _cmd) : @"iPhone";
+    }
     BDS_DIAG_RECORD(g_diagUIDevice, BDSDiagStateChanged);
     return cfgStr(@"deviceModel", @"iPhone");
 }
 
 static IMP orig_localizedModel = NULL;
 static NSString *new_localizedModel(id self, SEL _cmd) {
+    if (!cfgBool(@"enabled", NO)) {
+        BDS_DIAG_RECORD(g_diagUIDevice, BDSDiagStatePassed);
+        return orig_localizedModel ? ((NSString *(*)(id, SEL))orig_localizedModel)(self, _cmd) : @"iPhone";
+    }
     BDS_DIAG_RECORD(g_diagUIDevice, BDSDiagStateChanged);
     return cfgStr(@"marketingModel", @"iPhone");
 }
 
 static IMP orig_name = NULL;
 static NSString *new_name(id self, SEL _cmd) {
+    if (!cfgBool(@"enabled", NO)) {
+        BDS_DIAG_RECORD(g_diagUIDevice, BDSDiagStatePassed);
+        return orig_name ? ((NSString *(*)(id, SEL))orig_name)(self, _cmd) : @"iPhone";
+    }
     BDS_DIAG_RECORD(g_diagUIDevice, BDSDiagStateChanged);
     return cfgStr(@"deviceName", @"iPhone");
 }
 
 static IMP orig_systemName = NULL;
 static NSString *new_systemName(id self, SEL _cmd) {
+    if (!cfgBool(@"enabled", NO)) {
+        BDS_DIAG_RECORD(g_diagUIDevice, BDSDiagStatePassed);
+        return orig_systemName ? ((NSString *(*)(id, SEL))orig_systemName)(self, _cmd) : @"iOS";
+    }
     BDS_DIAG_RECORD(g_diagUIDevice, BDSDiagStateChanged);
     return @"iOS";
 }
@@ -1694,7 +1755,7 @@ static BOOL new_batteryMonitoringEnabled(id self, SEL _cmd) {
 
 static IMP orig_identifierForVendor = NULL;
 static NSUUID *new_identifierForVendor(id self, SEL _cmd) {
-    if (!BDSRandomModeWasRun(g_config, @"advanced")) {
+    if (!cfgBool(@"spoofBaiduSDK", NO) || !BDSRandomModeWasRun(g_config, @"advanced")) {
         BDS_DIAG_RECORD(g_diagIDFV, BDSDiagStatePassed);
         if (orig_identifierForVendor) {
             return ((NSUUID *(*)(id, SEL))orig_identifierForVendor)(self, _cmd);
@@ -1739,7 +1800,8 @@ static BOOL bds_realAdvertisingTrackingEnabled(id manager) {
 static NSUUID *new_advertisingIdentifier(id self, SEL _cmd) {
     NSUUID *original = orig_advertisingIdentifier
         ? ((NSUUID *(*)(id, SEL))orig_advertisingIdentifier)(self, _cmd) : nil;
-    if (!BDSRandomModeWasRun(g_config, @"advanced")) {
+    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofAdvertisingIdentifiers", NO) ||
+        !BDSRandomModeWasRun(g_config, @"advanced")) {
         BDS_DIAG_RECORD(g_diagAdvertising, BDSDiagStatePassed);
         return original;
     }
@@ -1761,6 +1823,11 @@ static NSUUID *new_advertisingIdentifier(id self, SEL _cmd) {
 
 static IMP orig_operatingSystemVersionString = NULL;
 static NSString *new_operatingSystemVersionString(id self, SEL _cmd) {
+    if (!cfgBool(@"enabled", NO)) {
+        BDS_DIAG_RECORD(g_diagProcess, BDSDiagStatePassed);
+        return orig_operatingSystemVersionString
+            ? ((NSString *(*)(id, SEL))orig_operatingSystemVersionString)(self, _cmd) : @"";
+    }
     BDS_DIAG_RECORD(g_diagProcess, BDSDiagStateChanged);
     NSString *v = cfgStr(@"systemVersion", @"15.4.1");
     NSString *b = cfgStr(@"systemBuild", @"19E258");
@@ -1769,6 +1836,14 @@ static NSString *new_operatingSystemVersionString(id self, SEL _cmd) {
 
 static IMP orig_operatingSystemVersion = NULL;
 static NSOperatingSystemVersion new_operatingSystemVersion(id self, SEL _cmd) {
+    if (!cfgBool(@"enabled", NO)) {
+        BDS_DIAG_RECORD(g_diagProcess, BDSDiagStatePassed);
+        if (orig_operatingSystemVersion) {
+            return ((NSOperatingSystemVersion (*)(id, SEL))orig_operatingSystemVersion)(self, _cmd);
+        }
+        NSOperatingSystemVersion fallback = {15, 7, 1};
+        return fallback;
+    }
     BDS_DIAG_RECORD(g_diagProcess, BDSDiagStateChanged);
     NSOperatingSystemVersion v = {15, 7, 1};
     NSString *s = cfgStr(@"systemVersion", @"15.4.1");
@@ -1781,12 +1856,22 @@ static NSOperatingSystemVersion new_operatingSystemVersion(id self, SEL _cmd) {
 
 static IMP orig_hostName = NULL;
 static NSString *new_hostName(id self, SEL _cmd) {
+    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofProcessHardware", NO)) {
+        BDS_DIAG_RECORD(g_diagProcess, BDSDiagStatePassed);
+        return orig_hostName ? ((NSString *(*)(id, SEL))orig_hostName)(self, _cmd) : @"iPhone";
+    }
     BDS_DIAG_RECORD(g_diagProcess, BDSDiagStateChanged);
     return cfgStr(@"kernHostname", @"iPhone");
 }
 
 static IMP orig_physicalMemory = NULL;
 static unsigned long long new_physicalMemory(id self, SEL _cmd) {
+    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofProcessHardware", NO)) {
+        BDS_DIAG_RECORD(g_diagProcess, BDSDiagStatePassed);
+        return orig_physicalMemory
+            ? ((unsigned long long (*)(id, SEL))orig_physicalMemory)(self, _cmd)
+            : (4096ULL * 1024 * 1024);
+    }
     BDS_DIAG_RECORD(g_diagProcess, BDSDiagStateChanged);
     return (unsigned long long)cfgInt(@"memorySize", 4096) * 1024 * 1024;
 }
@@ -1817,6 +1902,10 @@ static NSTimeInterval new_systemUptime(id self, SEL _cmd) {
 
 static IMP orig_localeIdentifier = NULL;
 static NSString *new_localeIdentifier(id self, SEL _cmd) {
+    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofLocale", NO)) {
+        BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStatePassed);
+        return orig_localeIdentifier ? ((NSString *(*)(id, SEL))orig_localeIdentifier)(self, _cmd) : @"zh_CN";
+    }
     BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStateChanged);
     return cfgStr(@"localeIdentifier", @"zh_CN");
 }
@@ -1836,21 +1925,23 @@ static NSString *new_localeIdentifier(id self, SEL _cmd) {
 // 另外 C 层的 localtime()/gmtime() 不经过 NSTimeZone，但它们读的是系统 TZ 环境，
 // 返回的墙钟时间本身就和 Asia/Shanghai 一致（设备在东八区），故无需处理。
 
-// 缓存 Asia/Shanghai，避免每次调用都查时区库
+// 缓存 Asia/Shanghai，避免每次调用都查时区库；若配置改成其他时区则实时生效
 static NSTimeZone *tg_fake_timezone(void) {
-    static NSTimeZone *tz;
+    static NSTimeZone *defaultTZ;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        tz = [NSTimeZone timeZoneWithName:cfgStr(@"localTimeZone", @"Asia/Shanghai")]
-             ?: [NSTimeZone timeZoneWithName:@"Asia/Shanghai"];
-        if (!tz) tz = [NSTimeZone timeZoneForSecondsFromGMT:8 * 3600];
+        defaultTZ = [NSTimeZone timeZoneWithName:@"Asia/Shanghai"]
+                    ?: [NSTimeZone timeZoneForSecondsFromGMT:8 * 3600];
     });
-    return tz;
+    NSString *name = cfgStr(@"localTimeZone", @"Asia/Shanghai");
+    if (!name.length || [name isEqualToString:@"Asia/Shanghai"]) return defaultTZ;
+    return [NSTimeZone timeZoneWithName:name] ?: defaultTZ;
 }
 
 static IMP orig_localTimeZone = NULL;
 static NSTimeZone *new_localTimeZone(id self, SEL _cmd) {
-    if (!cfgBool(@"spoofTimeZone", NO)) {
+    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofLocale", NO) || !cfgBool(@"spoofTimeZone", NO)) {
+        BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStatePassed);
         if (orig_localTimeZone) return ((NSTimeZone *(*)(id, SEL))orig_localTimeZone)(self, _cmd);
         return [NSTimeZone timeZoneForSecondsFromGMT:8 * 3600];
     }
@@ -1860,7 +1951,8 @@ static NSTimeZone *new_localTimeZone(id self, SEL _cmd) {
 
 static IMP orig_systemTimeZone = NULL;
 static NSTimeZone *new_systemTimeZone(id self, SEL _cmd) {
-    if (!cfgBool(@"spoofTimeZone", NO)) {
+    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofLocale", NO) || !cfgBool(@"spoofTimeZone", NO)) {
+        BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStatePassed);
         if (orig_systemTimeZone) return ((NSTimeZone *(*)(id, SEL))orig_systemTimeZone)(self, _cmd);
         return [NSTimeZone timeZoneForSecondsFromGMT:8 * 3600];
     }
@@ -1870,7 +1962,8 @@ static NSTimeZone *new_systemTimeZone(id self, SEL _cmd) {
 
 static IMP orig_defaultTimeZone = NULL;
 static NSTimeZone *new_defaultTimeZone(id self, SEL _cmd) {
-    if (!cfgBool(@"spoofTimeZone", NO)) {
+    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofLocale", NO) || !cfgBool(@"spoofTimeZone", NO)) {
+        BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStatePassed);
         if (orig_defaultTimeZone) return ((NSTimeZone *(*)(id, SEL))orig_defaultTimeZone)(self, _cmd);
         return [NSTimeZone timeZoneForSecondsFromGMT:8 * 3600];
     }
@@ -1985,20 +2078,28 @@ static NSString *bds_radio_seen(BOOL original) {
 }
 
 static NSString *new_currentRadioAccessTechnology(id self, SEL _cmd) {
-    BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStateChanged);
     NSString *real = nil;
     if (orig_currentRadioAccessTechnology) {
         real = ((NSString *(*)(id, SEL))orig_currentRadioAccessTechnology)(self, _cmd);
     }
+    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofCarrier", NO)) {
+        BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStatePassed);
+        return real;
+    }
+    BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStateChanged);
     return bds_radio_or_fill(real);
 }
 
 static NSDictionary *new_serviceCurrentRadioAccessTechnology(id self, SEL _cmd) {
-    BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStateChanged);
     NSDictionary *real = nil;
     if (orig_serviceCurrentRadioAccessTechnology) {
         real = ((NSDictionary *(*)(id, SEL))orig_serviceCurrentRadioAccessTechnology)(self, _cmd);
     }
+    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofCarrier", NO)) {
+        BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStatePassed);
+        return real;
+    }
+    BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStateChanged);
     for (id value in real.objectEnumerator) {
         if ([value isKindOfClass:[NSString class]] && [(NSString *)value length] > 0) return real;
     }
@@ -2009,6 +2110,10 @@ static NSDictionary *new_serviceCurrentRadioAccessTechnology(id self, SEL _cmd) 
 
 static IMP orig_bounds = NULL;
 static CGRect new_bounds(id self, SEL _cmd) {
+    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofScreen", NO)) {
+        BDS_DIAG_RECORD(g_diagScreenStorage, BDSDiagStatePassed);
+        return orig_bounds ? ((CGRect (*)(id, SEL))orig_bounds)(self, _cmd) : CGRectZero;
+    }
     BDS_DIAG_RECORD(g_diagScreenStorage, BDSDiagStateChanged);
     CGFloat w = cfgInt(@"screenWidth", 375);
     CGFloat h = cfgInt(@"screenHeight", 667);
@@ -2017,6 +2122,10 @@ static CGRect new_bounds(id self, SEL _cmd) {
 
 static IMP orig_nativeBounds = NULL;
 static CGRect new_nativeBounds(id self, SEL _cmd) {
+    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofScreen", NO)) {
+        BDS_DIAG_RECORD(g_diagScreenStorage, BDSDiagStatePassed);
+        return orig_nativeBounds ? ((CGRect (*)(id, SEL))orig_nativeBounds)(self, _cmd) : CGRectZero;
+    }
     BDS_DIAG_RECORD(g_diagScreenStorage, BDSDiagStateChanged);
     CGFloat scale = (CGFloat)cfgInt(@"screenScale", 2);
     CGFloat w = (CGFloat)cfgInt(@"nativeScreenWidth",
@@ -2028,6 +2137,10 @@ static CGRect new_nativeBounds(id self, SEL _cmd) {
 
 static IMP orig_scale = NULL;
 static CGFloat new_scale(id self, SEL _cmd) {
+    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofScreen", NO)) {
+        BDS_DIAG_RECORD(g_diagScreenStorage, BDSDiagStatePassed);
+        return orig_scale ? ((CGFloat (*)(id, SEL))orig_scale)(self, _cmd) : 2.0;
+    }
     BDS_DIAG_RECORD(g_diagScreenStorage, BDSDiagStateChanged);
     return (CGFloat)cfgInt(@"screenScale", 2);
 }
@@ -2051,7 +2164,7 @@ static NSDictionary *new_attributesOfFileSystemForPath(id self, SEL _cmd, id pat
     NSDictionary *orig = orig_attributesOfFileSystemForPath
         ? ((FileSystemAttributesIMP)orig_attributesOfFileSystemForPath)(self, _cmd, path, error)
         : nil;
-    if (!orig) {
+    if (!orig || !cfgBool(@"enabled", NO) || !cfgBool(@"spoofStorage", NO)) {
         BDS_DIAG_RECORD(g_diagScreenStorage, BDSDiagStatePassed);
         return orig;
     }
@@ -2718,23 +2831,46 @@ static void bds_tryHookMethodWithSlot(Class cls, SEL sel, NSString *slot) {
     [g_baiduLock unlock];
 }
 
-// isDeviceCloned 固定返回 NO（正常设备就是 NO；防止被判定为克隆/多开）。
+// isDeviceCloned：cuidIsolation 开启时固定返回 NO，关闭时透传原实现。
 static BOOL bds_new_isDeviceCloned(id self, SEL _cmd) {
-    (void)self; (void)_cmd;
-    return NO;
+    if (cfgBool(@"cuidIsolation", NO)) return NO;
+    NSString *className = object_isClass(self) ? NSStringFromClass(self) : NSStringFromClass([self class]);
+    NSString *key = [NSString stringWithFormat:@"%@.isDeviceCloned.C", className];
+    IMP orig = NULL;
+    [g_baiduLock lock];
+    NSValue *origValue = g_baiduOrigImps[key];
+    if (origValue) orig = [origValue pointerValue];
+    [g_baiduLock unlock];
+    return orig ? ((BOOL (*)(id, SEL))orig)(self, _cmd) : NO;
 }
 static void bds_hookIsDeviceCloned(NSString *className) {
     if (!cfgBool(@"cuidIsolation", NO)) return;
     Class cls = objc_getClass(className.UTF8String);
     if (!cls) return;
     SEL sel = sel_registerName("isDeviceCloned");
+    NSString *key = [NSString stringWithFormat:@"%@.isDeviceCloned.C", className];
+    [g_baiduLock lock];
+    if ([g_baiduHookedKeys containsObject:key]) {
+        [g_baiduLock unlock];
+        return;
+    }
     Method m = class_getClassMethod(cls, sel);
-    if (!m) return;
+    if (!m) {
+        [g_baiduLock unlock];
+        return;
+    }
     char ret[8] = {0};
     method_getReturnType(m, ret, sizeof(ret));
-    if (ret[0] != 'B' && ret[0] != 'c') return;
-    class_replaceMethod(object_getClass(cls), sel, (IMP)bds_new_isDeviceCloned,
-                        method_getTypeEncoding(m));
+    if (ret[0] != 'B' && ret[0] != 'c') {
+        [g_baiduLock unlock];
+        return;
+    }
+    IMP oldImp = class_replaceMethod(object_getClass(cls), sel, (IMP)bds_new_isDeviceCloned,
+                                     method_getTypeEncoding(m));
+    if (!oldImp) oldImp = method_getImplementation(m);
+    [g_baiduOrigImps setObject:[NSValue valueWithPointer:oldImp] forKey:key];
+    [g_baiduHookedKeys addObject:key];
+    [g_baiduLock unlock];
 }
 
 // 7.17.0 实测存在的真实类（Mach-O ObjC 元数据解析确认，非旧版猜的类名）。
@@ -4371,6 +4507,10 @@ static NSString *new_wk_customUserAgent(id self, SEL _cmd) {
     typedef NSString *(*UserAgentGetterIMP)(id, SEL);
     NSString *original = orig_wk_customUserAgent
         ? ((UserAgentGetterIMP)orig_wk_customUserAgent)(self, _cmd) : nil;
+    if (!cfgBool(@"spoofUserAgent", NO)) {
+        BDS_DIAG_RECORD(g_diagUserAgent, BDSDiagStatePassed);
+        return original;
+    }
     NSString *custom = cfgStr(@"userAgent", @"");
     if (custom.length > 0) {
         BDS_DIAG_RECORD(g_diagUserAgent, BDSDiagStateChanged);
@@ -8710,7 +8850,9 @@ static void BDSCaptureScreen(void) {
     BDSCuidPage *page = [[BDSCuidPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
     page.configuration = g_config ?: @{};
     page.saveChanges = ^BOOL(NSDictionary *changes) {
-        BOOL ok = saveConfigValues(changes);
+        NSMutableDictionary *merged = [changes mutableCopy] ?: [NSMutableDictionary dictionary];
+        merged[@"cuidOff112404"] = @YES;
+        BOOL ok = saveConfigValues(merged);
         if (ok) loadConfig();
         return ok;
     };
@@ -8730,7 +8872,12 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     BDSAssociationPage *page=[[BDSAssociationPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
     page.configuration=g_config;
-    page.saveChanges=^BOOL(NSDictionary *changes) { return saveConfigValues(changes); };
+    page.saveChanges=^BOOL(NSDictionary *changes) {
+        NSMutableDictionary *merged = [changes mutableCopy] ?: [NSMutableDictionary dictionary];
+        if (changes[@"cuidIsolation"]) merged[@"cuidOff112404"] = @YES;
+        if (changes[@"blockStatCashTelemetry"]) merged[@"cashBlockDefault192"] = @YES;
+        return saveConfigValues(merged);
+    };
     __weak BDSAssociationPage *weakPage=page;
     page.editParameters=^(NSUInteger group) {
         [weakPage dismissViewControllerAnimated:YES completion:^{
@@ -8849,6 +8996,10 @@ static void BDSCaptureScreen(void) {
     }
     values[@"spoofProxyDetection"] = @YES;
     values[@"proxyHideDefaultOn"] = @YES;
+    values[@"spoofBaiduTargeted"] = @NO;
+    values[@"spoofBaiduTargetedSystem"] = @NO;
+    values[@"spoofBaiduTargetedModel"] = @NO;
+    values[@"spoofBaiduTargetedPush"] = @NO;
     if (g_lastBasicDevice) {
         [values addEntriesFromDictionary:BDSBaiduScreenSyncValues(g_lastBasicDevice)];
     }
@@ -8859,8 +9010,10 @@ static void BDSCaptureScreen(void) {
     values[@"localIP"] = BDSRandomPrivateIPv4();
     [values removeObjectForKey:@"cuid"];
     BDSMarkRandomModeRun(values, @"advanced");
-    values[@"configVersion"] = @190;
-    if (!saveConfigValues(values)) {
+    values[@"cuidOff112404"] = @YES;
+    if (g_config[@"blockStatCashTelemetry"] != nil) values[@"cashBlockDefault192"] = @YES;
+    values[@"configVersion"] = @192;
+    if (!saveConfigValuesRemoving(values, @[@"cuid", @"spoofStatCash"])) {
         [self presentMessage:@"配置文件写入失败，参数没有更换。" title:@"保存失败"];
         return;
     }
@@ -10213,17 +10366,7 @@ static void bds_initialize() {
 
         // 同步 C 全局开关
         // g_enabledC 表示插件 C 层基础设施已加载，不映射基础总开关。
-        BDS_ATOMIC_SET(g_enabledC, hasCHookFeature ? 1 : 0);
-        BDS_ATOMIC_SET(g_spoofSysctlC, cfgBool(@"spoofSysctl", NO) ? 1 : 0);
-        BDS_ATOMIC_SET(g_bypassJailbreakC, cfgBool(@"bypassJailbreakDetect", NO) ? 1 : 0);
-        BDS_ATOMIC_SET(g_spoofWiFiC, cfgBool(@"spoofWiFi", NO) ? 1 : 0);
-        BDS_ATOMIC_SET(g_spoofLocalIPC, cfgBool(@"spoofLocalIP", NO) ? 1 : 0);
-        BDS_ATOMIC_SET(g_spoofProxyC, cfgBool(@"spoofProxyDetection", YES) ? 1 : 0);
-        BDS_ATOMIC_SET(g_spoofBootTimeC, cfgBool(@"spoofBootTime", NO) ? 1 : 0);
-        BDS_ATOMIC_SET(g_spoofCPUC, cfgBool(@"spoofCPU", NO) ? 1 : 0);
-        BDS_ATOMIC_SET(g_spoofMemC, (cfgBool(@"enabled", NO) && cfgBool(@"spoofProcessHardware", NO)) ? 1 : 0);
-        BDS_ATOMIC_SET(g_spoofStatfsC, cfgBool(@"spoofStatfs", NO) ? 1 : 0);
-        BDS_ATOMIC_SET(g_spoofDlopenC, cfgBool(@"spoofDlopen", NO) ? 1 : 0);
+        bds_sync_c_switches();
 
         // 使用持久化偏移量和真实 boot time 生成稳定值：同一次系统启动期间，
         // App 重启不会重新跳到另一个随机日期；设备真实重启后会随之更新。
@@ -10357,7 +10500,8 @@ hookInst(cls, @selector(systemUptime), (IMP)new_systemUptime, &orig_systemUptime
         }
 
         // 定向机型/iOS/屏幕不依赖基础总开关；内部 IDFV 出口随高级身份一起安装并共用同一个值。
-        if (cfgBool(@"spoofBaiduTargeted", NO) || cfgBool(@"spoofBaiduSDK", NO)) {
+        if (cfgBool(@"spoofBaiduTargeted", NO) || cfgBool(@"spoofBaiduSDK", NO) ||
+            cfgBool(@"spoofBaiduTargetedScreen", NO) || cfgBool(@"spoofBaiduTargetedUA", NO)) {
             installBaiduTargetedHooks();
         }
 
