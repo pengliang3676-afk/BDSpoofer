@@ -4,6 +4,8 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.07.02：电量改成按天刷新。每天第一次打开在 40%~90% 抽一次，当天接着掉到 25%。
+//    开着每掉 1% 用 10~20 分钟，关掉仍用 40~90 分钟。两档速度仍由总一键定。
 //  12.07.01：版本号改成发布日期。功能和 12.5.94 一样。
 //  12.5.94：首次重置时再清反馈钥匙串、App Group 推送键、组内文件和 Cookie。
 //  12.5.93：首次重置时再清 MTJ 钥匙串、推送、baiduopenuid、vipPurchase_ 前缀。
@@ -371,15 +373,16 @@ static NSDictionary *BDSDefaultConfig(void) {
             // 时区固定按内地。默认开启，与“语言与地区”一起生效。
             @"spoofTimeZone": @YES,
             @"localTimeZone": @"Asia/Shanghai",
-            // 电池基准值：只有一键基础才换新。0 表示还没抽过。
-            // batterySecondsPerPct 是开着时每掉 1% 的秒数，batteryIdleSecondsPerPct 是关掉时的秒数。
+            // 电池：每天第一次打开抽 40~90%。batterySecondsPerPct 是开着时每掉 1% 的秒数。
+            // batteryIdleSecondsPerPct 是关掉时的秒数。batteryDayKey 记本地日历日。
             @"batteryBasePct": @0,
-            @"batteryFloorPct": @8,
+            @"batteryFloorPct": @25,
             @"batterySecondsPerPct": @0,
             @"batteryIdleSecondsPerPct": @0,
             @"batteryBaseTime": @0,
             @"batteryLastMilli": @0,
             @"batteryLastTime": @0,
+            @"batteryDayKey": @"",
             @"bootTimeOffsetSeconds": @0,
             @"deviceProfileName": @"iPhone SE (3rd generation)",
             @"systemVersion": @"15.4.1",
@@ -1432,14 +1435,13 @@ static NSString *new_systemName(id self, SEL _cmd) {
 
 #pragma mark - 电池电量伪装
 //
-// 状态固定未充电。电量只降不升，降到这台自己的下限就停住。
-// 起始 40~95%，下限在起始下方 15~45 个点（不低于 8%），每台各自随机。
-// 极速开着时按使用降，大约每 3~8 分钟掉 1%。关掉或挂起按待机降，大约每 40~90 分钟掉 1%。
-// 只有一键基础（总一键里也包含它）才换一组新的起始电量和两档速度。
-// 电量用万分比记在配置里，重开接着往下走。
+// 状态固定未充电。每天第一次打开在 40%~90% 抽一次，当天第 2/3/4 次接着往下掉。
+// 当天最低停在 25%。开着每掉 1% 用 10~20 分钟，关掉或挂起每掉 1% 用 40~90 分钟。
+// 两档速度由总一键 / 一键基础定下来，下一天第一次打开只换电量，不换速度。
+// 电量用万分比记在配置里，同一天重开接着往下走。
 static float g_fakeBatteryBasePct = -1.0f;
-static float g_batteryFloorPct = 0.08f;
-static double g_batterySecondsPerPct = 300.0;
+static float g_batteryFloorPct = 0.25f;
+static double g_batterySecondsPerPct = 900.0;
 static double g_batteryIdleSecondsPerPct = 3600.0;
 static float g_batteryLevel = -1.0f;
 static CFAbsoluteTime g_batteryLastTick = 0;
@@ -1447,6 +1449,7 @@ static long long g_batteryLoadedBaseTime = 0;
 static BOOL g_batteryReady = NO;
 static BOOL g_batteryForeground = NO;
 static NSInteger g_batteryShownPct = -1;
+static NSString *g_batteryDayKey = nil;
 
 static id bds_battery_sync(void) {
     static id token;
@@ -1455,9 +1458,31 @@ static id bds_battery_sync(void) {
     return token;
 }
 
+static NSString *bds_battery_today_key(void) {
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    fmt.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    fmt.timeZone = [NSTimeZone localTimeZone];
+    fmt.dateFormat = @"yyyy-MM-dd";
+    return [fmt stringFromDate:[NSDate date]] ?: @"";
+}
+
+static NSInteger bds_battery_random_day_pct(void) {
+    return 40 + (NSInteger)arc4random_uniform(51); // 40~90
+}
+
+static NSInteger bds_battery_random_active_seconds(void) {
+    return 600 + (NSInteger)arc4random_uniform(601); // 10~20 分钟
+}
+
+static NSInteger bds_battery_random_idle_seconds(void) {
+    return 2400 + (NSInteger)arc4random_uniform(3001); // 40~90 分钟
+}
+
 static void bds_battery_clamp(void) {
     if (g_batteryLevel < g_batteryFloorPct) g_batteryLevel = g_batteryFloorPct;
-    if (g_batteryLevel > g_fakeBatteryBasePct) g_batteryLevel = g_fakeBatteryBasePct;
+    if (g_fakeBatteryBasePct > 0.0f && g_batteryLevel > g_fakeBatteryBasePct) {
+        g_batteryLevel = g_fakeBatteryBasePct;
+    }
 }
 
 // 进程没在跑的那段，以及挂起超过 3 分钟的那段，都按待机速度扣。
@@ -1467,7 +1492,7 @@ static void bds_battery_apply(BOOL active) {
     if (gap < 0) gap = 0;
     BOOL useActive = active && gap > 0 && gap <= 180.0;
     double sp = useActive ? g_batterySecondsPerPct : g_batteryIdleSecondsPerPct;
-    if (sp < 1) sp = useActive ? 300.0 : 3600.0;
+    if (sp < 1) sp = useActive ? 900.0 : 3600.0;
     if (gap > 0) {
         g_batteryLevel -= (float)(gap / sp / 100.0);
         bds_battery_clamp();
@@ -1486,77 +1511,83 @@ static void bds_battery_persist(BOOL force) {
     BOOL pctChanged = shown != g_batteryShownPct;
     if (!force && !pctChanged) return;
     g_batteryShownPct = shown;
+    NSString *day = g_batteryDayKey.length ? g_batteryDayKey : bds_battery_today_key();
     saveConfigValues(@{
         @"batteryBasePct": @((NSInteger)lroundf(g_fakeBatteryBasePct * 100.0f)),
-        @"batteryFloorPct": @((NSInteger)lroundf(g_batteryFloorPct * 100.0f)),
+        @"batteryFloorPct": @25,
         @"batterySecondsPerPct": @((NSInteger)lround(g_batterySecondsPerPct)),
         @"batteryIdleSecondsPerPct": @((NSInteger)lround(g_batteryIdleSecondsPerPct)),
         @"batteryBaseTime": @(g_batteryLoadedBaseTime),
         @"batteryLastMilli": @(milli),
         @"batteryLastTime": @(now),
+        @"batteryDayKey": day ?: @"",
     });
 }
 
-static float bds_battery_legacy_level(NSInteger base) {
-    NSInteger fl = cfgInt(@"batteryFloorPct", 8);
-    float floor = (float)MAX(8.0, MIN((double)fl, (double)base)) / 100.0f;
-    NSInteger sp = cfgInt(@"batterySecondsPerPct", 180);
-    double spp = (sp >= 20 && sp <= 3600) ? (double)sp : 180.0;
-    long long bt = (long long)cfgInt(@"batteryBaseTime", 0);
-    if (bt <= 0) bt = (long long)NSDate.date.timeIntervalSince1970;
-    CFAbsoluteTime baseTime = (CFAbsoluteTime)bt - kCFAbsoluteTimeIntervalSince1970;
-    double elapsed = CFAbsoluteTimeGetCurrent() - baseTime;
-    if (elapsed < 0) elapsed = 0;
-    float drop = (float)((NSUInteger)(elapsed / spp));
-    float level = (float)base / 100.0f - drop / 100.0f;
-    if (level < floor) level = floor;
-    if (level > (float)base / 100.0f) level = (float)base / 100.0f;
-    return level;
+static void bds_battery_load_speeds(void) {
+    NSInteger active = cfgInt(@"batterySecondsPerPct", 0);
+    if (active < 600 || active > 1200) active = bds_battery_random_active_seconds();
+    g_batterySecondsPerPct = (double)active;
+    NSInteger idle = cfgInt(@"batteryIdleSecondsPerPct", 0);
+    if (idle < 2400 || idle > 5400) idle = bds_battery_random_idle_seconds();
+    g_batteryIdleSecondsPerPct = (double)idle;
+    g_batteryFloorPct = 0.25f;
+}
+
+static void bds_battery_start_new_day(NSInteger basePct, BOOL redrawSpeeds) {
+    if (basePct < 40 || basePct > 90) basePct = bds_battery_random_day_pct();
+    long long now = (long long)NSDate.date.timeIntervalSince1970;
+    g_fakeBatteryBasePct = (float)basePct / 100.0f;
+    g_batteryFloorPct = 0.25f;
+    if (redrawSpeeds) {
+        g_batterySecondsPerPct = (double)bds_battery_random_active_seconds();
+        g_batteryIdleSecondsPerPct = (double)bds_battery_random_idle_seconds();
+    } else {
+        bds_battery_load_speeds();
+    }
+    g_batteryLevel = g_fakeBatteryBasePct;
+    g_batteryLastTick = CFAbsoluteTimeGetCurrent();
+    g_batteryLoadedBaseTime = now;
+    g_batteryDayKey = bds_battery_today_key();
+    g_batteryReady = YES;
+    bds_battery_persist(YES);
 }
 
 static void bds_battery_ensure(void) {
+    NSString *today = bds_battery_today_key();
+    NSString *savedDay = cfgStr(@"batteryDayKey", @"");
     long long baseTime = (long long)cfgInt(@"batteryBaseTime", 0);
-    if (g_batteryReady && baseTime == g_batteryLoadedBaseTime && baseTime > 0) return;
+    if (g_batteryReady &&
+        baseTime == g_batteryLoadedBaseTime &&
+        baseTime > 0 &&
+        g_batteryDayKey.length &&
+        [g_batteryDayKey isEqualToString:today]) {
+        return;
+    }
 
+    bds_battery_load_speeds();
     NSInteger base = cfgInt(@"batteryBasePct", 0);
-    if (base <= 0) {
-        base = 40 + (NSInteger)arc4random_uniform(56);
-        NSInteger floor = base - (NSInteger)(15 + arc4random_uniform(31));
-        if (floor < 8) floor = 8;
-        NSInteger active = 180 + (NSInteger)arc4random_uniform(301);
-        NSInteger idle = 2400 + (NSInteger)arc4random_uniform(3001);
-        long long now = (long long)NSDate.date.timeIntervalSince1970;
-        g_fakeBatteryBasePct = (float)base / 100.0f;
-        g_batteryFloorPct = (float)floor / 100.0f;
-        g_batterySecondsPerPct = (double)active;
-        g_batteryIdleSecondsPerPct = (double)idle;
-        g_batteryLevel = g_fakeBatteryBasePct;
-        g_batteryLastTick = CFAbsoluteTimeGetCurrent();
-        g_batteryLoadedBaseTime = now;
-        g_batteryReady = YES;
-        bds_battery_persist(YES);
+    BOOL newDay = !savedDay.length || ![savedDay isEqualToString:today] || base <= 0;
+    if (newDay) {
+        // 换天或还没抽过：只换当天起始电量。速度已有就沿用，没有才现抽。
+        BOOL needSpeeds = (cfgInt(@"batterySecondsPerPct", 0) < 600 ||
+                           cfgInt(@"batterySecondsPerPct", 0) > 1200 ||
+                           cfgInt(@"batteryIdleSecondsPerPct", 0) < 2400 ||
+                           cfgInt(@"batteryIdleSecondsPerPct", 0) > 5400);
+        bds_battery_start_new_day(bds_battery_random_day_pct(), needSpeeds);
         return;
     }
 
     g_fakeBatteryBasePct = (float)base / 100.0f;
-    NSInteger fl = cfgInt(@"batteryFloorPct", 8);
-    if (fl < 8) fl = 8;
-    if (fl > base) fl = base;
-    g_batteryFloorPct = (float)fl / 100.0f;
-    NSInteger active = cfgInt(@"batterySecondsPerPct", 0);
-    if (active < 180 || active > 480) active = 180 + (NSInteger)arc4random_uniform(301);
-    g_batterySecondsPerPct = (double)active;
-    NSInteger idle = cfgInt(@"batteryIdleSecondsPerPct", 0);
-    if (idle < 2400 || idle > 5400) idle = 2400 + (NSInteger)arc4random_uniform(3001);
-    g_batteryIdleSecondsPerPct = (double)idle;
-
+    g_batteryFloorPct = 0.25f;
+    g_batteryDayKey = savedDay;
     NSInteger milli = cfgInt(@"batteryLastMilli", 0);
     long long lastUnix = (long long)cfgInt(@"batteryLastTime", 0);
-    if (milli > 0 && lastUnix >= baseTime && baseTime > 0) {
+    if (milli > 0 && lastUnix > 0) {
         g_batteryLevel = (float)milli / 10000.0f;
         g_batteryLastTick = (CFAbsoluteTime)lastUnix - kCFAbsoluteTimeIntervalSince1970;
     } else {
-        g_batteryLevel = bds_battery_legacy_level(base);
+        g_batteryLevel = g_fakeBatteryBasePct;
         g_batteryLastTick = CFAbsoluteTimeGetCurrent();
     }
     bds_battery_clamp();
@@ -2619,7 +2650,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.07.01）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.07.02）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6380,23 +6411,21 @@ static NSMutableDictionary *BDSRandomBaseValuesForPair(NSDictionary *device,
     values[@"wifiSSID"] = wifi[@"ssid"];
     values[@"wifiBSSID"] = wifi[@"bssid"];
     values[@"diskFreePercent"] = @(BDSRandomDiskFreePercent());
-    // 电池：只有一键基础才换新。总一键会走到这里。
-    // 起始 40~95%，下限在起始下方 15~45 个点（不低于 8%）。
-    // 开着每 1% 用 180~480 秒，关掉每 1% 用 2400~5400 秒。时间从这次点击重算。
+    // 电池：总一键 / 一键基础换当天电量和两档速度。
+    // 当天 40~90%，最低 25%。开着每 1% 用 600~1200 秒，关掉每 1% 用 2400~5400 秒。
     {
-        NSUInteger basePct = 40 + arc4random_uniform(56);
-        NSInteger floorPct = (NSInteger)basePct - (NSInteger)(15 + arc4random_uniform(31));
-        if (floorPct < 8) floorPct = 8;
-        NSInteger activeSp = 180 + (NSInteger)arc4random_uniform(301);
-        NSInteger idleSp = 2400 + (NSInteger)arc4random_uniform(3001);
+        NSInteger basePct = bds_battery_random_day_pct();
+        NSInteger activeSp = bds_battery_random_active_seconds();
+        NSInteger idleSp = bds_battery_random_idle_seconds();
         long long now = (long long)NSDate.date.timeIntervalSince1970;
         values[@"batteryBasePct"] = @(basePct);
-        values[@"batteryFloorPct"] = @(floorPct);
+        values[@"batteryFloorPct"] = @25;
         values[@"batterySecondsPerPct"] = @(activeSp);
         values[@"batteryIdleSecondsPerPct"] = @(idleSp);
         values[@"batteryBaseTime"] = @(now);
-        values[@"batteryLastMilli"] = @((NSInteger)basePct * 100);
+        values[@"batteryLastMilli"] = @(basePct * 100);
         values[@"batteryLastTime"] = @(now);
+        values[@"batteryDayKey"] = bds_battery_today_key();
     }
     values[@"installListOn"] = BDSRandomInstallList();
     return values;
@@ -8589,7 +8618,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.07.01";
+    page.title=@"卐解 12.07.02";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
@@ -9931,10 +9960,10 @@ static NSString *BDSAlignmentSelfCheck(void) {
         NSInteger floor = cfgInt(@"batteryFloorPct", 8);
         NSInteger active = cfgInt(@"batterySecondsPerPct", 0);
         NSInteger idle = cfgInt(@"batteryIdleSecondsPerPct", 0);
-        [advanced appendFormat:@"\n  当前 %ld%%，起始 %ld%%，下限 %ld%%",
+        [advanced appendFormat:@"\n  当前 %ld%%，今天起始 %ld%%，当天下限 %ld%%",
             (long)shown, (long)base, (long)floor];
         if (active > 0 && idle > 0) {
-            [advanced appendFormat:@"\n  从这次一键开始降。开着大约每 %ld 分钟掉 1%%，关掉大约每 %ld 分钟掉 1%%",
+            [advanced appendFormat:@"\n  每天第一次打开重抽电量。开着大约每 %ld 分钟掉 1%%，关掉大约每 %ld 分钟掉 1%%",
                 (long)((active + 30) / 60), (long)((idle + 30) / 60)];
         }
         [advanced appendString:@"\n  充电状态：未充电"];

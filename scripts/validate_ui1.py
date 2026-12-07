@@ -46,7 +46,7 @@ assert 'closeApp' not in manager and 'NSSelectorFromString(@"suspend")' not in m
 assert 'config[@"deviceProfileName"] ?: config[@"hwMachine"]' in manager
 assert 'config[@"targetedDeviceProfileName"] ?: config[@"targetedHwMachine"]' in manager
 assert 'NSString *currentSuffix = @"（当前）"' in manager and 'UIColor.systemRedColor' in manager
-assert 'page.title=@"卐解 12.07.01"' in plugin
+assert 'page.title=@"卐解 12.07.02"' in plugin
 assert 'hw.memsize' in plugin and 'hw.cpufamily' in plugin and 'MGCopyAnswer' in plugin
 assert 'ProductType' in plugin and 'HWModelStr' in plugin and 'kern.osrelease' in plugin
 assert 'BDSAlignmentSelfCheck' in plugin
@@ -92,8 +92,8 @@ assert 'y_mission_withdraw' in blocker and 'c_pv_withdraw' in blocker
 assert 'BDSInstallCashTelemetryBlocking();' in plugin
 assert plugin.count('loadConfig();') >= 3
 assert '0.50' not in release and '触发风控' not in release
-assert 'BDSpoofer_1.8.1_UI1.3_12.07.01.dylib' in build and 'UI1.1.dylib' not in build
-assert 'BDSpooferCraneManager_1.0.3-ui1_12.07.01_RootHide.deb' in build
+assert 'BDSpoofer_1.8.1_UI1.3_12.07.02.dylib' in build and 'UI1.1.dylib' not in build
+assert 'BDSpooferCraneManager_1.0.3-ui1_12.07.02_RootHide.deb' in build
 assert build.count('-Wl,-no_fixup_chains') >= 2
 assert 'cp build-ui1/BDSCraneManager_arm64 "$BDS_APP/BDSCraneManager"' in build
 assert 'lipo -create build-ui1/BDSCraneManager_arm64 build-ui1/BDSCraneManager_arm64e' not in build
@@ -113,7 +113,7 @@ assert 'cfgBool(@"cuidIsolation", NO) || !bds_cuidSlotChildActive(slot) || !orig
 assert 'BDSLoginDeviceDict' in plugin and 'ssologin' in plugin
 assert 'BDSPassEncryptedDi' in plugin and 'deviceInfoForLogin' in plugin
 assert 'BDSPassEnsureDVIF' in plugin and 'bds_my_uname' in plugin and '{"uname"' in plugin
-assert 'self.title = @"卍解 12.07.01"' in manager
+assert 'self.title = @"卍解 12.07.02"' in manager
 assert 'BDS_CRANE_PROBE' in manager and 'BDSCraneChildSurvived' in manager
 assert '[verified isEqualToDictionary:config]' in manager
 assert 'targetedScreenHwMachine' in plugin and 'targetedScreenHwMachine' in manager
@@ -188,7 +188,7 @@ for name in ['bds_my_stat','bds_my_lstat','bds_my_access','bds_my_fopen','bds_my
     assert strip_guards(plugin,name)==strip_guards(base,name),name
 for path in ['bdspoofer_config.plist','CraneManager/Info.plist','CraneManager/BDSCraneManager.entitlements','CraneManager/BDSCraneManager.libSandy.plist']:plistlib.loads((root/path).read_bytes())
 manager_info=plistlib.loads((root/'CraneManager/Info.plist').read_bytes())
-assert manager_info['CFBundleVersion']=='12.07.01' and manager_info['CFBundleShortVersionString']=='1.0.3-12.07.01'
+assert manager_info['CFBundleVersion']=='12.07.02' and manager_info['CFBundleShortVersionString']=='1.0.3-12.07.02'
 assert 'byg.iosios.net.crane-rootless' not in (root/'CraneManager/control').read_text(encoding='utf-8')
 assert 'CPU iPhone OS ' in plugin and 'setCustomUserAgent:' in plugin
 assert 'if (hw.length && f.count > 3) f[3] = hw;' in plugin
@@ -352,15 +352,17 @@ assert 'realTimeZone' in plugin and 'currentTimeZone' in plugin
 assert 'realSSID' in plugin and 'currentSSID' in plugin
 assert 'realLocalIP' in plugin and 'currentLocalIP' in plugin
 
-# 电池：状态固定未充电。开着按使用降，关掉按待机降，只降不升。
+# 电池：状态固定未充电。每天第一次打开抽 40~90%，当天接着降到 25%。
 assert 'static float bds_battery_level(void)' in plugin
 assert 'g_batteryFloor' in plugin and 'g_batterySecondsPerPct' in plugin
 assert 'g_batteryIdleSecondsPerPct' in plugin
 assert 'return 1; // UIDeviceBatteryStateUnplugged' in plugin
-assert 'arc4random_uniform(56)' in plugin, '起始值必须随机'
-assert 'arc4random_uniform(301)' in plugin, '使用速度必须随机'
+assert 'bds_battery_random_day_pct' in plugin
+assert 'arc4random_uniform(51)' in plugin, '当天电量必须随机 40~90'
+assert 'arc4random_uniform(601)' in plugin, '使用速度必须随机 10~20 分钟'
 assert 'arc4random_uniform(3001)' in plugin, '待机速度必须随机'
-assert 'arc4random_uniform(31)' in plugin, '下限跨度必须随机'
+assert 'batteryDayKey' in plugin, '必须按本地日历日记当天'
+assert 'bds_battery_start_new_day' in plugin
 assert 'shouldCharge' not in plugin
 assert 'External Connected' in plugin
 assert 'getInstallList:' in plugin and 'installListOn' in plugin
@@ -372,6 +374,9 @@ assert '探测：已来问' in plugin and '系统问过：' in plugin
 assert '系统询问核对：成功' in plugin and '交给极速' in plugin
 # 旧的“固定 30~85% 且永不变化”逻辑必须已清除
 assert plugin.count('0.30f + (float)(arc4random_uniform(56))') == 0
+assert 'arc4random_uniform(56)' not in plugin, '旧的 40~95 起始已停用'
+assert 'arc4random_uniform(301)' not in plugin, '旧的 3~8 分钟速度已停用'
+assert 'arc4random_uniform(31)' not in plugin, '旧的随机下限跨度已停用'
 # batteryMonitoringEnabled 前置属性必须一起钩
 assert 'new_batteryMonitoringEnabled' in plugin
 assert '@selector(batteryMonitoringEnabled)' in plugin
@@ -380,12 +385,13 @@ assert 'IOPSGetPowerSourceDescription' in plugin
 assert 'CFDictionaryCreateCopy' in plugin, 'IOKit 返回值必须遵守 CF Get 规则'
 # 绝不改成“充电中”
 assert 'UIDeviceBatteryStateCharging' not in plugin
-# 重开 App 不得跳变：基准值必须来自配置，只有一键基础才换新
+# 重开 App 不得跳变：同一天接着降；换天第一次打开才重抽
 assert 'batteryBasePct' in plugin and 'batteryBaseTime' in plugin
 assert 'batteryFloorPct' in plugin and 'batterySecondsPerPct' in plugin
 assert 'batteryIdleSecondsPerPct' in plugin and 'batteryLastMilli' in plugin
 assert 'values[@"batteryBasePct"]' in plugin, '一键基础必须写入电池基准'
 assert '@"batteryBasePct": @0' in plugin, '默认配置需含电池基准键'
+assert '@"batteryFloorPct": @25' in plugin, '当天下限固定 25%'
 assert 'kCFAbsoluteTimeIntervalSince1970' in plugin, '基准时刻需换算成 CFAbsoluteTime'
 assert 'NSDictionary *wifi = BDSRandomWiFiPair();' in manager
 # SSID 必须是“常见形态”，不能用随机乱码；且长度远小于 g_wifiSSID 的 64 字节缓冲。
@@ -450,4 +456,4 @@ sync=function(plugin,'BDSBaiduScreenSyncValues')
 for bad in ['spoofBaiduTargetedModel','spoofBaiduTargetedSystem',
             'spoofBaiduTargetedPush','spoofBaiduTargeted"']:
     assert bad not in sync, bad
-print('PASS UI1.3 12.07.01: orange total random keeps the three separate random buttons, four rare actions are two rows, runtime switch honored by the cash blocker, X/M advanced-random parity, SE2 out of the random pool, boundary-matched dlopen paths, measured C-hook self-check, 9 baseline jailbreak functions unchanged')
+print('PASS UI1.3 12.07.02: orange total random keeps the three separate random buttons, four rare actions are two rows, runtime switch honored by the cash blocker, X/M advanced-random parity, SE2 out of the random pool, boundary-matched dlopen paths, measured C-hook self-check, 9 baseline jailbreak functions unchanged')
