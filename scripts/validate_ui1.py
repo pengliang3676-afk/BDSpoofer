@@ -21,26 +21,35 @@ assert config['bypassJailbreakDetect'] is False  # 10.01.01 起默认关闭
 assert config['spoofScreen'] is False and config['configVersion']==189
 assert config['blockStatCashTelemetry'] is True
 assert 'blockStatCashTelemetry' in policy and 'blockStatCashTelemetry' in plugin
-assert '收益上报：%@' in plugin and '? @"已开启" : @"已关闭"' in plugin
+assert 'blockStatCashTelemetry' in policy and 'blockStatCashTelemetry' in plugin
+assert '阻止金额 / 提现统计上报' in plugin and '阻止金额 / 提现统计上报' in policy
 assert all(config['spoofBaiduTargeted'+x] is False for x in ['', 'System','Model','Screen','UA','Push'])
-for text in ['一键随机整套基础参数','一键随机整套高级参数','一键随机定向指纹参数','反关联项','诊断自检','恢复安全']:assert text in plugin,text
-for text in ['一键随机基础整套设置','一键随机高级整套设置','一键随机定向指纹设置','反关联项','恢复安全']:assert text in manager,text
-for text in ['基础功能：当前功能状态  %@','高级功能：%@','定向指纹：%@','反联增强：%@','已经执行一键随机','尚未执行一键随机','UDID：%@']:
-    assert text in plugin,text
+# 六级 UI 分类与统一入口断言（一、基础 → 六、禁区）
+for tier_id, tier_name in [('basic','基础'),('medium','中级'),('advanced','高级'),
+                           ('king','王级'),('god','神级'),('forbidden','禁区')]:
+    assert f'@"id": @"{tier_id}"' in policy and f'@"name": @"{tier_name}"' in policy, (tier_id, tier_name)
+for text in ['BDSTierDefinitions','BDSTierSummaryLine','BDSTierBadgeText','values[@"bypassJailbreakDetect"]=@NO;']:
+    assert text in policy, text
+for text in ['单独随机整套基础参数','单独随机高级身份','定向指纹细项与单选随机','进入设备标识(CUID) 五子项页','BDSBuildSixTierSelfTestReport','UDID：%@']:
+    assert text in plugin, text
+for text in ['单独随机基础参数','单独随机高级身份','定向指纹细项与单选随机','进入设备标识(CUID) 五子项页','恢复安全','BDSTierDetailPage']:
+    assert text in manager, text
 assert '百度身份参数 · 系统硬件参数 · 防越狱检测' not in plugin
 assert '已开启（%lu 项）' not in plugin
 assert 'cfgStr(@"deviceProfileName", cfgStr(@"hwMachine", @"未设置"))' in plugin
-assert 'cfgStr(@"targetedDeviceProfileName", cfgStr(@"targetedHwMachine", @"未设置"))' in plugin
+assert 'cfgStr(@"targetedScreenHwMachine", @"未写")' in plugin
 settings_ui=(root/'Shared/BDSSettingsUI.h').read_text(encoding='utf-8')
-assert 'usesCompactActionRow' in settings_ui and 'UIStackViewDistributionFillEqually' in settings_ui
+assert 'BDSTierDetailPage' in settings_ui and 'BDSSelfTestPage' in settings_ui
 assert 'BDSCuidPage' in settings_ui and 'BDSCuidChildEnabled' in settings_ui, 'X 必须有 CUID 子开关页面'
 assert 'i==5 ? UIColor.systemRedColor' not in settings_ui
-assert 'CGRectMake(0,0,width,8)' in manager and 'CGRectMake(0,0,width,100)' not in manager
-assert 'CGRectMake(0,0,width,400)' in manager and 'layoutFooterButtons' in manager
-assert '总一键随机' in manager and 'viewWithTag:1007' in manager
+# 插件顶部右上角按钮顺序：左「参数」、右「上滑」
+assert settings_ui.index('setTitle:@"参数"') < settings_ui.index('setTitle:@"上滑"'), '右上角按钮必须左参数右上滑'
+assert 'CGRectMake(0, 0, width, 8)' in manager and 'CGRectMake(0,0,width,100)' not in manager
+assert 'layoutFooterButtons' in manager and 'BDSOrangeTotalColor()' in manager
+assert '总一键随机' in manager and 'BDSBuildTierEntryCell' in manager
 assert 'config[@"cuidIsolation"] = @YES' in manager and 'config[@"cuidOff112404"] = @YES' in manager
 assert 'config[@"localIP"] = BDSRandomPrivateIPv4();' in manager
-assert 'viewWithTag:1003' in manager and 'viewWithTag:1004' in manager and 'viewWithTag:1005' in manager and 'viewWithTag:1006' in manager
+assert 'viewWithTag:1004' in manager and 'viewWithTag:1005' in manager
 assert '清除推送编号' in manager and '设备标识(CUID)' in manager and 'showCuidSettings' in manager
 assert 'closeApp' not in manager and 'NSSelectorFromString(@"suspend")' not in manager
 assert 'config[@"deviceProfileName"] ?: config[@"hwMachine"]' in manager
@@ -55,12 +64,12 @@ assert 'UIWindow *window = BDSMainWindow();' in plugin and 'overlay.hidden = YES
 assert 'BDSCaptureScreen();' in plugin and 'creationRequestForAssetFromImage:' in plugin
 assert 'UIPasteboard.generalPasteboard.image' not in plugin and 'placeholderForCreatedAsset' not in plugin and 'BDSShotDelete' not in plugin and 'userTrashAssets:' not in plugin
 assert 'page.captureScreen' in plugin
-assert '总一键随机' in plugin and 'colorWithRed:0.92 green:0.42 blue:0.02' in plugin
-assert '@[@4,@5],@[@6,@7]' in plugin, '四个少用按钮排成两行'
-assert 'page.rowGroups=@[@[@0],@[@1],@[@2],@[@3],@[@4,@5],@[@6,@7],@[@8]];' in plugin
-assert 'if(i==0) [self randomizeAllProfile];' in plugin
-assert 'if(i==1) [self randomizeBasicProfile];' in plugin and 'if(i==2) [self randomizeAdvancedProfile];' in plugin
-assert 'if(i==7) { [self showCuidSettings]; return; }' in plugin, '极速自己的面板必须能打开设备标识'
+assert '总一键随机' in settings_ui and 'colorWithRed:0.92 green:0.42 blue:0.02' in settings_ui
+assert 'page.runAllRandom =' in plugin and '[weakSelf randomizeAllProfile];' in plugin
+assert 'page.openTier =' in plugin and '[weakSelf showTierDetail:tier];' in plugin
+assert 'page.openSelfTest =' in plugin and '[weakSelf showSelfTest];' in plugin
+assert 'page.restoreSafe =' in plugin and 'BDSSafeSwitchValues()' in plugin
+assert '[weakSelf showCuidSettings];' in plugin, '极速自己的面板必须能打开设备标识'
 assert 'setTitle:@"上滑"' in settings_ui and 'setTitle:@"参数"' in settings_ui
 assert 'toggleSwipe' in plugin and 'BDSSwipeSetEnabled' in plugin and 'openSwipeParams' in plugin
 assert 'kBDSSwipeMinSeconds = 125' in plugin and 'kBDSBackMinSeconds = 420' in plugin
@@ -69,13 +78,13 @@ assert '返回发现在主页就点击视频标签' in settings_ui
 assert '-DBDS_MANAGER_BUILD=1' in build and '#if !BDS_MANAGER_BUILD' in settings_ui
 assert 'g_bdsMoveOn' in plugin and 'g_bdsBackOn' in plugin and 'g_bdsTapOn' in plugin
 assert 'cfgBool(@"autoSwipe", NO)' in plugin
-assert '@"恢复安全",@"设备标识",@"关闭"' in plugin
+assert 'setTitle:@"恢复安全"' in settings_ui and 'setTitle:@"诊断自检  ›"' in settings_ui
 assert 'values[@"autoSwipe"]=@NO' not in policy
 assert 'didRandomize%@%@' in policy
 for text in ['BDSMarkRandomModeRun','BDSRandomModeWasRun','BDSConfigForPersistentStorage']:
     assert text in plugin+manager+policy,text
 assert 'BDSCleanContainerDisplayName' in manager and '（默认）' in manager
-assert 'numberOfLines = 3' in manager and 'sideInset=18.0' in manager
+assert 'numberOfLines = 3' in manager and 'sideInset = 18.0' in manager
 targeted_values=['targetedDeviceProfileName','targetedSystemVersion','targetedSystemBuild','targetedHwMachine','targetedHwModel','targetedScreenHwMachine','targetedScreenWidth','targetedScreenHeight','targetedScreenScale','targetedNativeScreenWidth','targetedNativeScreenHeight','targetedUASystemVersion','targetedUASystemBuild','targetedPushDeviceProfileName','targetedPushHwMachine','targetedPushHwModel','targetedGeneratedAt']
 sparse=dict(config)
 for key in targeted_values:sparse.pop(key,None)
@@ -443,8 +452,8 @@ for key in ['@"targetedSystemVersion"','@"targetedUASystemVersion"',
             '@"targetedSystemBuild"','@"targetedUASystemBuild"']:
     assert key in plugin,key
     assert key in manager,key
-# 同步的必须是这几个键 + 只打开定向屏幕这一个子开关
-for key in ['@"targetedScreenWidth"','@"targetedScreenHeight"','@"targetedScreenScale"',
+# 同步的必须是这几个键（含 targetedScreenHwMachine 灵动岛高度修复）+ 只打开定向屏幕和 UA 子开关
+for key in ['@"targetedScreenHwMachine": machine','@"targetedScreenWidth"','@"targetedScreenHeight"','@"targetedScreenScale"',
             '@"targetedNativeScreenWidth"','@"targetedNativeScreenHeight"',
             '@"spoofBaiduTargetedScreen": @YES','@"spoofBaiduTargetedUA": @YES']:
     assert key in plugin,key

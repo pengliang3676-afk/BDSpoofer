@@ -1,8 +1,20 @@
 //
 //  BDSpoofer.m
-//  百度极速版设备信息虚拟化插件
-//  注入方式：TrollFools
-//  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
+//  百度极速版设备信息虚拟化插件（注入插件 M）
+//  注入方式：TrollFools（不依赖 Substrate/ElleKit，使用 ObjC runtime + fishhook）
+//  --------------------------------------------------------------------------
+//  文件目录（与六级 UI / 六级自检完全对齐）：
+//    【零、基础框架】原子操作、配置读写与迁移、诊断计数、Hook 工具、fishhook、容器 UDID
+//    【一、基础】    UIDevice / NSProcessInfo / NSLocale / NSTimeZone / 运营商 / UIScreen / 磁盘
+//    【二、中级】    电池电量 / IOKit 电源 / Wi-Fi / 本地 IP / 代理隐藏 / 已装 App 名单
+//    【三、高级】    sysctl / CPU / 硬件对齐 / statfs / dlopen / 剪贴板 / 定位 / iCloud / 隐私权限
+//    【四、王级】    IDFA / 百度 SDK(IDFV) / 百度定向指纹(含灵动岛/UA) / Passport 登录建档
+//    【五、神级】    CUID 五件套容器隔离 / 拦截启动时间上报 / 阻止金额提现统计上报
+//    【六、禁区】    越狱路径与绕过(C/dyld/ObjC/Bundle) / Keychain / App Group / Cookie / 自定义 UA
+//    【七、辅助工具】悬浮球独立窗口 / 播放页自动上滑 / 机型池套用
+//    【八、六级 UI】 插件主面板 / 六级开关详情 / 统一六级可视化自检 / 只读 CUID 明文探针
+//    【九、入口构造】constructor 启动装配（只装已开启模块的钩子，禁区关闭零挂钩）
+//  --------------------------------------------------------------------------
 //
 //  12.07.02：电量改成按天刷新。每天第一次打开在 40%~90% 抽一次，当天接着掉到 25%。
 //    开着每掉 1% 用 10~20 分钟，关掉仍用 40~90 分钟。两档速度仍由总一键定。
@@ -254,12 +266,12 @@ typedef CFDictionaryRef (*IOPSDescFn)(CFTypeRef, CFTypeRef);
 #import <math.h>
 #import "Shared/BDSSettingsUI.h"
 
-#pragma mark - 原子操作
+#pragma mark - 【零、基础框架】原子操作
 
 #define BDS_ATOMIC_SET(var, val) __atomic_store_n(&(var), (val), __ATOMIC_RELEASE)
 #define BDS_ATOMIC_GET(var) __atomic_load_n(&(var), __ATOMIC_ACQUIRE)
 
-#pragma mark - 配置
+#pragma mark - 【零、基础框架】配置读写、默认值与版本迁移
 
 static NSDictionary *g_config = nil;
 
@@ -1008,7 +1020,7 @@ static BOOL saveConfigValues(NSDictionary *values) {
     return saveConfigValuesRemoving(values, nil);
 }
 
-#pragma mark - 1.7.1 只读诊断计数
+#pragma mark - 【零、基础框架】只读诊断计数（按模块统计命中/放行/改写/拦截）
 
 typedef NS_ENUM(int, BDSDiagState) {
     BDSDiagStateNever = 0,
@@ -1110,7 +1122,7 @@ static void bds_diag_reset_all(void) {
     BDSSwipeResetLog();
 }
 
-#pragma mark - Hook 工具
+#pragma mark - 【零、基础框架】ObjC Runtime Hook 工具
 
 static void hookInst(Class cls, SEL sel, IMP newImp, IMP *oldImp) {
     if (!cls) return;
@@ -1130,7 +1142,7 @@ static void hookClass(Class cls, SEL sel, IMP newImp, IMP *oldImp) {
     }
 }
 
-#pragma mark - 拦截启动时间上报（百度极速 BBALaunchDeviceInfoDBHelper）
+#pragma mark - 【五、神级】拦截启动时间上报（百度极速 BBALaunchDeviceInfoDBHelper）
 // 7.17.0 已从二进制确认签名：
 //   selectRecentLaunchTimeLimit:  types=@24@0:8q16  → 返回 NSArray，参数 long long
 //   selectAllLaunchTime            types=@16@0:8     → 返回 NSArray，无参
@@ -1163,7 +1175,7 @@ static void BDSInstallLaunchTimeBlocking(void) {
     });
 }
 
-#pragma mark - fishhook（内嵌，GOT 符号重绑定）
+#pragma mark - 【零、基础框架】fishhook（内嵌，GOT 符号重绑定）
 // fishhook 通过修改各 image 的 __la_symbol_ptr / __nl_symbol_ptr 中的指针来 hook C 函数。
 // 原始地址保存在 rebinding.replaced 中，直接指向 libSystem 真实实现，
 // 调用原始函数不经过 GOT，因此结构上不可能出现 DYLD_INTERPOSE + dlsym 的递归问题。
@@ -1388,7 +1400,7 @@ static int bds_rebind_symbols(struct bds_rebinding rebindings[], size_t nel) {
     return retval;
 }
 
-#pragma mark - 统一越狱路径表（C 数组）
+#pragma mark - 【六、禁区】统一越狱路径表（C 数组，默认不启用）
 
 static const char *bds_jailbreak_path_strings[] = {
     "/Applications/Cydia.app",
@@ -1442,7 +1454,7 @@ static int bds_c_is_jailbreak_path(const char *path) {
     return 0;
 }
 
-#pragma mark - UIDevice Hook
+#pragma mark - 【一、基础】UIDevice 机型与系统版本 Hook
 
 static IMP orig_systemVersion = NULL;
 static NSString *new_systemVersion(id self, SEL _cmd) {
@@ -1494,7 +1506,7 @@ static NSString *new_systemName(id self, SEL _cmd) {
     return @"iOS";
 }
 
-#pragma mark - 电池电量伪装
+#pragma mark - 【二、中级】电池电量与未充电状态伪装
 //
 // 状态固定未充电。每天第一次打开在 40%~90% 抽一次，当天第 2/3/4 次接着往下掉。
 // 当天最低停在 25%。开着每掉 1% 用 10~20 分钟，关掉或挂起每掉 1% 用 40~90 分钟。
@@ -1775,7 +1787,7 @@ static NSUUID *new_identifierForVendor(id self, SEL _cmd) {
     return nil;
 }
 
-#pragma mark - ASIdentifierManager Hook
+#pragma mark - 【四、王级】ASIdentifierManager（广告标识 IDFA / ATT）Hook
 
 static IMP orig_advertisingIdentifier = NULL;
 
@@ -1819,7 +1831,7 @@ static NSUUID *new_advertisingIdentifier(id self, SEL _cmd) {
 
 // ATT 和“广告跟踪已开启”保持系统真实状态，不再 hook。
 
-#pragma mark - NSProcessInfo Hook
+#pragma mark - 【一、基础】NSProcessInfo 主机名与内存参数 Hook
 
 static IMP orig_operatingSystemVersionString = NULL;
 static NSString *new_operatingSystemVersionString(id self, SEL _cmd) {
@@ -1898,7 +1910,7 @@ static NSTimeInterval new_systemUptime(id self, SEL _cmd) {
     return real + g_uptimeAddOffset;
 }
 
-#pragma mark - NSLocale Hook
+#pragma mark - 【一、基础】NSLocale 语言地区 Hook
 
 static IMP orig_localeIdentifier = NULL;
 static NSString *new_localeIdentifier(id self, SEL _cmd) {
@@ -1910,7 +1922,7 @@ static NSString *new_localeIdentifier(id self, SEL _cmd) {
     return cfgStr(@"localeIdentifier", @"zh_CN");
 }
 
-#pragma mark - NSTimeZone Hook
+#pragma mark - 【一、基础】NSTimeZone 时区 Hook（固定 Asia/Shanghai）
 //
 // 之前完全没有处理时区：地区伪装了，时区还是真机的，两者会矛盾
 // （例如自称某国用户，时区却仍是东八区）。
@@ -1971,7 +1983,7 @@ static NSTimeZone *new_defaultTimeZone(id self, SEL _cmd) {
     return tg_fake_timezone();
 }
 
-#pragma mark - CTTelephonyNetworkInfo / CTCarrier Hook
+#pragma mark - 【一、基础】CTTelephonyNetworkInfo / CTCarrier 运营商与蜂窝制式 Hook
 
 // 运营商跟这张卡走。状态栏是联通，接口也报联通，不再另抽移动或电信。
 static IMP orig_subscriberCellularProvider = NULL;
@@ -2106,7 +2118,7 @@ static NSDictionary *new_serviceCurrentRadioAccessTechnology(id self, SEL _cmd) 
     return @{@"0000000100000001": bds_filled_radio_tech()};
 }
 
-#pragma mark - UIScreen Hook
+#pragma mark - 【一、基础】UIScreen 屏幕参数 Hook（全局默认关，避免缩放真机界面）
 
 static IMP orig_bounds = NULL;
 static CGRect new_bounds(id self, SEL _cmd) {
@@ -2156,7 +2168,7 @@ static long long bds_disk_free_bytes(long long diskSize) {
     return diskSize * (long long)pct / 100;
 }
 
-#pragma mark - NSFileManager Hook（磁盘大小）
+#pragma mark - 【一、基础】NSFileManager 磁盘总容量 Hook
 
 static IMP orig_attributesOfFileSystemForPath = NULL;
 static NSDictionary *new_attributesOfFileSystemForPath(id self, SEL _cmd, id path, NSError **error) {
@@ -2176,7 +2188,7 @@ static NSDictionary *new_attributesOfFileSystemForPath(id self, SEL _cmd, id pat
     return m;
 }
 
-#pragma mark - 百度 SDK Hook
+#pragma mark - 【四、王级】百度 SDK 身份 Hook
 
 static NSRecursiveLock *g_baiduLock = nil;
 static NSMutableDictionary<NSString *, NSValue *> *g_baiduOrigImps = nil;
@@ -2184,7 +2196,7 @@ static NSMutableSet<NSString *> *g_baiduHookedKeys = nil;
 // impKey(ClassName.selector.C/I) -> 锁定槽位（cuid/iid/mtjNewCuid/ppaCuid/utdid/...）
 static NSMutableDictionary<NSString *, NSString *> *g_baiduSlotForImp = nil;
 
-#pragma mark - 百度 CUID 容器隔离（v10.27.04）
+#pragma mark - 【五、神级】百度 CUID 五件套容器隔离（v10.27.04）
 //
 // 根因：真正的主 CUID 是 51 位、存于共享钥匙串 key com.baidu.baidumobile.mainCUID
 // （access group B83JBVZ6M5.com.baidu.baidumobile.cuid）。7.17.0 里所有 delete CUID
@@ -2763,7 +2775,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.07.02）=========="];
+    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.07.02）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -2943,7 +2955,7 @@ static void installBaiduSDKHooks(void) {
     _dyld_register_func_for_add_image(bds_dyld_add_image_cb);
 }
 
-#pragma mark - 百度定向指纹 Hook（v1.9.0，P1 修复版）
+#pragma mark - 【四、王级】百度定向指纹 Hook（屏幕 / 灵动岛 / UA / 系统 / 机型 / Push）
 // 只改探针 BDDiag2 已确认真实签名的“百度自有设备指纹出口”，UIKit(UIScreen 等)全部放行真值。
 // 每个方法安装前都用 method_getTypeEncoding 验签：返回类型/参数个数/参数类型不符则跳过，绝不强 hook。
 // 类方法走 metaclass；继承自父类的方法先 class_addMethod 落地本类再替换，避免改到父类。
@@ -3606,7 +3618,7 @@ static void tg_schedule_retry(void) {
     });
 }
 
-#pragma mark - Passport 登录设备建档（9.22-05）
+#pragma mark - 【四、王级】Passport 登录设备建档 Hook
 // 9.22-02 点登录闪退：extraQueryParams / loadLoginWithType 未验签，且 dyld 回调里
 // objc_copyClassList 会在登录框架刚加载时扫完全部类。本版只改 NSURLSession 发出的
 // ssologin / 短信建档 URL，SAPI 只 hook 已核实编码的机型出口。不改 UA。
@@ -4065,7 +4077,7 @@ static void bds_pass_schedule_retry(void) {
     });
 }
 
-#pragma mark - sysctlbyname Hook（fishhook，纯 C）
+#pragma mark - 【三、高级】sysctlbyname / CPU / 硬件与内核对齐 Hook（fishhook，纯 C）
 
 
 static int bds_my_sysctlbyname(const char *name, void *oldp, size_t *oldlenp,
@@ -4220,7 +4232,7 @@ static int bds_my_uname(struct utsname *buf) {
     return r;
 }
 
-#pragma mark - 容器 UDID
+#pragma mark - 【零、基础框架】容器 UDID 标识
 // 百度自己生成的 UDID 在全机共享钥匙串里。新容器也会读到旧的。
 // 每个容器把自己的一串记在 Documents/bds_container_udid.txt。
 // 已经用过的容器沿用它本地已有的值；空容器才新生成。读取都返回这一串，写入不落进共享钥匙串。
@@ -4428,7 +4440,7 @@ static void BDSInstallContainerUDID(void) {
     });
 }
 
-#pragma mark - Keychain Hook（fishhook）
+#pragma mark - 【六、禁区】Keychain 拦截 Hook（默认关，高风险）
 
 static BOOL bds_keychainValueContainsBaidu(id value) {
     if (![value isKindOfClass:NSString.class]) return NO;
@@ -4472,7 +4484,7 @@ static OSStatus bds_my_SecItemCopyMatching(CFDictionaryRef query, CFTypeRef *res
     return orig_SecItemCopyMatching ? orig_SecItemCopyMatching(query, result) : errSecUnimplemented;
 }
 
-#pragma mark - User-Agent Hook
+#pragma mark - 【六、禁区】自定义 User-Agent Hook（默认关，高风险）
 
 static NSString *BDSRewriteWebOSToken(NSString *ua) {
     if (![ua isKindOfClass:NSString.class] || !ua.length) return ua;
@@ -4554,7 +4566,7 @@ static void new_nsmurl_addValue(id self, SEL _cmd, NSString *value, NSString *fi
     if (orig_nsmurl_addValue) ((AddValueIMP)orig_nsmurl_addValue)(self, _cmd, value, field);
 }
 
-#pragma mark - B: dyld 镜像名过滤（fishhook，纯 C）
+#pragma mark - 【六、禁区】dyld 镜像名过滤（防越狱检测子项，默认关）
 
 static const char *(*orig_dyld_get_image_name)(uint32_t);
 
@@ -4603,7 +4615,7 @@ static const char *bds_my_dyld_get_image_name(uint32_t image_index) {
     return name;
 }
 
-#pragma mark - C: C 函数级文件检测 hook（fishhook）
+#pragma mark - 【六、禁区】C 函数级文件越狱检测 Hook（防越狱检测子项，默认关）
 // arm64 iOS 上 struct stat 已使用 64 位 inode（__DARWIN_ONLY_64_BIT_INO_T=1），
 // stat64/struct stat64 不公开，因此不 hook stat64。
 
@@ -4673,7 +4685,7 @@ static DIR *bds_my_opendir(const char *path) {
     return orig_opendir(path);
 }
 
-#pragma mark - 越狱检测绕过（ObjC 层）
+#pragma mark - 【六、禁区】ObjC 层越狱检测绕过（防越狱检测子项，默认关）
 
 static NSArray<NSString *> *bds_jailbreakSchemes(void) {
     static NSArray *schemes;
@@ -4727,7 +4739,7 @@ static BOOL new_fileExistsAtPathIsDir(id self, SEL _cmd, NSString *path, BOOL *i
     return NO;
 }
 
-#pragma mark - 广告询问的已装 App
+#pragma mark - 【二、中级】已装 App 名单与广告/探测回答 Hook
 //
 // 系统用 canOpenURL 问已装 App 时，按本容器名单回答。
 // 微信、支付宝固定报已安装。其余主流 App 在一键基础时抽一半多，写进配置。
@@ -5169,7 +5181,7 @@ static void bds_probe_hook(void) {
     }
 }
 
-#pragma mark - D: NSBundle 遍历过滤
+#pragma mark - 【六、禁区】NSBundle 遍历过滤（防越狱检测子项，默认关）
 
 static IMP orig_allFrameworks = NULL;
 static NSArray *new_allFrameworks(id self, SEL _cmd) {
@@ -5228,7 +5240,7 @@ static NSArray *new_loadedBundles(id self, SEL _cmd) {
     return filtered;
 }
 
-#pragma mark - P3: App Group 共享容器隔离
+#pragma mark - 【六、禁区】App Group 共享容器隔离（默认关，高风险）
 
 static IMP orig_containerURL = NULL;
 static NSURL *new_containerURL(id self, SEL _cmd, NSString *groupIdentifier) {
@@ -5243,7 +5255,7 @@ static NSURL *new_containerURL(id self, SEL _cmd, NSString *groupIdentifier) {
     return nil;
 }
 
-#pragma mark - P4: 剪贴板保护
+#pragma mark - 【三、高级】剪贴板保护（后台静默读取返回空）
 
 static BOOL bds_shouldBlockPasteboardRead(id pasteboard) {
     if (!cfgBool(@"spoofPasteboard", NO)) return NO;
@@ -5301,7 +5313,7 @@ static NSArray *new_pb_items(id self, SEL _cmd) {
     return @[];
 }
 
-#pragma mark - P7: 定位保护
+#pragma mark - 【三、高级】定位保护（返回未开启定位与拒绝授权）
 
 static IMP orig_clm_locationServicesEnabled_class = NULL;
 static BOOL new_clm_locationServicesEnabled_class(id self, SEL _cmd) {
@@ -5353,7 +5365,7 @@ static CLLocation *new_clm_location(id self, SEL _cmd) {
     return nil;
 }
 
-#pragma mark - Q3: iCloud 容器隔离
+#pragma mark - 【三、高级】iCloud（Ubiquity）容器隔离
 
 static IMP orig_ubiquityContainerURL = NULL;
 static NSURL *new_ubiquityContainerURL(id self, SEL _cmd, NSString *containerID) {
@@ -5372,7 +5384,7 @@ static NSURL *new_ubiquityContainerURL(id self, SEL _cmd, NSString *containerID)
     return nil;
 }
 
-#pragma mark - Q4: 通讯录/日历权限返回拒绝
+#pragma mark - 【三、高级】通讯录与日历隐私权限保护
 
 static IMP orig_cn_authorizationStatus = NULL;
 static NSInteger new_cn_authorizationStatus(id self, SEL _cmd, NSInteger entityType) {
@@ -5431,7 +5443,7 @@ static void new_ek_requestAccess(id self, SEL _cmd, NSInteger entityType, void (
     if (orig_ek_requestAccess) ((EKRequestIMP)orig_ek_requestAccess)(self, _cmd, entityType, completionHandler);
 }
 
-#pragma mark - Q5: WebKit Cookie 过滤
+#pragma mark - 【六、禁区】WebKit Cookie 过滤（默认关，高风险）
 // 覆盖范围说明：
 // getAllCookies: — 拦截 App 主动读取 Cookie
 // requestHeaderFieldsWithCookies: — 拦截 NSURLSession/NSURLRequest 生成 Cookie 头
@@ -5555,7 +5567,7 @@ static NSArray<NSHTTPCookie *> *new_cookieSetCookies(id self, SEL _cmd, NSDictio
     return filtered;
 }
 
-#pragma mark - P1: WiFi SSID/BSSID Hook（fishhook）
+#pragma mark - 【二、中级】Wi-Fi SSID / BSSID Hook（fishhook）
 
 static CFDictionaryRef (*orig_CNCopyCurrentNetworkInfo)(CFStringRef);
 static int (*orig_getifaddrs)(struct ifaddrs **);
@@ -5613,7 +5625,7 @@ static CFDictionaryRef bds_my_CNCopyCurrentNetworkInfo(CFStringRef interfaceName
     return NULL;
 }
 
-#pragma mark - P2: 本地 IP Hook（fishhook）
+#pragma mark - 【二、中级】本地内网 IP Hook（getifaddrs / getsockname）
 
 // 把秒数格式化成"X 天 Y 小时"，用于自检面板显示运行时长
 static NSString *bds_format_duration(NSTimeInterval seconds) {
@@ -5756,7 +5768,7 @@ static NSString *bds_current_lan_ip(void) {
     return @"(无地址)";
 }
 
-#pragma mark - IOKit 电源接口（电池的另一条读取路径）
+#pragma mark - 【二、中级】IOKit 电源接口（电池电量第二路径）
 //
 // 部分代码不走 UIDevice.batteryLevel，而是直接问 IOKit 要电源信息。
 // 只改 UIDevice 而不改这里，会出现“两条路报不同电量”的矛盾，比不改还可疑。
@@ -5793,7 +5805,7 @@ static CFDictionaryRef bds_my_IOPSGetPowerSourceDescription(CFTypeRef blob, CFTy
     return CFAutorelease(out);
 }
 
-#pragma mark - P8: 代理/VPN 检测绕过（fishhook）
+#pragma mark - 【二、中级】代理 / VPN 检测隐藏（默认常开）
 static CFDictionaryRef (*orig_CFNetworkCopySystemProxySettings)(void);
 static CFDictionaryRef (*orig_SCDynamicStoreCopyProxies)(SCDynamicStoreRef);
 
@@ -5864,7 +5876,7 @@ static void bds_my_nw_path_enumerate_interfaces(void *path, bds_nw_enum_block bl
     });
 }
 
-#pragma mark - Q1: statfs/statvfs 磁盘剩余空间 Hook（fishhook）
+#pragma mark - 【三、高级】statfs / statvfs 磁盘剩余空间 Hook（C 层）
 
 static int (*orig_statfs)(const char *, struct statfs *);
 static int (*orig_statvfs)(const char *, struct statvfs *);
@@ -5912,7 +5924,7 @@ static int bds_my_statvfs(const char *path, struct statvfs *buf) {
     return result;
 }
 
-#pragma mark - Q2: dlopen 反检测（fishhook）
+#pragma mark - 【三、高级】dlopen 反越狱动态库探测 Hook
 
 static void *(*orig_dlopen)(const char *, int);
 static int (*orig_dlopen_preflight)(const char *);
@@ -5964,7 +5976,7 @@ static int bds_my_dlopen_preflight(const char *path) {
     return 0;
 }
 
-#pragma mark - C 函数 hook 安装（fishhook）
+#pragma mark - 【零、基础框架】C 函数统一安装入口（fishhook，仅绑定已开项）
 
 static CFTypeRef (*orig_MGCopyAnswer)(CFStringRef) = NULL;
 static CFTypeRef (*orig_MGCopyAnswerWithError)(CFStringRef, int *) = NULL;
@@ -6037,7 +6049,7 @@ static void installCHooks(void) {
     bds_rebind_symbols(rebindings, sizeof(rebindings) / sizeof(rebindings[0]));
 }
 
-#pragma mark - 悬浮配置入口
+#pragma mark - 【七、辅助工具】悬浮配置入口与控制中心接口
 
 static const void *BDSButtonKey = &BDSButtonKey;
 static const CGFloat BDSButtonFullSize = 42.0;
@@ -6060,6 +6072,8 @@ static const NSTimeInterval BDSButtonCollapseDelay = 10.0;
 - (void)showDevicePoolPicker;
 - (void)applyChosenDeviceProfile:(NSDictionary *)device;
 - (void)showOptionalSwitches;
+- (void)showTierDetail:(NSDictionary *)tier;
+- (void)showCuidSettings;
 - (void)showAssociationSettings;
 - (void)closeSettingsPage;
 - (void)showOptionalEditors;
@@ -6100,7 +6114,7 @@ static UIWindow *BDSMainWindow(void) {
     return fallback;
 }
 
-#pragma mark - 悬浮球独立 overlay window（高层级压过开屏广告/弹窗，触摸穿透）
+#pragma mark - 【七、辅助工具】悬浮球独立 Overlay Window（置顶防遮挡，触摸穿透）
 
 // 只有命中悬浮球本身才响应，空白区域全部穿透给下层 App。
 @interface BDSPassthroughView : UIView
@@ -6491,7 +6505,10 @@ static NSDictionary *BDSBaiduScreenSyncValues(NSDictionary *device) {
         ? device[@"nativeWidth"] : @(w.integerValue * scale.integerValue);
     NSNumber *nh = [device[@"nativeHeight"] isKindOfClass:NSNumber.class]
         ? device[@"nativeHeight"] : @(h.integerValue * scale.integerValue);
+    NSString *machine = [device[@"machine"] isKindOfClass:NSString.class] && [device[@"machine"] length]
+        ? device[@"machine"] : @"iPhone14,6";
     return @{
+        @"targetedScreenHwMachine": machine,
         @"targetedScreenWidth": w,
         @"targetedScreenHeight": h,
         @"targetedScreenScale": scale,
@@ -6662,49 +6679,28 @@ static NSString *BDSRandomRunText(NSString *mode) {
 }
 
 static NSString *BDSConfigLead(void) {
-    return [NSString stringWithFormat:@"基础功能：当前功能状态  %@\n%@ · iOS %@ · %@",
-        cfgBool(@"enabled", NO) ? @"已开启" : @"已关闭",
-        cfgStr(@"deviceProfileName", cfgStr(@"hwMachine", @"未设置")), cfgStr(@"systemVersion", @"未设置"),
-        BDSRandomRunText(@"basic")];
+    NSString *model = cfgStr(@"deviceProfileName", cfgStr(@"hwMachine", @"未设置"));
+    NSString *ver = cfgStr(@"systemVersion", @"未设置");
+    if (!cfgBool(@"enabled", NO)) {
+        return [NSString stringWithFormat:@"%@ · iOS %@（已关）", model, ver];
+    }
+    return [NSString stringWithFormat:@"%@ · iOS %@", model, ver];
 }
 
 static NSString *BDSConfigRest(void) {
-    NSMutableString *summary = [NSMutableString string];
-    NSArray<NSString *> *advancedKeys = @[@"spoofBaiduSDK", @"spoofSysctl", @"bypassJailbreakDetect"];
-    BOOL advancedEnabled = NO;
-    for (NSString *key in advancedKeys) if (cfgBool(key, NO)) { advancedEnabled = YES; break; }
-    [summary appendFormat:@"高级功能：%@",
-        advancedEnabled ? @"已开启" : @"已关闭"];
-    [summary appendFormat:@"\n%@",
-        BDSRandomModeWasRun(g_config, @"advanced") ? @"已经执行一键随机" : @"尚未执行一键随机"];
-
-    BOOL targetedWasRun = BDSRandomModeWasRun(g_config, @"targeted");
-    [summary appendFormat:@"\n\n定向指纹：%@",
-        cfgBool(@"spoofBaiduTargeted", NO) ? @"已开启" : @"已关闭"];
-    if (targetedWasRun) {
-        [summary appendFormat:@"\n%@ · iOS %@ · 已执行一键随机",
-            cfgStr(@"targetedDeviceProfileName", cfgStr(@"targetedHwMachine", @"未设置")),
-            cfgStr(@"targetedSystemVersion", @"未设置")];
-    } else {
-        [summary appendString:@"\n尚未执行一键随机"];
-    }
-
-    NSUInteger associationEnabled = 0;
-    NSArray<NSDictionary *> *associationItems = BDSSettingGroups()[2];
-    for (NSDictionary *item in associationItems) {
-        if (![item[@"off"] boolValue] && cfgBool(item[@"key"], NO)) associationEnabled++;
-    }
-    [summary appendFormat:@"\n\n反联增强：%@\n收益上报：%@",
-        associationEnabled ? @"已开启" : @"已关闭",
-        cfgBool(@"blockStatCashTelemetry", YES) ? @"已开启" : @"已关闭"];
-    return summary;
+    NSString *ip = cfgStr(@"localIP", @"");
+    NSString *ipText = ip.length ? ip : @"未抽 IP";
+    NSString *batText = cfgBool(@"spoofBattery", NO)
+        ? [NSString stringWithFormat:@"电量 %ld%%", (long)lroundf(bds_battery_level() * 100.0f)]
+        : @"电量真机";
+    return [NSString stringWithFormat:@"IP %@ · %@ · 12.07.02", ipText, batText];
 }
 
 static NSString *BDSConfigSummary(void) {
     return [[BDSConfigLead() stringByAppendingString:@"\n\n"] stringByAppendingString:BDSConfigRest()];
 }
 
-#pragma mark - 设备标识只读实测（抓真实 CUID 结构，不 hook、不改任何值）
+#pragma mark - 【八、六级 UI】设备标识只读明文探针（神级专项，不改值）
 
 // 写/删/动作类方法黑名单：只按「方法名前缀」判断，避免 contains 误伤
 // cuidFromStorage（含 store）、cuidAddingPercentEscapes（含 add）这类只读 getter。
@@ -6842,7 +6838,7 @@ static void bds_probe_enum_instance_methods(NSMutableString *out, NSString *cls,
 
 // The system alert title reserves a large bottom inset.  Use a compact custom
 // header so all five lines remain unchanged while the first action moves up.
-#pragma mark - 播放页自动滑屏（12.2.07 测试间隔）
+#pragma mark - 【七、辅助工具】播放页自动上滑引擎
 
 static const double kBDSSwipeMinSeconds = 125;
 static const double kBDSSwipeMaxSeconds = 185;
@@ -8761,16 +8757,22 @@ static void BDSCaptureScreen(void) {
     page.title=@"卐解 12.07.02";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
-    page.pageSummary=BDSConfigSummary();
+    page.tierSummary=BDSTierSummaryLine(g_config);
     page.udidText=[NSString stringWithFormat:@"UDID：%@", bds_udid_value().length ? bds_udid_value() : @"尚未生成"];
     page.swipeOn=g_bdsSwipeOn;
     __weak BDSActionPage *weakPage=page;
-    page.summaryProvider=^NSString *{
+    __weak BDSUIController *weakSelf=self;
+    page.configurationProvider=^NSDictionary *{
+        return g_config ?: @{};
+    };
+    page.refreshHeaderData=^{
+        loadConfig();
+        if (!weakPage) return;
         weakPage.summaryLead=BDSConfigLead();
         weakPage.summaryRest=BDSConfigRest();
+        weakPage.tierSummary=BDSTierSummaryLine(g_config);
         weakPage.udidText=[NSString stringWithFormat:@"UDID：%@", bds_udid_value().length ? bds_udid_value() : @"尚未生成"];
         weakPage.swipeOn=g_bdsSwipeOn;
-        return BDSConfigSummary();
     };
     page.toggleSwipe=^{
         BDSSwipeSetEnabled(!g_bdsSwipeOn);
@@ -8778,7 +8780,8 @@ static void BDSCaptureScreen(void) {
         weakPage.swipeOn=g_bdsSwipeOn;
         weakPage.summaryLead=BDSConfigLead();
         weakPage.summaryRest=BDSConfigRest();
-        weakPage.pageSummary=BDSConfigSummary();
+        weakPage.tierSummary=BDSTierSummaryLine(g_config);
+        [weakPage rebuildTableHeader];
         [weakPage.tableView reloadData];
     };
     page.openSwipeParams = ^{
@@ -8816,31 +8819,136 @@ static void BDSCaptureScreen(void) {
             shoot();
         }
     };
-    NSArray *titles=@[@"总一键随机",@"一键随机整套基础参数",@"一键随机整套高级参数",@"一键随机定向指纹参数",@"反关联项",@"诊断自检",@"恢复安全",@"设备标识",@"关闭"];
-    page.rowGroups=@[@[@0],@[@1],@[@2],@[@3],@[@4,@5],@[@6,@7],@[@8]];
-    NSMutableArray *items=[NSMutableArray array];
-    for(NSUInteger i=0;i<titles.count;i++) {
-        NSMutableDictionary *item=[@{@"title":titles[i]} mutableCopy];
-        if(i==0) item[@"color"]=[UIColor colorWithRed:0.92 green:0.42 blue:0.02 alpha:1];
-        else if(i<=3) item[@"color"]=BDSRandomButtonColor(i-1);
-        item[@"action"]=[^{
-            if(i==3) { [self showBaiduTargetedSwitches]; return; }
-            if(i==4) { [self showAssociationSettings]; return; }
-            if(i==7) { [self showCuidSettings]; return; }
-            [weakPage dismissViewControllerAnimated:YES completion:^{
-                if(i==0) [self randomizeAllProfile];
-                else if(i==1) [self randomizeBasicProfile];
-                else if(i==2) [self randomizeAdvancedProfile];
-                else if(i==5) [self showSelfTest];
-                else if(i==6) [self showRestartNotice:saveConfigValues(BDSSafeSwitchValues())];
-            }];
-        } copy];
-        [items addObject:item];
-    }
-    page.items=items;
+    page.runAllRandom = ^{
+        [weakPage dismissViewControllerAnimated:YES completion:^{
+            [weakSelf randomizeAllProfile];
+        }];
+    };
+    page.openTier = ^(NSDictionary *tier) {
+        [weakSelf showTierDetail:tier];
+    };
+    page.openSelfTest = ^{
+        [weakSelf showSelfTest];
+    };
+    page.restoreSafe = ^{
+        [weakPage dismissViewControllerAnimated:YES completion:^{
+            [weakSelf showRestartNotice:saveConfigValues(BDSSafeSwitchValues())];
+        }];
+    };
     UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:page];
     nav.modalPresentationStyle=UIModalPresentationPageSheet;
     [presenter presentViewController:nav animated:YES completion:nil];
+}
+
+- (void)showTierDetail:(NSDictionary *)tier {
+    loadConfig();
+    UIViewController *presenter = BDSTopController();
+    if (!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
+    BDSTierDetailPage *page = [[BDSTierDetailPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    page.tier = tier;
+    page.configuration = g_config ?: @{};
+    __weak BDSTierDetailPage *weakPage = page;
+    __weak BDSUIController *weakSelf = self;
+    page.configurationProvider = ^NSDictionary *{
+        loadConfig();
+        return g_config ?: @{};
+    };
+    page.saveChanges = ^BOOL(NSDictionary *changes) {
+        NSMutableDictionary *merged = [changes mutableCopy] ?: [NSMutableDictionary dictionary];
+        if (changes[@"cuidIsolation"]) merged[@"cuidOff112404"] = @YES;
+        if (changes[@"blockStatCashTelemetry"]) merged[@"cashBlockDefault192"] = @YES;
+        BOOL ok = saveConfigValues(merged);
+        if (ok) loadConfig();
+        return ok;
+    };
+
+    NSString *tierID = tier[@"id"];
+    NSMutableArray<NSDictionary *> *extras = [NSMutableArray array];
+    if ([tierID isEqualToString:@"basic"]) {
+        [extras addObject:@{
+            @"title": @"单独随机整套基础参数",
+            @"subtitle": @"只更换机型、系统版本、主机名、Wi-Fi、存储与电池种子",
+            @"action": ^{
+                [weakPage dismissViewControllerAnimated:YES completion:^{
+                    [weakSelf randomizeBasicProfile];
+                }];
+            },
+        }];
+        [extras addObject:@{
+            @"title": @"从机型池手动套用一款机型",
+            @"subtitle": @"指定目标机型并自动匹配兼容 iOS 与分辨率",
+            @"action": ^{
+                [weakPage dismissViewControllerAnimated:YES completion:^{
+                    [weakSelf showDevicePoolPicker];
+                }];
+            },
+        }];
+        [extras addObject:@{
+            @"title": @"手动编辑基础硬件参数",
+            @"subtitle": @"自定义主机名、内存、地区运营商与磁盘大小",
+            @"action": ^{
+                [weakPage dismissViewControllerAnimated:YES completion:^{
+                    [weakSelf showOptionalEditors];
+                }];
+            },
+        }];
+    } else if ([tierID isEqualToString:@"medium"]) {
+        [extras addObject:@{
+            @"title": @"手动编辑 Wi-Fi 名称（SSID）",
+            @"subtitle": @"自定义当前伪造的无线网络名称",
+            @"action": ^{
+                [weakPage dismissViewControllerAnimated:YES completion:^{
+                    [weakSelf editWiFiSSID];
+                }];
+            },
+        }];
+    } else if ([tierID isEqualToString:@"king"]) {
+        [extras addObject:@{
+            @"title": @"单独随机高级身份（IDFA / IDFV / CUID / UTDID）",
+            @"subtitle": @"只更换长期身份参数，不动基础设置",
+            @"action": ^{
+                [weakPage dismissViewControllerAnimated:YES completion:^{
+                    [weakSelf randomizeAdvancedProfile];
+                }];
+            },
+        }];
+        [extras addObject:@{
+            @"title": @"手动编辑 IDFA / IDFV",
+            @"subtitle": @"填写标准 UUID 格式的广告标识与设备标识",
+            @"action": ^{
+                [weakPage dismissViewControllerAnimated:YES completion:^{
+                    [weakSelf editIdentifiers];
+                }];
+            },
+        }];
+        [extras addObject:@{
+            @"title": @"定向指纹细项与单选随机（不锁死）",
+            @"subtitle": @"手动勾选系统/机型/屏幕/网页系统/推送 5 项，按需开关或随机",
+            @"action": ^{
+                [weakSelf showBaiduTargetedSwitches];
+            },
+        }];
+    } else if ([tierID isEqualToString:@"god"]) {
+        [extras addObject:@{
+            @"title": @"进入设备标识(CUID) 五子项页",
+            @"subtitle": @"总开关 + 设备号 / 新号 / 旧号 / 推号 / 搜号 逐项控制",
+            @"action": ^{
+                [weakSelf showCuidSettings];
+            },
+        }];
+    }
+    page.extraActions = extras;
+
+    if (presenter.navigationController) {
+        [presenter.navigationController pushViewController:page animated:YES];
+        return;
+    }
+    page.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"关闭"
+                                                                              style:UIBarButtonItemStylePlain
+                                                                             target:self
+                                                                             action:@selector(closeSettingsPage)];
+    [presenter presentViewController:[[UINavigationController alloc] initWithRootViewController:page]
+                            animated:YES completion:nil];
 }
 
 - (void)showCuidSettings {
@@ -9070,7 +9178,7 @@ static void BDSCaptureScreen(void) {
         values[@"memorySize"], values[@"diskSize"], values[@"deviceName"]];
     [self presentMessage:message title:@"基础参数已更换"];
 }
-#pragma mark - 从机型池一键套用（v1.9.0，复用统一机型池 + 兼容 iOS 匹配）
+#pragma mark - 【七、辅助工具】从机型池手动套用机型
 
 static NSDictionary *BDSProfileApplyValues(NSDictionary *device) {
     if (![device isKindOfClass:NSDictionary.class]) return nil;
@@ -9633,44 +9741,40 @@ static NSDictionary *BDSProfileApplyValues(NSDictionary *device) {
     });
 }
 
+static NSDictionary *BDSBuildSixTierSelfTestReport(void);
+
 - (void)showSelfTest {
+    loadConfig();
     UIViewController *presenter = BDSTopController();
     if (!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"诊断与自检"
-                                                                   message:@"API 返回值与 Hook 命中统计已分开显示。"
-                                                            preferredStyle:UIAlertControllerStyleActionSheet];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"公开 API 返回值  ›" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        (void)action;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ [self showPublicAPITest]; });
-    }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"设备标识实测（只读·抓CUID） ›" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        (void)action;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ [self showDeviceIDProbe]; });
-    }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"Hook 命中统计  ›" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        (void)action;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ [self showHookDiagnostics]; });
-    }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"开始新诊断（清零统计）" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        (void)action;
+    BDSSelfTestPage *page = [[BDSSelfTestPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    __weak BDSUIController *weakSelf = self;
+    page.reportProvider = ^NSDictionary *{
+        return BDSBuildSixTierSelfTestReport();
+    };
+    page.copyReport = ^(NSString *text) {
+        UIPasteboard.generalPasteboard.string = text ?: @"";
+    };
+    page.shareReport = ^(NSString *text) {
+        [weakSelf shareDiagnosticText:text ?: @""];
+    };
+    page.resetCounters = ^{
         bds_diag_reset_all();
-        [self presentMessage:@"统计已清零。现在正常操作百度极速版；出现问题后再打开“Hook 命中统计”。"
-                        title:@"诊断已开始"];
-    }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"返回" style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
-        (void)action;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ [self openPanel]; });
-    }]];
-    if (sheet.popoverPresentationController) {
-        sheet.popoverPresentationController.sourceView = presenter.view;
-        sheet.popoverPresentationController.sourceRect = CGRectMake(
-            CGRectGetMidX(presenter.view.bounds), CGRectGetMidY(presenter.view.bounds), 1, 1);
+    };
+    page.openLegacyCuidProbe = ^{
+        [weakSelf showDeviceIDProbe];
+    };
+    if (presenter.navigationController) {
+        [presenter.navigationController pushViewController:page animated:YES];
+        return;
     }
-    [presenter presentViewController:sheet animated:YES completion:nil];
+    page.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"关闭"
+                                                                              style:UIBarButtonItemStylePlain
+                                                                             target:self
+                                                                             action:@selector(closeSettingsPage)];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:page];
+    nav.modalPresentationStyle = UIModalPresentationPageSheet;
+    [presenter presentViewController:nav animated:YES completion:nil];
 }
 
 - (void)showHookDiagnostics {
@@ -9845,6 +9949,511 @@ static NSString *BDSAlignmentSelfCheck(void) {
     return text;
 }
 
+static NSString *bds_diag_short_hits(BDSDiagCounter *c) {
+    uint64_t hits = bds_diag_load64(&c->hits);
+    if (hits == 0) return @"0 次";
+    uint64_t changed = bds_diag_load64(&c->changed);
+    uint64_t blocked = bds_diag_load64(&c->blocked);
+    if (blocked > 0) return [NSString stringWithFormat:@"拦 %llu/%llu", (unsigned long long)blocked, (unsigned long long)hits];
+    if (changed > 0) return [NSString stringWithFormat:@"改 %llu/%llu", (unsigned long long)changed, (unsigned long long)hits];
+    return [NSString stringWithFormat:@"读 %llu 次", (unsigned long long)hits];
+}
+
+static NSDictionary *bds_st_row(NSString *name, NSString *detail, NSString *right, NSString *state, BOOL hasHit) {
+    return @{
+        @"name": name ?: @"",
+        @"detail": detail ?: @"",
+        @"right": right ?: @"",
+        @"state": state ?: @"off",
+        @"hasHit": @(hasHit),
+    };
+}
+
+// 统一六级可视化诊断自检报告：
+// 严格按「一、基础 → 二、中级 → 三、高级 → 四、王级 → 五、神级 → 六、禁区 → 七、辅助工具」
+// 合并 API 原值/当前值、硬件对齐、定向改写快照、CUID 状态与 Hook 命中统计，
+// 同时生成结构化 plainText 供「复制」与「分享 TXT」导出。
+static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
+    UIDevice *device = UIDevice.currentDevice;
+    NSProcessInfo *process = NSProcessInfo.processInfo;
+    typedef NSString *(*StringGetterIMP)(id, SEL);
+    typedef NSUUID *(*UUIDGetterIMP)(id, SEL);
+    typedef unsigned long long (*MemoryGetterIMP)(id, SEL);
+
+    BOOL basicOn = cfgBool(@"enabled", NO);
+    NSString *curVer = device.systemVersion ?: @"nil";
+    NSString *realVer = orig_systemVersion ? ((StringGetterIMP)orig_systemVersion)(device, @selector(systemVersion)) : curVer;
+    NSString *curName = device.name ?: @"nil";
+    NSString *realName = orig_name ? ((StringGetterIMP)orig_name)(device, @selector(name)) : curName;
+    NSString *curProc = process.operatingSystemVersionString ?: @"nil";
+    unsigned long long curMem = process.physicalMemory / (1024ULL * 1024ULL);
+    unsigned long long realMem = orig_physicalMemory
+        ? ((MemoryGetterIMP)orig_physicalMemory)(process, @selector(physicalMemory)) / (1024ULL * 1024ULL) : curMem;
+
+    NSString *realTZ = @"(未知)";
+    if (orig_localTimeZone) {
+        NSTimeZone *tz = ((NSTimeZone *(*)(id, SEL))orig_localTimeZone)(NSTimeZone.class, @selector(localTimeZone));
+        if (tz) realTZ = [NSString stringWithFormat:@"%@ (UTC%+ld)", tz.name, (long)(tz.secondsFromGMT / 3600)];
+    }
+    NSTimeZone *curTZObj = NSTimeZone.localTimeZone;
+    NSString *curTZ = curTZObj ? [NSString stringWithFormat:@"%@ (UTC%+ld)", curTZObj.name, (long)(curTZObj.secondsFromGMT / 3600)] : @"(未知)";
+
+    // ---- 一、基础 ----
+    NSMutableArray<NSDictionary *> *basicRows = [NSMutableArray array];
+    {
+        uint64_t h = bds_diag_load64(&g_diagUIDevice.hits);
+        NSString *cfgVer = cfgStr(@"systemVersion", @"15.4.1");
+        BOOL match = !basicOn || [curVer isEqualToString:cfgVer];
+        [basicRows addObject:bds_st_row(
+            @"系统版本 & 设备名",
+            [NSString stringWithFormat:@"iOS：%@ → %@（配置 %@ / %@）\n设备名：%@ → %@",
+                realVer, curVer, cfgVer, cfgStr(@"systemBuild", @""), realName, curName],
+            basicOn ? bds_diag_short_hits(&g_diagUIDevice) : @"已关",
+            !basicOn ? @"off" : (match ? @"ok" : @"warn"),
+            h > 0)];
+    }
+    {
+        BOOL on = cfgBool(@"spoofProcessHardware", NO);
+        uint64_t h = bds_diag_load64(&g_diagProcess.hits);
+        [basicRows addObject:bds_st_row(
+            @"主机名与内存（NSProcessInfo）",
+            [NSString stringWithFormat:@"内存：%llu MB → %llu MB（配置 %ld MB）\n系统串：%@",
+                realMem, curMem, (long)cfgInt(@"memorySize", 4096), curProc],
+            on ? bds_diag_short_hits(&g_diagProcess) : @"已关",
+            on ? @"ok" : @"off",
+            h > 0)];
+    }
+    {
+        BOOL on = cfgBool(@"spoofLocale", NO);
+        uint64_t h = bds_diag_load64(&g_diagLocaleCarrier.hits);
+        [basicRows addObject:bds_st_row(
+            @"语言地区、时区与蜂窝",
+            [NSString stringWithFormat:@"时区：%@ → %@\n蜂窝：%@ → %@",
+                realTZ, curTZ, bds_radio_seen(YES), bds_radio_seen(NO)],
+            (on || cfgBool(@"spoofCarrier", NO)) ? bds_diag_short_hits(&g_diagLocaleCarrier) : @"已关",
+            (on || cfgBool(@"spoofCarrier", NO)) ? @"ok" : @"off",
+            h > 0)];
+    }
+    {
+        BOOL on = cfgBool(@"spoofStorage", NO);
+        uint64_t h = bds_diag_load64(&g_diagScreenStorage.hits);
+        [basicRows addObject:bds_st_row(
+            @"存储容量（NSFileManager）",
+            [NSString stringWithFormat:@"配置总容量：%ld GB · 剩余比例 %ld%%",
+                (long)cfgInt(@"diskSize", 64), (long)cfgInt(@"diskFreePercent", 50)],
+            on ? bds_diag_short_hits(&g_diagScreenStorage) : @"已关",
+            on ? @"ok" : @"off",
+            h > 0)];
+    }
+
+    // ---- 二、中级 ----
+    NSMutableArray<NSDictionary *> *mediumRows = [NSMutableArray array];
+    {
+        BOOL on = cfgBool(@"spoofWiFi", NO);
+        uint64_t h = bds_diag_load64(&g_diagWiFi.hits);
+        NSString *realSSID = @"(无)", *curSSID = @"(无)", *curBSSID = @"(无)";
+        if (orig_CNCopyCurrentNetworkInfo) {
+            CFDictionaryRef ri = orig_CNCopyCurrentNetworkInfo(kCNNetworkInfoKeySSID);
+            if (ri) {
+                NSString *s = (__bridge NSString *)CFDictionaryGetValue(ri, kCNNetworkInfoKeySSID);
+                if ([s isKindOfClass:NSString.class] && s.length) realSSID = s;
+                CFRelease(ri);
+            }
+        }
+        CFDictionaryRef ci = CNCopyCurrentNetworkInfo(kCNNetworkInfoKeySSID);
+        if (ci) {
+            NSString *s = (__bridge NSString *)CFDictionaryGetValue(ci, kCNNetworkInfoKeySSID);
+            if ([s isKindOfClass:NSString.class] && s.length) curSSID = s;
+            NSString *b = (__bridge NSString *)CFDictionaryGetValue(ci, kCNNetworkInfoKeyBSSID);
+            if ([b isKindOfClass:NSString.class] && b.length) curBSSID = b;
+            CFRelease(ci);
+        }
+        [mediumRows addObject:bds_st_row(
+            @"Wi-Fi 名称与路由器 MAC",
+            [NSString stringWithFormat:@"SSID：%@ → %@（配置 %@）\nBSSID：%@",
+                realSSID, curSSID, cfgStr(@"wifiSSID", @"(空)"), curBSSID],
+            on ? bds_diag_short_hits(&g_diagWiFi) : @"已关",
+            on ? @"ok" : @"off",
+            h > 0)];
+    }
+    {
+        BOOL on = cfgBool(@"spoofLocalIP", NO);
+        uint64_t h = bds_diag_load64(&g_diagLocalIP.hits);
+        NSString *realIP = bds_real_lan_ip();
+        NSString *curIP = bds_current_lan_ip();
+        [mediumRows addObject:bds_st_row(
+            @"本地内网 IP",
+            [NSString stringWithFormat:@"%@ → %@（配置 %@）",
+                realIP, curIP, cfgStr(@"localIP", @"(未抽到)")],
+            on ? bds_diag_short_hits(&g_diagLocalIP) : @"已关",
+            on ? @"ok" : @"off",
+            h > 0)];
+    }
+    {
+        BOOL on = cfgBool(@"spoofProxyDetection", YES);
+        uint64_t h = bds_diag_load64(&g_diagProxy.hits);
+        [mediumRows addObject:bds_st_row(
+            @"代理 / VPN 检测隐藏",
+            on ? @"已开启（默认常开，隐藏 utun 与系统代理）" : @"已关闭（暴露系统代理状态）",
+            on ? bds_diag_short_hits(&g_diagProxy) : @"已关",
+            on ? @"ok" : @"warn",
+            h > 0)];
+    }
+    {
+        BOOL on = cfgBool(@"spoofBootTime", NO);
+        uint64_t h = bds_diag_load64(&g_diagBootTime.hits);
+        NSTimeInterval wallUp = bds_wall_uptime_now();
+        NSTimeInterval realSysUp = bds_real_awake_uptime();
+        NSString *detail = [NSString stringWithFormat:@"真机：墙钟 %@ / 清醒 %@",
+                            bds_format_duration(wallUp), bds_format_duration(realSysUp)];
+        NSString *state = on ? @"ok" : @"off";
+        if (on) {
+            NSTimeInterval fakeUp = 0, fromBoot = 0;
+            double delta = bds_boot_consistency_delta(&fakeUp, &fromBoot);
+            BOOL consistent = (delta >= 0 && delta < 120);
+            if (!consistent) state = @"warn";
+            detail = [NSString stringWithFormat:@"%@\nApp 读到：%@（双路一致：%@）",
+                      detail, bds_format_duration(fakeUp),
+                      delta < 0 ? @"无法比较" : (consistent ? [NSString stringWithFormat:@"是，差 %.0f 秒", delta]
+                                                            : [NSString stringWithFormat:@"否，差 %.0f 秒", delta])];
+        }
+        [mediumRows addObject:bds_st_row(
+            @"启动时间 / 运行时长",
+            detail,
+            on ? bds_diag_short_hits(&g_diagBootTime) : @"已关",
+            state,
+            h > 0)];
+    }
+    {
+        BOOL on = cfgBool(@"spoofBattery", NO);
+        uint64_t h = bds_diag_load64(&g_diagBattery.hits);
+        NSString *detail = @"已关闭（使用真机电量）";
+        if (on) {
+            NSInteger shown = (NSInteger)lroundf(bds_battery_level() * 100.0f);
+            NSInteger base = cfgInt(@"batteryBasePct", 0);
+            NSInteger floorPct = cfgInt(@"batteryFloorPct", 25);
+            detail = [NSString stringWithFormat:@"当前 %ld%% · 今日起始 %ld%% · 下限 %ld%% · 未充电",
+                      (long)shown, (long)base, (long)floorPct];
+        }
+        [mediumRows addObject:bds_st_row(
+            @"电池电量与未充电状态",
+            detail,
+            on ? bds_diag_short_hits(&g_diagBattery) : @"已关",
+            on ? @"ok" : @"off",
+            h > 0)];
+    }
+    {
+        bds_install_hook_ad();
+        bds_probe_hook();
+        uint64_t asks = bds_diag_load64(&g_diagInstallList.hits);
+        uint64_t probeAsks = bds_diag_load64(&g_diagProbe.hits);
+        [mediumRows addObject:bds_st_row(
+            @"已装 App 名单与探测回答",
+            [NSString stringWithFormat:@"名单：%@\n广告来问 %llu 次 · 探测 %llu 次 · 系统问过：%@",
+                bds_install_summary(), (unsigned long long)asks, (unsigned long long)probeAsks,
+                bds_scheme_ask_summary()],
+            [NSString stringWithFormat:@"问 %llu 次", (unsigned long long)(asks + probeAsks)],
+            @"ok",
+            (asks + probeAsks) > 0)];
+    }
+
+    // ---- 三、高级 ----
+    NSMutableArray<NSDictionary *> *advRows = [NSMutableArray array];
+    {
+        BOOL sysOn = cfgBool(@"spoofSysctl", NO);
+        uint64_t h = bds_diag_load64(&g_diagSysctl.hits);
+        NSString *memOrig = bds_sysctl_mem_mb(orig_sysctlbyname);
+        NSString *memCur = bds_sysctl_mem_mb(sysctlbyname);
+        NSString *memExp = [NSString stringWithFormat:@"%ld MB", (long)cfgInt(@"memorySize", 4096)];
+        NSString *famCur = bds_sysctl_family(sysctlbyname);
+        NSString *famExp = g_fakeCPUFamily ? [NSString stringWithFormat:@"0x%08x", g_fakeCPUFamily] : @"保持真机";
+        NSString *ptCur = bds_mg_text(bds_my_MGCopyAnswer, CFSTR("ProductType"));
+        NSString *ptExp = [NSString stringWithUTF8String:g_hwMachine] ?: @"";
+        NSString *hmCur = bds_mg_text(bds_my_MGCopyAnswer, CFSTR("HWModelStr"));
+        NSString *hmExp = [NSString stringWithUTF8String:g_hwModel] ?: @"";
+        NSString *relCur = bds_sysctl_text(sysctlbyname, "kern.osrelease");
+        NSString *relExp = g_kernOSRelease[0] ? [NSString stringWithUTF8String:g_kernOSRelease] : @"保持真机";
+        NSString *unameCur = @"(未接上)";
+        struct utsname nowName; memset(&nowName, 0, sizeof(nowName));
+        if (uname(&nowName) == 0) unameCur = [NSString stringWithUTF8String:nowName.version] ?: @"(读不到)";
+        NSString *unameExp = g_unameVersion[0] ? [NSString stringWithUTF8String:g_unameVersion] : @"保持真机";
+
+        int okCnt = 0;
+        if ([memCur isEqualToString:memExp]) okCnt++;
+        if ([famExp isEqualToString:@"保持真机"] || [famCur isEqualToString:famExp]) okCnt++;
+        if (ptExp.length && [ptCur isEqualToString:ptExp]) okCnt++;
+        if (hmExp.length && [hmCur isEqualToString:hmExp]) okCnt++;
+        if ([relExp isEqualToString:@"保持真机"] || [relCur isEqualToString:relExp]) okCnt++;
+        if ([unameExp isEqualToString:@"保持真机"] || [unameCur isEqualToString:unameExp]) okCnt++;
+
+        NSString *detail = [NSString stringWithFormat:
+            @"对齐 %d/6 · 内存 %@ → %@ · 机型 %@ / 主板 %@\n芯片 %@ · 内核 %@",
+            okCnt, memOrig, memCur, ptCur, hmCur, famCur, relCur];
+        [advRows addObject:bds_st_row(
+            @"系统硬件与内核对齐（6 项）",
+            detail,
+            sysOn ? [NSString stringWithFormat:@"%d/6 · %@", okCnt, bds_diag_short_hits(&g_diagSysctl)] : @"已关",
+            !sysOn ? @"off" : (okCnt == 6 ? @"ok" : @"warn"),
+            h > 0)];
+    }
+    {
+        BOOL on = cfgBool(@"spoofCPU", NO);
+        uint64_t h = bds_diag_load64(&g_diagCPU.hits);
+        int ncpu = 0, physcpu = 0;
+        size_t nl = sizeof(ncpu), pl = sizeof(physcpu);
+        sysctlbyname("hw.ncpu", &ncpu, &nl, NULL, 0);
+        sysctlbyname("hw.physicalcpu", &physcpu, &pl, NULL, 0);
+        [advRows addObject:bds_st_row(
+            @"CPU 核数与芯片族",
+            [NSString stringWithFormat:@"当前：%d 核 / %d 物理核", ncpu, physcpu],
+            on ? bds_diag_short_hits(&g_diagCPU) : @"已关",
+            on ? @"ok" : @"off",
+            h > 0)];
+    }
+    {
+        BOOL stOn = cfgBool(@"spoofStatfs", NO);
+        BOOL dlOn = cfgBool(@"spoofDlopen", NO);
+        uint64_t h1 = bds_diag_load64(&g_diagStatfs.hits);
+        uint64_t h2 = bds_diag_load64(&g_diagDlopen.hits);
+        [advRows addObject:bds_st_row(
+            @"C 层磁盘空间 & dlopen 反检测",
+            [NSString stringWithFormat:@"statfs：%@（%@） · dlopen：%@（%@）",
+                BDSOnOff(stOn), bds_diag_short_hits(&g_diagStatfs),
+                BDSOnOff(dlOn), bds_diag_short_hits(&g_diagDlopen)],
+            [NSString stringWithFormat:@"%llu 次", (unsigned long long)(h1 + h2)],
+            (stOn || dlOn) ? @"ok" : @"off",
+            (h1 + h2) > 0)];
+    }
+    {
+        BOOL p1 = cfgBool(@"spoofPasteboard", NO), p2 = cfgBool(@"spoofLocation", NO);
+        BOOL p3 = cfgBool(@"spoofUbiquity", NO), p4 = cfgBool(@"spoofPrivacyPermissions", NO);
+        uint64_t totalH = bds_diag_load64(&g_diagPasteboard.hits) + bds_diag_load64(&g_diagLocation.hits)
+                        + bds_diag_load64(&g_diagUbiquity.hits) + bds_diag_load64(&g_diagPrivacy.hits);
+        [advRows addObject:bds_st_row(
+            @"隐私沙盒 4 项（剪贴板/定位/iCloud/权限）",
+            [NSString stringWithFormat:@"剪贴板 %@(%@) · 定位 %@(%@)\niCloud %@(%@) · 通讯录日历 %@(%@)",
+                BDSOnOff(p1), bds_diag_short_hits(&g_diagPasteboard),
+                BDSOnOff(p2), bds_diag_short_hits(&g_diagLocation),
+                BDSOnOff(p3), bds_diag_short_hits(&g_diagUbiquity),
+                BDSOnOff(p4), bds_diag_short_hits(&g_diagPrivacy)],
+            [NSString stringWithFormat:@"%llu 次", (unsigned long long)totalH],
+            (p1 || p2 || p3 || p4) ? @"ok" : @"off",
+            totalH > 0)];
+    }
+
+    // ---- 四、王级 ----
+    NSMutableArray<NSDictionary *> *kingRows = [NSMutableArray array];
+    {
+        BOOL on = cfgBool(@"spoofAdvertisingIdentifiers", NO);
+        uint64_t h = bds_diag_load64(&g_diagAdvertising.hits);
+        ASIdentifierManager *adManager = ASIdentifierManager.sharedManager;
+        NSString *curIDFA = adManager.advertisingIdentifier.UUIDString ?: @"nil";
+        NSInteger att = bds_realTrackingAuthorizationStatus();
+        NSString *attText = att == 3 ? @"已授权" : att == 2 ? @"已拒绝" : att == 1 ? @"受限制" : att == 0 ? @"未决定" : @"不可用";
+        [kingRows addObject:bds_st_row(
+            @"广告标识（IDFA / ATT）",
+            [NSString stringWithFormat:@"ATT：%@ · 当前：%@", attText, curIDFA],
+            on ? bds_diag_short_hits(&g_diagAdvertising) : @"已关",
+            on ? @"ok" : @"off",
+            h > 0)];
+    }
+    {
+        BOOL on = cfgBool(@"spoofBaiduSDK", NO);
+        uint64_t h = bds_diag_load64(&g_diagIDFV.hits) + bds_diag_load64(&g_diagBaiduSDK.hits);
+        NSString *curIDFV = device.identifierForVendor.UUIDString ?: @"nil";
+        NSUUID *realU = orig_identifierForVendor
+            ? ((UUIDGetterIMP)orig_identifierForVendor)(device, @selector(identifierForVendor)) : device.identifierForVendor;
+        NSString *realIDFV = realU.UUIDString ?: @"nil";
+        [kingRows addObject:bds_st_row(
+            @"百度身份与登录建档（IDFV / di）",
+            [NSString stringWithFormat:@"IDFV：%@ → %@\n命中：IDFV(%@) · 百度SDK(%@)",
+                realIDFV, curIDFV, bds_diag_short_hits(&g_diagIDFV), bds_diag_short_hits(&g_diagBaiduSDK)],
+            on ? [NSString stringWithFormat:@"%llu 次", (unsigned long long)h] : @"已关",
+            on ? @"ok" : @"off",
+            h > 0)];
+    }
+    {
+        BOOL scrOn = cfgBool(@"spoofBaiduTargetedScreen", NO);
+        BOOL uaOn = cfgBool(@"spoofBaiduTargetedUA", NO);
+        uint64_t h = bds_diag_load64(&g_diagBaiduTargeted.hits);
+        NSDictionary *uaDbg = BDSpooferUADebugSnapshot();
+        NSMutableString *detail = [NSMutableString stringWithFormat:
+            @"开关：屏幕 %@ · UA %@ · 系统 %@ · 机型 %@ · Push %@ · 定向机型 %@",
+            BDSOnOff(scrOn), BDSOnOff(uaOn),
+            BDSOnOff(cfgBool(@"spoofBaiduTargetedSystem", NO)),
+            BDSOnOff(cfgBool(@"spoofBaiduTargetedModel", NO)),
+            BDSOnOff(cfgBool(@"spoofBaiduTargetedPush", NO)),
+            cfgStr(@"targetedScreenHwMachine", @"未写")];
+        if (uaDbg[@"屏幕. screenInfo 写入"]) {
+            [detail appendFormat:@"\n屏幕写入：%@", uaDbg[@"屏幕. screenInfo 写入"]];
+        }
+        if (uaDbg[@"A. 输出 userAgent"]) {
+            [detail appendFormat:@"\nUA 改后：%@", uaDbg[@"A. 输出 userAgent"]];
+        } else if (!uaDbg.count) {
+            [detail appendString:@"\n（本次启动尚未走到百度屏幕/UA 改写出口）"];
+        }
+        [kingRows addObject:bds_st_row(
+            @"定向指纹 · 屏幕（含灵动岛）与 UA 改写",
+            detail,
+            (scrOn || uaOn) ? bds_diag_short_hits(&g_diagBaiduTargeted) : @"已关",
+            (scrOn || uaOn) ? @"ok" : @"off",
+            h > 0)];
+    }
+
+    // ---- 五、神级 ----
+    NSMutableArray<NSDictionary *> *godRows = [NSMutableArray array];
+    {
+        BOOL cuidOn = cfgBool(@"cuidIsolation", NO);
+        NSUInteger childCnt = BDSCuidEnabledChildCount(g_config);
+        bds_cuidEnsureSlots();
+        NSString *mainCuid = g_cuidSlots[@"cuid"];
+        BOOL cloned = NO, hasClonedCheck = NO;
+        Class c = objc_getClass("BBACuidSDK");
+        if (c && [c respondsToSelector:NSSelectorFromString(@"isDeviceCloned")]) {
+            @try {
+                cloned = ((BOOL(*)(id, SEL))[c methodForSelector:NSSelectorFromString(@"isDeviceCloned")])
+                         (c, NSSelectorFromString(@"isDeviceCloned"));
+                hasClonedCheck = YES;
+            } @catch (NSException *e) { (void)e; }
+        }
+        NSString *state = cloned ? @"warn" : (cuidOn ? @"ok" : @"off");
+        NSString *detail = [NSString stringWithFormat:
+            @"总开关 %@ · 子项 %lu/5 · 本次重置 %@\n主 CUID：len=%lu %@\nisDeviceCloned：%@",
+            BDSOnOff(cuidOn), (unsigned long)childCnt,
+            g_cuidResetRanThisLaunch ? @"已清空重生" : @"沿用已锁值",
+            (unsigned long)mainCuid.length,
+            mainCuid.length ? (mainCuid.length > 22 ? [[mainCuid substringToIndex:22] stringByAppendingString:@"…"] : mainCuid) : @"(尚未捕获)",
+            hasClonedCheck ? (cloned ? @"YES ★被判克隆" : @"NO（正常）") : @"(未加载)"];
+        [godRows addObject:bds_st_row(
+            @"设备标识(CUID) 五件套隔离",
+            detail,
+            cuidOn ? [NSString stringWithFormat:@"%lu/5 子项", (unsigned long)childCnt] : @"已关",
+            state,
+            mainCuid.length > 0 || g_cuidResetRanThisLaunch)];
+    }
+    {
+        BOOL on = cfgBool(@"blockLaunchTimeUpload", YES);
+        uint64_t h = bds_diag_load64(&g_diagBlockLaunchTime.hits);
+        [godRows addObject:bds_st_row(
+            @"拦截启动时间上报",
+            on ? @"已拦截 BBALaunchDeviceInfoDBHelper 历史启动记录上报" : @"已关闭（放行启动历史上传）",
+            on ? bds_diag_short_hits(&g_diagBlockLaunchTime) : @"已关",
+            on ? @"ok" : @"off",
+            h > 0)];
+    }
+    {
+        BOOL on = cfgBool(@"blockStatCashTelemetry", NO);
+        [godRows addObject:bds_st_row(
+            @"阻止金额 / 提现统计上报",
+            on ? @"已开启（原生 + WebView 实时拦截 zpblog 10290 金额与提现埋点）" : @"已关闭（实时放行，打开即刻生效）",
+            on ? @"已开" : @"已关",
+            on ? @"ok" : @"off",
+            NO)];
+    }
+
+    // ---- 六、禁区 ----
+    NSMutableArray<NSDictionary *> *forbRows = [NSMutableArray array];
+    NSUInteger forbOnCount = 0;
+    {
+        BOOL jbOn = cfgBool(@"bypassJailbreakDetect", NO);
+        if (jbOn) forbOnCount++;
+        uint64_t h = bds_diag_load64(&g_diagDyld.hits) + bds_diag_load64(&g_diagCFiles.hits)
+                   + bds_diag_load64(&g_diagObjCJailbreak.hits) + bds_diag_load64(&g_diagBundles.hits);
+        [forbRows addObject:bds_st_row(
+            @"防越狱检测（C 文件 / dyld / ObjC / Bundle）",
+            jbOn ? [NSString stringWithFormat:@"⚠ 禁区已开！dyld(%@) C文件(%@) ObjC(%@) Bundle(%@)",
+                    bds_diag_short_hits(&g_diagDyld), bds_diag_short_hits(&g_diagCFiles),
+                    bds_diag_short_hits(&g_diagObjCJailbreak), bds_diag_short_hits(&g_diagBundles)]
+                 : @"已关 · 未安装越狱钩子（安全）",
+            jbOn ? @"⚠ 已开" : @"已关",
+            jbOn ? @"warn" : @"off",
+            h > 0)];
+    }
+    NSArray<NSDictionary *> *forbRest = @[
+        @{@"key": @"spoofKeychain", @"name": @"Keychain 拦截", @"val": [NSValue valueWithPointer:&g_diagKeychain]},
+        @{@"key": @"spoofAppGroup", @"name": @"App Group 隔离", @"val": [NSValue valueWithPointer:&g_diagAppGroup]},
+        @{@"key": @"spoofWebKitCookie", @"name": @"WebKit Cookie 过滤", @"val": [NSValue valueWithPointer:&g_diagWebKitCookie]},
+        @{@"key": @"spoofUserAgent", @"name": @"自定义 User-Agent", @"val": [NSValue valueWithPointer:&g_diagUserAgent]},
+    ];
+    for (NSDictionary *fr in forbRest) {
+        BOOL on = cfgBool(fr[@"key"], NO);
+        if (on) forbOnCount++;
+        BDSDiagCounter *ctr = (BDSDiagCounter *)[fr[@"val"] pointerValue];
+        uint64_t h = bds_diag_load64(&ctr->hits);
+        [forbRows addObject:bds_st_row(
+            fr[@"name"],
+            on ? [NSString stringWithFormat:@"⚠ 禁区已开！命中 %@", bds_diag_short_hits(ctr)] : @"已关 · 未挂载钩子（安全）",
+            on ? @"⚠ 已开" : @"已关",
+            on ? @"warn" : @"off",
+            h > 0)];
+    }
+
+    // ---- 七、辅助工具 ----
+    NSString *swipeDiag = [BDSSwipeDiagnostics() stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSArray<NSDictionary *> *toolRows = @[
+        bds_st_row(
+            @"播放页自动上滑",
+            swipeDiag.length ? swipeDiag : @"自动上滑尚未触发记录",
+            g_bdsSwipeOn ? @"运行中" : @"已关",
+            g_bdsSwipeOn ? @"ok" : @"off",
+            swipeDiag.length > 0 && g_bdsSwipeOn),
+    ];
+
+    NSArray<NSDictionary *> *tiers = BDSTierDefinitions();
+    NSArray<NSDictionary *> *sections = @[
+        @{@"id": @"basic",     @"title": @"一、基础", @"badge": BDSTierBadgeText(g_config, tiers[0]), @"risk": @NO,  @"rows": basicRows},
+        @{@"id": @"medium",    @"title": @"二、中级", @"badge": BDSTierBadgeText(g_config, tiers[1]), @"risk": @NO,  @"rows": mediumRows},
+        @{@"id": @"advanced",  @"title": @"三、高级", @"badge": BDSTierBadgeText(g_config, tiers[2]), @"risk": @NO,  @"rows": advRows},
+        @{@"id": @"king",      @"title": @"四、王级", @"badge": BDSTierBadgeText(g_config, tiers[3]), @"risk": @NO,  @"rows": kingRows},
+        @{@"id": @"god",       @"title": @"五、神级", @"badge": BDSTierBadgeText(g_config, tiers[4]), @"risk": @NO,  @"rows": godRows},
+        @{@"id": @"forbidden", @"title": @"六、禁区", @"badge": BDSTierBadgeText(g_config, tiers[5]), @"risk": @YES, @"rows": forbRows},
+        @{@"id": @"tools",     @"title": @"七、辅助工具", @"badge": g_bdsSwipeOn ? @"上滑开" : @"待命", @"risk": @NO, @"rows": toolRows},
+    ];
+
+    NSUInteger warnCount = 0, hitRowCount = 0;
+    for (NSDictionary *sec in sections) {
+        for (NSDictionary *row in sec[@"rows"]) {
+            if ([row[@"state"] isEqualToString:@"warn"]) warnCount++;
+            if ([row[@"hasHit"] boolValue]) hitRowCount++;
+        }
+    }
+
+    NSString *verdictTitle = warnCount == 0
+        ? @"✓ 六级自检正常 · 禁区全关 · 对齐通过"
+        : [NSString stringWithFormat:@"⚠ 发现 %lu 项需要关注（含禁区已开 %lu）", (unsigned long)warnCount, (unsigned long)forbOnCount];
+    NSString *verdictSub = [NSString stringWithFormat:@"%@ · 命中 %lu 项 · 异常 %lu 项 · UDID %@",
+        BDSConfigLead(), (unsigned long)hitRowCount, (unsigned long)warnCount,
+        bds_udid_value().length ? bds_udid_value() : @"未生成"];
+
+    // 导出纯文本报告（复制 / 分享 TXT 共用，严格按六级顺序排版）
+    NSMutableString *plain = [NSMutableString string];
+    [plain appendFormat:@"【卐解 12.07.02 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
+        verdictTitle, verdictSub, BDSConfigRest()];
+    for (NSDictionary *sec in sections) {
+        [plain appendFormat:@"\n========== %@（%@）==========\n", sec[@"title"], sec[@"badge"]];
+        for (NSDictionary *row in sec[@"rows"]) {
+            NSString *mark = [row[@"state"] isEqualToString:@"warn"] ? @"⚠"
+                           : ([row[@"state"] isEqualToString:@"ok"] ? @"✓" : @"○");
+            [plain appendFormat:@"%@ %@ [%@]\n  %@\n",
+                mark, row[@"name"], row[@"right"],
+                [row[@"detail"] stringByReplacingOccurrencesOfString:@"\n" withString:@"\n  "]];
+        }
+    }
+    [plain appendString:BDSAlignmentSelfCheck()];
+    if (cfgBool(@"spoofBaiduSDK", NO)) {
+        [plain appendString:@"\n"];
+        [plain appendString:bds_cuidDiagnosticsString()];
+    }
+
+    return @{
+        @"verdictTitle": verdictTitle,
+        @"verdictSubtitle": verdictSub,
+        @"verdictWarn": @(warnCount > 0),
+        @"sections": sections,
+        @"plainText": plain,
+    };
+}
+
 - (void)showPublicAPITest {
     UIDevice *device = UIDevice.currentDevice;
     NSProcessInfo *process = NSProcessInfo.processInfo;
@@ -10002,24 +10611,13 @@ static NSString *BDSAlignmentSelfCheck(void) {
 
     NSMutableString *advanced = [NSMutableString stringWithString:@"\n\n--- 高级功能 ---"];
 
-    [advanced appendFormat:@"\n百度SDK：%@", cfgBool(@"spoofBaiduSDK", NO) ? @"开" : @"关"];
-    if (cfgBool(@"spoofBaiduSDK", NO)) {
-        NSArray *classNames = @[@"CuidSDK", @"CuidSDK18BBADevAccountPatch", @"UTDIDModule", @"MobStat", @"DeviceIdentifierFetcher"];
-        for (NSString *cn in classNames) {
-            Class c = objc_getClass(cn.UTF8String);
-            if (c) {
-                NSUInteger hooked = 0;
-                [g_baiduLock lock];
-                for (NSString *key in g_baiduHookedKeys) {
-                    if ([key hasPrefix:[cn stringByAppendingString:@"."]]) hooked++;
-                }
-                [g_baiduLock unlock];
-                [advanced appendFormat:@"\n  %@：已hook %lu个方法", cn, (unsigned long)hooked];
-            } else {
-                [advanced appendFormat:@"\n  %@：类不存在", cn];
-            }
-        }
-    }
+    NSUInteger hookedCount = 0;
+    [g_baiduLock lock];
+    hookedCount = g_baiduHookedKeys.count;
+    [g_baiduLock unlock];
+    [advanced appendFormat:@"\n百度SDK：%@（已挂钩 %lu 处）",
+        cfgBool(@"spoofBaiduSDK", NO) ? @"开" : @"关",
+        (unsigned long)hookedCount];
 
     [advanced appendFormat:@"\nsysctlbyname：%@", cfgBool(@"spoofSysctl", NO) ? @"开" : @"关"];
     if (cfgBool(@"spoofSysctl", NO)) {
@@ -10325,7 +10923,7 @@ static void BDSPushCashSwitchToWebViews(BOOL on) {
     for (UIWindow *window in UIApplication.sharedApplication.windows) bds_push_cash_js(window, js);
 }
 
-#pragma mark - 构造函数
+#pragma mark - 【九、入口构造】constructor 启动初始化与按需挂钩
 
 #ifndef BDS_CONFIG_TESTING
 __attribute__((constructor))

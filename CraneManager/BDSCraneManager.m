@@ -1,3 +1,14 @@
+// ============================================================================
+//  BDSCraneManager.m —— 卍解（X）Crane 多容器配置管理器
+//  --------------------------------------------------------------------------
+//  目录：
+//    一、机型与系统资料池（与插件 M 保持 29 机型完全一致）
+//    二、配置生成（基础 / 高级 / 定向 / 总一键 + 屏幕/系统定向同步）
+//    三、Crane 动态库加载与子进程安全探针
+//    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
+//    五、配置落盘校验与推送编号清理
+// ============================================================================
+
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
@@ -38,6 +49,8 @@ typedef NS_ENUM(NSInteger, BDSCraneContainerPathType) {
 + (instancetype)applicationProxyForIdentifier:(NSString *)applicationIdentifier;
 @property(nonatomic, readonly) NSURL *dataContainerURL;
 @end
+
+#pragma mark - 一、机型与系统资料池
 
 static NSDictionary *BDSDevice(NSString *name, NSString *machine, NSString *model,
                                NSInteger width, NSInteger height,
@@ -197,6 +210,8 @@ static NSDictionary *BDSRandomSystemForDevice(NSDictionary *device) {
     return versions[arc4random_uniform((uint32_t)versions.count)];
 }
 
+#pragma mark - 二、配置生成（基础 / 高级 / 定向 / 总一键）
+
 static NSDictionary *BDSDefaultConfig(void) {
     NSString *templatePath = [[NSBundle mainBundle] pathForResource:@"bdspoofer_config" ofType:@"plist"];
     NSDictionary *templateConfig = templatePath ? [NSDictionary dictionaryWithContentsOfFile:templatePath] : nil;
@@ -277,7 +292,9 @@ static NSDictionary *BDSBaiduScreenSyncValues(NSDictionary *device) {
         ? device[@"nativeWidth"] : @(w.integerValue * scale.integerValue);
     NSNumber *nh = [device[@"nativeHeight"] isKindOfClass:NSNumber.class]
         ? device[@"nativeHeight"] : @(h.integerValue * scale.integerValue);
+    NSString *machine = [device[@"machine"] isKindOfClass:NSString.class] ? device[@"machine"] : @"iPhone14,6";
     return @{
+        @"targetedScreenHwMachine": machine,
         @"targetedScreenWidth": w,
         @"targetedScreenHeight": h,
         @"targetedScreenScale": scale,
@@ -488,6 +505,8 @@ static NSMutableDictionary *BDSCreateRandomConfig(NSDictionary *existing,
     return config;
 }
 
+#pragma mark - 三、Crane 动态库加载与安全探针
+
 static NSString *gCraneLoadDetail;
 
 static void BDSAddCraneCandidate(NSMutableOrderedSet<NSString *> *candidates, NSString *path) {
@@ -590,6 +609,8 @@ static BOOL BDSCraneChildSurvived(void) {
     return NO;
 }
 
+#pragma mark - 四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
+
 @interface BDSManagerViewController : UITableViewController
 @property(nonatomic, strong) CraneManager *crane;
 @property(nonatomic, strong) NSArray<NSDictionary *> *containers;
@@ -597,16 +618,14 @@ static BOOL BDSCraneChildSurvived(void) {
 @property(nonatomic, copy) NSString *displayCurrentContainerID;
 @property(nonatomic, copy) NSString *baiduBaseDataPath;
 @property(nonatomic, strong) UILabel *statusLabel;
-@property(nonatomic, strong) UIButton *totalButton;
-@property(nonatomic, strong) UIButton *basicButton;
-@property(nonatomic, strong) UIButton *advancedButton;
-@property(nonatomic, strong) UIButton *targetedButton;
 @property(nonatomic, strong) NSMutableSet<NSString *> *targetedSelectionKeys;
 - (void)randomizeAllForSelectedContainers;
 - (void)randomizeBasicForSelectedContainers;
+- (void)showTierDetail:(NSDictionary *)tier;
 - (void)showAssociationSettings;
 - (void)showCuidSettings;
 - (void)restoreSafeSettings;
+- (void)clearPushIdentityForSelectedContainers;
 - (BOOL)saveSwitchChanges:(NSDictionary *)changes;
 - (NSDictionary *)selectedSwitchConfiguration;
 - (void)randomizeAdvancedForSelectedContainers;
@@ -719,7 +738,8 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
     self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.selectedContainerIDs = [NSMutableSet set];
     self.targetedSelectionKeys = [NSMutableSet set];
-    self.tableView.rowHeight = 96.0;
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 64.0;
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
         initWithBarButtonSystemItem:UIBarButtonSystemItemRefresh target:self action:@selector(reloadContainers)];
     [[NSNotificationCenter defaultCenter] addObserver:self
@@ -753,63 +773,53 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
 }
 
 - (void)buildHeaderAndFooter {
-    CGFloat width=CGRectGetWidth(self.tableView.bounds);
-    UIView *header=[[UIView alloc] initWithFrame:CGRectMake(0,0,width,8)];
-    self.tableView.tableHeaderView=header;
-    UIView *footer=[[UIView alloc] initWithFrame:CGRectMake(0,0,width,400)];
-    NSArray *titles=@[@"总一键随机",@"一键随机基础整套设置",@"一键随机高级整套设置",@"一键随机定向指纹设置",@"反关联项",@"恢复安全",@"清除推送编号",@"设备标识(CUID)"];
-    NSArray *tags=@[@1007,@1000,@1001,@1002,@1003,@1004,@1005,@1006];
-    NSArray *selectors=@[NSStringFromSelector(@selector(randomizeAllForSelectedContainers)),NSStringFromSelector(@selector(randomizeBasicForSelectedContainers)),NSStringFromSelector(@selector(randomizeAdvancedForSelectedContainers)),NSStringFromSelector(@selector(randomizeTargetedForSelectedContainers)),NSStringFromSelector(@selector(showAssociationSettings)),NSStringFromSelector(@selector(restoreSafeSettings)),NSStringFromSelector(@selector(clearPushIdentityForSelectedContainers)),NSStringFromSelector(@selector(showCuidSettings))];
-    for(NSUInteger i=0;i<titles.count;i++) {
-        UIButton *button=[UIButton buttonWithType:UIButtonTypeSystem];
-        button.autoresizingMask=UIViewAutoresizingFlexibleWidth;
-        button.tag=[tags[i] integerValue];
-        button.layer.cornerRadius=12;
-        button.layer.masksToBounds=YES;
-        if (button.tag==1007) button.backgroundColor=[UIColor colorWithRed:0.92 green:0.42 blue:0.02 alpha:1];
-        else if (button.tag<=1002) button.backgroundColor=BDSRandomButtonColor((NSUInteger)(button.tag-1000));
-        else button.backgroundColor=UIColor.secondarySystemGroupedBackgroundColor;
-        [button setTitleColor:button.tag<=1002 || button.tag==1007 ? UIColor.whiteColor : UIColor.labelColor forState:UIControlStateNormal];
+    CGFloat width = CGRectGetWidth(self.tableView.bounds);
+    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, 8)];
+    self.tableView.tableHeaderView = header;
+
+    // 底部只保留两个低频工具按钮：左「清除推送编号」、右「恢复安全」
+    UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, 74)];
+    NSArray *titles = @[@"清除推送编号", @"恢复安全"];
+    NSArray *tags = @[@1005, @1004];
+    NSArray *selectors = @[
+        NSStringFromSelector(@selector(clearPushIdentityForSelectedContainers)),
+        NSStringFromSelector(@selector(restoreSafeSettings)),
+    ];
+    for (NSUInteger i = 0; i < titles.count; i++) {
+        UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+        button.tag = [tags[i] integerValue];
+        button.layer.cornerRadius = 12;
+        button.layer.masksToBounds = YES;
+        button.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+        [button setTitleColor:UIColor.labelColor forState:UIControlStateNormal];
         [button setTitle:titles[i] forState:UIControlStateNormal];
-        button.titleLabel.font=[UIFont boldSystemFontOfSize:17];
-        button.titleLabel.adjustsFontSizeToFitWidth=YES;
-        button.titleLabel.minimumScaleFactor=0.7;
+        button.titleLabel.font = [UIFont boldSystemFontOfSize:15];
+        button.titleLabel.adjustsFontSizeToFitWidth = YES;
+        button.titleLabel.minimumScaleFactor = 0.72;
         [button addTarget:self action:NSSelectorFromString(selectors[i]) forControlEvents:UIControlEventTouchUpInside];
         [footer addSubview:button];
-        if(button.tag==1007) self.totalButton=button;
-        else if(button.tag==1000) self.basicButton=button;
-        else if(button.tag==1001) self.advancedButton=button;
-        else if(button.tag==1002) self.targetedButton=button;
     }
-    self.tableView.tableFooterView=footer;
+    self.tableView.tableFooterView = footer;
     [self layoutFooterButtons];
 }
 
 - (void)layoutFooterButtons {
-    UIView *footer=self.tableView.tableFooterView;
-    if(!footer) return;
-    CGFloat width=CGRectGetWidth(self.tableView.bounds);
-    CGRect footerFrame=footer.frame;
-    if(fabs(footerFrame.size.width-width)>0.5) {
-        footerFrame.size.width=width;
-        footer.frame=footerFrame;
-        self.tableView.tableFooterView=footer;
+    UIView *footer = self.tableView.tableFooterView;
+    if (!footer) return;
+    CGFloat width = CGRectGetWidth(self.tableView.bounds);
+    CGRect footerFrame = footer.frame;
+    if (fabs(footerFrame.size.width - width) > 0.5) {
+        footerFrame.size.width = width;
+        footer.frame = footerFrame;
+        self.tableView.tableFooterView = footer;
     }
-    CGFloat sideInset=18.0;
-    CGFloat buttonWidth=MAX(0,CGRectGetWidth(footer.bounds)-sideInset*2.0);
-    CGFloat buttonHeight=48.0;
-    CGFloat rowStep=56.0;
-    [footer viewWithTag:1007].frame=CGRectMake(sideInset,6,buttonWidth,buttonHeight);
-    for(NSUInteger i=0;i<3;i++) {
-        UIButton *button=[footer viewWithTag:1000+i];
-        button.frame=CGRectMake(sideInset,6+(i+1)*rowStep,buttonWidth,buttonHeight);
-    }
-    CGFloat pairGap=6.0;
-    CGFloat pairWidth=MAX(0,(buttonWidth-pairGap)/2.0);
-    [footer viewWithTag:1003].frame=CGRectMake(sideInset,6+4*rowStep,pairWidth,buttonHeight);
-    [footer viewWithTag:1004].frame=CGRectMake(sideInset+pairWidth+pairGap,6+4*rowStep,pairWidth,buttonHeight);
-    [footer viewWithTag:1005].frame=CGRectMake(sideInset,6+5*rowStep,buttonWidth,buttonHeight);
-    [footer viewWithTag:1006].frame=CGRectMake(sideInset,6+6*rowStep,buttonWidth,buttonHeight);
+    CGFloat sideInset = 18.0;
+    CGFloat buttonWidth = MAX(0, CGRectGetWidth(footer.bounds) - sideInset * 2.0);
+    CGFloat buttonHeight = 46.0;
+    CGFloat pairGap = 10.0;
+    CGFloat pairWidth = MAX(0, (buttonWidth - pairGap) / 2.0);
+    [footer viewWithTag:1005].frame = CGRectMake(sideInset, 8, pairWidth, buttonHeight);
+    [footer viewWithTag:1004].frame = CGRectMake(sideInset + pairWidth + pairGap, 8, pairWidth, buttonHeight);
 }
 
 - (void)viewDidLayoutSubviews {
@@ -895,10 +905,6 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
 }
 
 - (void)reloadContainersShowingErrors:(BOOL)showErrors {
-    self.totalButton.enabled = NO;
-    self.basicButton.enabled = NO;
-    self.advancedButton.enabled = NO;
-    self.targetedButton.enabled = NO;
     self.baiduBaseDataPath = nil;
     gBDSDidAttemptCraneLoad = YES;
     if (!BDSCraneChildSurvived()) {
@@ -913,10 +919,7 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
     Class managerClass = NSClassFromString(@"CraneManager");
     if (!handle || !managerClass || ![managerClass respondsToSelector:@selector(sharedManager)]) {
         if (!showErrors) {
-            self.totalButton.enabled = self.containers.count > 0;
-            self.basicButton.enabled = self.containers.count > 0;
-            self.advancedButton.enabled = self.containers.count > 0;
-            self.targetedButton.enabled = self.containers.count > 0;
+            [self.tableView reloadData];
             return;
         }
         self.containers = @[];
@@ -931,10 +934,7 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
     self.crane = [managerClass sharedManager];
     if (![self.crane isApplicationSupportedByCrane:BDSBaiduBundleID]) {
         if (!showErrors) {
-            self.totalButton.enabled = self.containers.count > 0;
-            self.basicButton.enabled = self.containers.count > 0;
-            self.advancedButton.enabled = self.containers.count > 0;
-            self.targetedButton.enabled = self.containers.count > 0;
+            [self.tableView reloadData];
             return;
         }
         self.containers = @[];
@@ -974,46 +974,165 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
     self.displayCurrentContainerID = configuredDefaultID ?: systemDefaultID ?: actuallyActiveID;
     self.containers = rows;
     [self.selectedContainerIDs intersectSet:[NSSet setWithArray:[rows valueForKey:@"id"]]];
-    self.totalButton.enabled = rows.count > 0;
-    self.basicButton.enabled = rows.count > 0;
-    self.advancedButton.enabled = rows.count > 0;
-    self.targetedButton.enabled = rows.count > 0;
     [self.tableView reloadData];
 }
 
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    // 0: Crane 容器列表；1: 橙色总一键随机；2: 六级配置（基础 → 禁区）
+    return 3;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    if (section == 0) {
+        return [NSString stringWithFormat:@"选择目标容器（已选 %lu / %lu）",
+                (unsigned long)self.selectedContainerIDs.count,
+                (unsigned long)self.containers.count];
+    }
+    if (section == 2) {
+        return self.selectedContainerIDs.count
+            ? @"六级配置（按选中容器状态汇总）"
+            : @"六级配置（请先勾选上方容器）";
+    }
+    return nil;
+}
+
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return self.containers.count;
+    if (section == 0) return self.containers.count ? (NSInteger)self.containers.count : 1;
+    if (section == 1) return 1;
+    return (NSInteger)BDSTierDefinitions().count;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    static NSString *identifier = @"ContainerCell";
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:identifier];
-    if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:identifier];
-    NSDictionary *row = self.containers[indexPath.row];
-    NSString *containerID = row[@"id"];
-    BOOL selected = [self.selectedContainerIDs containsObject:containerID];
-    BOOL active = [containerID isEqualToString:self.displayCurrentContainerID];
-    NSString *currentSuffix = @"（当前）";
-    NSString *title = active ? [NSString stringWithFormat:@"%@%@", row[@"name"], currentSuffix] : row[@"name"];
-    NSMutableAttributedString *styledTitle = [[NSMutableAttributedString alloc] initWithString:title];
-    if (active) {
-        [styledTitle addAttribute:NSForegroundColorAttributeName
-                           value:UIColor.systemRedColor
-                           range:NSMakeRange(title.length-currentSuffix.length, currentSuffix.length)];
+    if (indexPath.section == 0) {
+        if (!self.containers.count) {
+            UITableViewCell *empty = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+            empty.textLabel.text = @"暂无可用容器（点右上角刷新）";
+            empty.textLabel.textColor = UIColor.secondaryLabelColor;
+            empty.textLabel.font = [UIFont systemFontOfSize:14];
+            empty.selectionStyle = UITableViewCellSelectionStyleNone;
+            return empty;
+        }
+        static NSString *identifier = @"ContainerCell";
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:identifier];
+        if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:identifier];
+        NSDictionary *row = self.containers[(NSUInteger)indexPath.row];
+        NSString *containerID = row[@"id"];
+        BOOL selected = [self.selectedContainerIDs containsObject:containerID];
+        BOOL active = [containerID isEqualToString:self.displayCurrentContainerID];
+        NSString *currentSuffix = @"（当前）";
+        NSString *title = active ? [NSString stringWithFormat:@"%@%@", row[@"name"], currentSuffix] : row[@"name"];
+        NSMutableAttributedString *styledTitle = [[NSMutableAttributedString alloc] initWithString:title];
+        if (active) {
+            [styledTitle addAttribute:NSForegroundColorAttributeName
+                               value:UIColor.systemRedColor
+                               range:NSMakeRange(title.length-currentSuffix.length, currentSuffix.length)];
+        }
+        cell.textLabel.attributedText = styledTitle;
+        cell.detailTextLabel.text = row[@"summary"];
+        cell.detailTextLabel.numberOfLines = 3;
+        cell.accessoryType = selected ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+        return cell;
     }
-    cell.textLabel.attributedText = styledTitle;
-    cell.detailTextLabel.text = row[@"summary"];
-    cell.detailTextLabel.numberOfLines = 3;
-    cell.accessoryType = selected ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
-    return cell;
+
+    if (indexPath.section == 1) {
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+        BOOL hasSelection = self.selectedContainerIDs.count > 0;
+        cell.backgroundColor = hasSelection ? BDSOrangeTotalColor() : [BDSOrangeTotalColor() colorWithAlphaComponent:0.55];
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        UILabel *label = [[UILabel alloc] init];
+        label.translatesAutoresizingMaskIntoConstraints = NO;
+        label.text = hasSelection
+            ? [NSString stringWithFormat:@"总一键随机（写入 %lu 个容器）", (unsigned long)self.selectedContainerIDs.count]
+            : @"总一键随机（先勾选上方容器）";
+        label.font = [UIFont boldSystemFontOfSize:17];
+        label.textColor = UIColor.whiteColor;
+        label.textAlignment = NSTextAlignmentCenter;
+        [cell.contentView addSubview:label];
+        [NSLayoutConstraint activateConstraints:@[
+            [label.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:12],
+            [label.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-12],
+            [label.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:13],
+            [label.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-13],
+        ]];
+        return cell;
+    }
+
+    NSDictionary *tier = BDSTierDefinitions()[(NSUInteger)indexPath.row];
+    NSDictionary *config = self.selectedContainerIDs.count ? [self selectedSwitchConfiguration] : nil;
+    return BDSBuildTierEntryCell(tier, config);
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    NSString *containerID = self.containers[indexPath.row][@"id"];
-    if ([self.selectedContainerIDs containsObject:containerID]) [self.selectedContainerIDs removeObject:containerID];
-    else [self.selectedContainerIDs addObject:containerID];
-    [tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationAutomatic];
+    if (indexPath.section == 0) {
+        if (!self.containers.count) return;
+        NSString *containerID = self.containers[(NSUInteger)indexPath.row][@"id"];
+        if ([self.selectedContainerIDs containsObject:containerID]) [self.selectedContainerIDs removeObject:containerID];
+        else [self.selectedContainerIDs addObject:containerID];
+        [tableView reloadData];
+        return;
+    }
+    if (indexPath.section == 1) {
+        [self randomizeAllForSelectedContainers];
+        return;
+    }
+    NSDictionary *tier = BDSTierDefinitions()[(NSUInteger)indexPath.row];
+    [self showTierDetail:tier];
+}
+
+- (void)showTierDetail:(NSDictionary *)tier {
+    if (!self.selectedContainerIDs.count) {
+        [self showMessage:@"尚未选择容器" detail:@"请先勾选上方至少一个 Crane 容器，再进入对应分级设置。"];
+        return;
+    }
+    BDSTierDetailPage *page = [[BDSTierDetailPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    page.tier = tier;
+    page.configuration = [self selectedSwitchConfiguration];
+    __weak BDSManagerViewController *weakSelf = self;
+    page.configurationProvider = ^NSDictionary *{
+        return [weakSelf selectedSwitchConfiguration];
+    };
+    page.saveChanges = ^BOOL(NSDictionary *changes) {
+        NSMutableDictionary *merged = [changes mutableCopy] ?: [NSMutableDictionary dictionary];
+        if (changes[@"cuidIsolation"]) merged[@"cuidOff112404"] = @YES;
+        if (changes[@"blockStatCashTelemetry"]) merged[@"cashBlockDefault192"] = @YES;
+        return [weakSelf saveSwitchChanges:merged];
+    };
+
+    NSString *tierID = tier[@"id"];
+    NSMutableArray<NSDictionary *> *extras = [NSMutableArray array];
+    if ([tierID isEqualToString:@"basic"]) {
+        [extras addObject:@{
+            @"title": @"单独随机基础参数（不动身份和定向）",
+            @"subtitle": @"只更换机型、系统版本、主机名、Wi-Fi、存储与电池种子",
+            @"action": ^{ [weakSelf randomizeBasicForSelectedContainers]; },
+        }];
+    } else if ([tierID isEqualToString:@"king"]) {
+        [extras addObject:@{
+            @"title": @"单独随机高级身份（IDFA / IDFV / CUID / UTDID）",
+            @"subtitle": @"只更换五项长期身份，不动基础与定向参数",
+            @"action": ^{ [weakSelf randomizeAdvancedForSelectedContainers]; },
+        }];
+        [extras addObject:@{
+            @"title": @"定向指纹细项与单选随机（不锁死）",
+            @"subtitle": @"手动勾选系统/机型/屏幕/网页系统/推送 5 项，按需开关或随机",
+            @"action": ^{ [weakSelf randomizeTargetedForSelectedContainers]; },
+        }];
+    } else if ([tierID isEqualToString:@"god"]) {
+        [extras addObject:@{
+            @"title": @"进入设备标识(CUID) 五子项页",
+            @"subtitle": @"总开关 + 设备号 / 新号 / 旧号 / 推号 / 搜号 逐项控制",
+            @"action": ^{ [weakSelf showCuidSettings]; },
+        }];
+        [extras addObject:@{
+            @"title": @"清除推送编号（BNPush）",
+            @"subtitle": @"清除选中容器共享组中的 BNPush 推送缓存",
+            @"color": UIColor.systemOrangeColor,
+            @"action": ^{ [weakSelf clearPushIdentityForSelectedContainers]; },
+        }];
+    }
+    page.extraActions = extras;
+    [self.navigationController pushViewController:page animated:YES];
 }
 
 - (void)randomizeAllForSelectedContainers {
@@ -1103,6 +1222,8 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
     BOOL saved=[self saveSwitchChanges:BDSSafeSwitchValues()];
     [self showMessage:saved?@"已恢复安全":@"部分保存失败" detail:saved?@"选中容器的所有开关已关闭，参数值保留。请彻底关闭百度后重新打开。":@"请刷新容器列表后检查设置。"];
 }
+
+#pragma mark - 五、配置落盘校验与推送编号清理
 
 - (NSArray<NSString *> *)pushPreferencePathsForContainerID:(NSString *)containerID {
     if (!containerID.length || !self.crane) return @[];

@@ -1,5 +1,95 @@
 #import <Foundation/Foundation.h>
 
+// ============================================================================
+//  BDSConfigPolicy.h —— 配置策略与六级分类总表
+//  --------------------------------------------------------------------------
+//  目录：
+//    一、六级分类总表（基础 / 中级 / 高级 / 王级 / 神级 / 禁区）
+//    二、底层开关集合、CUID 子项、持久化与恢复安全策略
+//    三、随机生成器（Wi-Fi SSID/BSSID、磁盘剩余比例、真人风格设备名）
+// ============================================================================
+
+#pragma mark - 一、六级分类总表（UI 展示、自检与代码分区统一口径）
+
+// 供 UI 展示与自检使用的六级结构；总一键开关不再按界面下标截取，彻底与 UI 排序解耦。
+static NSArray<NSDictionary *> *BDSTierDefinitions(void) {
+    static NSArray<NSDictionary *> *tiers;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        tiers = @[
+            @{
+                @"id": @"basic", @"num": @"一", @"name": @"基础",
+                @"subtitle": @"设备外观与常规系统信息", @"risk": @NO,
+                @"items": @[
+                    @{@"key": @"enabled", @"name": @"基础功能总开关", @"note": @"系统版本、机型名称、主机名总控"},
+                    @{@"key": @"spoofProcessHardware", @"name": @"主机名与内存参数", @"note": @"NSProcessInfo 内存与主机名"},
+                    @{@"key": @"spoofLocale", @"name": @"语言、地区与时区", @"note": @"固定内地 Asia/Shanghai (UTC+8)"},
+                    @{@"key": @"spoofCarrier", @"name": @"运营商与蜂窝制式", @"note": @"跟随真卡，无信号时按机型补 4G/5G"},
+                    @{@"key": @"spoofStorage", @"name": @"存储容量参数", @"note": @"NSFileManager 磁盘总容量与剩余空间"},
+                ],
+            },
+            @{
+                @"id": @"medium", @"num": @"二", @"name": @"中级",
+                @"subtitle": @"网络环境、开机时长与电池状态", @"risk": @NO,
+                @"items": @[
+                    @{@"key": @"spoofWiFi", @"name": @"Wi-Fi 名称与路由器 MAC", @"note": @"成套家用路由名与对应厂商 OUI"},
+                    @{@"key": @"spoofLocalIP", @"name": @"本地内网 IP", @"note": @"en0 IPv4 与 getsockname 私网统一"},
+                    @{@"key": @"spoofProxyDetection", @"name": @"代理 / VPN 检测隐藏", @"note": @"默认常开，隐藏 utun 与系统代理"},
+                    @{@"key": @"spoofBootTime", @"name": @"启动时间 / 运行时长", @"note": @"kern.boottime 与 systemUptime 两条路同步"},
+                    @{@"key": @"spoofBattery", @"name": @"电池电量与未充电状态", @"note": @"每天首次抽 40%~90%，当天最低 25%"},
+                ],
+            },
+            @{
+                @"id": @"advanced", @"num": @"三", @"name": @"高级",
+                @"subtitle": @"C 层硬件内核对齐 & 隐私沙盒防护", @"risk": @NO,
+                @"items": @[
+                    @{@"key": @"spoofSysctl", @"name": @"系统硬件与内核对齐", @"note": @"sysctl / uname / MobileGestalt 硬件对齐"},
+                    @{@"key": @"spoofCPU", @"name": @"CPU 核数与芯片族", @"note": @"hw.ncpu / hw.physicalcpu / hw.cpufamily"},
+                    @{@"key": @"spoofStatfs", @"name": @"磁盘剩余空间（C 层）", @"note": @"statfs / statvfs 同步基础容量比例"},
+                    @{@"key": @"spoofDlopen", @"name": @"dlopen 反检测", @"note": @"拦截可疑越狱动态库探测"},
+                    @{@"key": @"spoofPasteboard", @"name": @"剪贴板保护", @"note": @"后台静默读取通用剪贴板返回空"},
+                    @{@"key": @"spoofLocation", @"name": @"定位保护", @"note": @"返回未开启定位与拒绝授权"},
+                    @{@"key": @"spoofUbiquity", @"name": @"iCloud 容器隔离", @"note": @"隔离百度相关 Ubiquity 容器"},
+                    @{@"key": @"spoofPrivacyPermissions", @"name": @"通讯录与日历保护", @"note": @"权限查询返回拒绝（不动相机相册）"},
+                ],
+            },
+            @{
+                @"id": @"king", @"num": @"四", @"name": @"王级",
+                @"subtitle": @"长期身份（IDFA / IDFV）& 百度定向指纹", @"risk": @NO,
+                @"items": @[
+                    @{@"key": @"spoofAdvertisingIdentifiers", @"name": @"广告标识（IDFA）", @"note": @"跟随真实 ATT 授权状态，已授权时给随机 UUID"},
+                    @{@"key": @"spoofBaiduSDK", @"name": @"百度身份与登录建档（IDFV / di）", @"note": @"UIDevice/BDP IDFV 与 Passport 登录建档"},
+                    @{@"key": @"spoofBaiduTargetedScreen", @"name": @"定向 · 屏幕参数", @"note": @"只改百度侧屏幕信息，不改真机界面；总一键默认开", @"targeted": @YES},
+                    @{@"key": @"spoofBaiduTargetedUA", @"name": @"定向 · 网页系统号（UA）", @"note": @"同步 UA 的 CPU 段与 P2 段系统号；总一键默认开", @"targeted": @YES},
+                ],
+            },
+            @{
+                @"id": @"god", @"num": @"五", @"name": @"神级",
+                @"subtitle": @"CUID 五件套容器隔离 & 核心上报拦截", @"risk": @NO,
+                @"items": @[
+                    @{@"key": @"cuidIsolation", @"name": @"设备标识(CUID)隔离总开关", @"off": @YES, @"note": @"管理器总一键自动开+删锁；插件总一键不动"},
+                    @{@"key": @"blockLaunchTimeUpload", @"name": @"拦截启动时间上报", @"note": @"拦截 device_info.db 历史启动记录上报"},
+                    @{@"key": @"blockStatCashTelemetry", @"name": @"阻止金额 / 提现统计上报", @"off": @YES, @"note": @"原生 + WebView 实时生效，关掉立刻停"},
+                ],
+            },
+            @{
+                @"id": @"forbidden", @"num": @"六", @"name": @"禁区",
+                @"subtitle": @"高风险项 · 默认彻底关闭，总一键不碰", @"risk": @YES,
+                @"items": @[
+                    @{@"key": @"bypassJailbreakDetect", @"name": @"防越狱检测", @"off": @YES, @"note": @"默认关 · 强侵入文件/dyld/Bundle 钩子"},
+                    @{@"key": @"spoofKeychain", @"name": @"Keychain 拦截", @"off": @YES, @"note": @"默认关 · 易导致登录态异常"},
+                    @{@"key": @"spoofAppGroup", @"name": @"App Group 隔离", @"off": @YES, @"note": @"默认关 · 易影响组件共享数据"},
+                    @{@"key": @"spoofWebKitCookie", @"name": @"WebKit Cookie 过滤", @"off": @YES, @"note": @"默认关 · 易导致网页掉登录"},
+                    @{@"key": @"spoofUserAgent", @"name": @"自定义 User-Agent", @"off": @YES, @"note": @"默认关 · 易与百度内置 UA 冲突"},
+                ],
+            },
+        ];
+    });
+    return tiers;
+}
+
+#pragma mark - 二、底层开关集合、CUID 子项、持久化与恢复安全策略
+
 static NSArray<NSArray<NSDictionary *> *> *BDSSettingGroups(void) {
     return @[
         @[@{@"key":@"enabled",@"name":@"基础功能"},
@@ -84,6 +174,57 @@ static BOOL BDSCuidChildEnabled(NSDictionary *config, NSString *slot) {
     id v = config[BDSCuidChildKeyForSlot(slot)];
     return v ? [v boolValue] : NO;
 }
+static NSUInteger BDSCuidEnabledChildCount(NSDictionary *config) {
+    NSUInteger count = 0;
+    for (NSString *slot in BDSCuidSlotKeys()) {
+        if (BDSCuidChildEnabled(config, slot)) count++;
+    }
+    return count;
+}
+static NSUInteger BDSTierEnabledCount(NSDictionary *config, NSDictionary *tier) {
+    if (![config isKindOfClass:NSDictionary.class] || ![tier isKindOfClass:NSDictionary.class]) return 0;
+    NSUInteger count = 0;
+    for (NSDictionary *item in tier[@"items"]) {
+        NSString *key = item[@"key"];
+        if (!key.length) continue;
+        id stored = config[key];
+        BOOL on = stored ? [stored boolValue]
+                         : ([key isEqualToString:@"blockLaunchTimeUpload"] ||
+                            [key isEqualToString:@"spoofProxyDetection"]);
+        if (on) count++;
+    }
+    return count;
+}
+static NSString *BDSTierBadgeText(NSDictionary *config, NSDictionary *tier) {
+    if (![config isKindOfClass:NSDictionary.class]) return @"先选容器";
+    NSArray *items = tier[@"items"];
+    NSUInteger on = BDSTierEnabledCount(config, tier);
+    NSUInteger total = items.count;
+    if ([tier[@"risk"] boolValue]) {
+        return on == 0 ? [NSString stringWithFormat:@"0/%lu 全关", (unsigned long)total]
+                       : [NSString stringWithFormat:@"⚠ %lu/%lu 已开", (unsigned long)on, (unsigned long)total];
+    }
+    if ([tier[@"id"] isEqualToString:@"god"] && [config[@"cuidIsolation"] boolValue]) {
+        return [NSString stringWithFormat:@"%lu/%lu · %lu子项",
+                (unsigned long)on, (unsigned long)total, (unsigned long)BDSCuidEnabledChildCount(config)];
+    }
+    return [NSString stringWithFormat:@"%lu/%lu 开", (unsigned long)on, (unsigned long)total];
+}
+static NSString *BDSTierSummaryLine(NSDictionary *config) {
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    for (NSDictionary *tier in BDSTierDefinitions()) {
+        NSUInteger on = BDSTierEnabledCount(config, tier);
+        NSString *name = tier[@"name"];
+        if ([tier[@"risk"] boolValue]) {
+            [parts addObject:on == 0 ? [NSString stringWithFormat:@"%@全关", name]
+                                     : [NSString stringWithFormat:@"%@⚠%lu", name, (unsigned long)on]];
+        } else {
+            [parts addObject:on > 0 ? [NSString stringWithFormat:@"%@✓", name]
+                                    : [NSString stringWithFormat:@"%@关", name]];
+        }
+    }
+    return [parts componentsJoinedByString:@"  "];
+}
 static BOOL BDSRandomModeWasRun(NSDictionary *config, NSString *mode) {
     if (![config isKindOfClass:NSDictionary.class] || !mode.length) return NO;
     NSString *flag = [NSString stringWithFormat:@"didRandomize%@%@",
@@ -119,6 +260,7 @@ static NSDictionary *BDSSafeSwitchValues(void) {
     NSMutableDictionary *values=[NSMutableDictionary dictionary];
     for(NSString *key in BDSRegularKeys()) values[key]=@NO;
     for(NSString *key in BDSRiskKeys()) values[key]=@NO;
+    values[@"bypassJailbreakDetect"]=@NO;
     for(NSString *key in BDSSelectedTargetKeys()) values[key]=@NO;
     values[@"spoofScreen"]=@NO;
     values[@"spoofBaiduTargeted"]=@NO;
@@ -162,6 +304,8 @@ static void BDSApplyInitialDefaults(NSMutableDictionary *config, NSDictionary *s
         config[@"configVersion"]=@189;
     }
 }
+
+#pragma mark - 三、随机生成器（Wi-Fi / 磁盘比例 / 设备名）
 
 // ---- 随机 WiFi SSID（一键基础时自动配一个）----
 //
