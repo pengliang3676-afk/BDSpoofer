@@ -16,8 +16,10 @@
 //    【九、入口构造】constructor 启动装配（只装已开启模块的钩子，禁区关闭零挂钩）
 //  --------------------------------------------------------------------------
 //
+//  12.08.02：六级自检「王级」增加「屏幕网址 ua/cua」一行。打开自检就能看改写样例前后、
+//    真机像素 / 抽中像素、外层钩子有没有挂上。不用再靠提现探针 txt 判断这项。
 //  12.08.01：重构六级 UI（基础/中级/高级/王级/神级/禁区）、统一可视化六级自检、修复灵动岛 statusBar=54、整理全文件代码注释。
-//    【后补并入】把 inapp-shot-112901 上已验证的「屏幕网址改写」并进本分支，版本号仍保持 12.08.01。
+//    【后补并入】把 inapp-shot-112901 上已验证的「屏幕网址改写」并进本分支（当时版本号仍写 12.08.01）。
 //    增加内容：
 //      - 定向屏幕开着时，改写请求 URL 里 ua / cua 的「宽_高_iphone_」前两段为抽中机型 native 像素
 //        （例如 14 Pro → 1179_2556）；App 版本尾巴不动；UIScreen 仍是真机。
@@ -2784,7 +2786,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.08.01）=========="];
+    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.08.02）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -3970,7 +3972,7 @@ static void bds_pass_smsLogin(id self, SEL _cmd, id cc, id phone, id code, id en
 }
 
 // --------------------------------------------------------------------------
-// 【并入自 inapp-shot-112901 / 12.10.02】屏幕网址改写（本分支版本号仍用 12.08.01）
+// 【并入自 inapp-shot-112901 / 12.10.02】屏幕网址改写（本分支现版本 12.08.02）
 //
 // 背景：
 //   定向屏幕开着时，百度自有出口（getScreenResolution / bp_resolution 等）已经跟着
@@ -6812,7 +6814,7 @@ static NSString *BDSConfigRest(void) {
     NSString *batText = cfgBool(@"spoofBattery", NO)
         ? [NSString stringWithFormat:@"电量 %ld%%", (long)lroundf(bds_battery_level() * 100.0f)]
         : @"电量真机";
-    return [NSString stringWithFormat:@"IP %@ · %@ · 12.08.01", ipText, batText];
+    return [NSString stringWithFormat:@"IP %@ · %@ · 12.08.02", ipText, batText];
 }
 
 static NSString *BDSConfigSummary(void) {
@@ -8873,7 +8875,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.08.01";
+    page.title=@"卐解 12.08.02";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.tierSummary=BDSTierSummaryLine(g_config);
@@ -10418,6 +10420,53 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
             (scrOn || uaOn) ? @"ok" : @"off",
             h > 0)];
     }
+    {
+        // 12.08.02：专门给「网址里的屏幕像素」一眼对照。
+        // 样例字符串走同一套 bds_rewrite_screen_tokens，和真实请求改写相同。
+        // 真机像素来自 UIScreen（不 hook）；抽中像素来自定向配置。
+        BOOL scrOn = cfgBool(@"spoofBaiduTargetedScreen", NO);
+        // nativeBounds 竖屏是 宽×高，和 ua 段「宽_高」一致。
+        CGRect native = UIScreen.mainScreen.nativeBounds;
+        NSInteger realW = (NSInteger)native.size.width;
+        NSInteger realH = (NSInteger)native.size.height;
+        NSInteger wantW = tg_px_w();
+        NSInteger wantH = tg_px_h();
+        NSString *sampleIn = @"750_1334_iphone_7.14.0.10_0";
+        NSString *sampleOut = bds_rewrite_screen_tokens(sampleIn) ?: sampleIn;
+        BOOL rewritten = scrOn && sampleOut.length && ![sampleOut isEqualToString:sampleIn];
+        BOOL hookOuter = (bds_o_screen_dt1 != NULL) || (bds_o_screen_wk != NULL);
+        BOOL hookInner = (bds_o_wk_load != NULL) || (bds_o_dt1 != NULL);
+        NSString *verdict;
+        NSString *state;
+        if (!scrOn) {
+            verdict = @"定向屏幕关着，网址不会改";
+            state = @"off";
+        } else if (rewritten && hookOuter) {
+            verdict = @"改写已生效（样例已变，外层钩子已挂）";
+            state = @"ok";
+        } else if (rewritten && !hookOuter) {
+            verdict = @"样例能改；外层钩子还没挂上（打开后等 1 秒再看）";
+            state = @"warn";
+        } else {
+            verdict = @"定向屏幕开着，但样例没改成功";
+            state = @"warn";
+        }
+        NSMutableString *urlDetail = [NSMutableString stringWithFormat:
+            @"%@\n开关：%@\n真机像素：%ld_%ld（UIScreen，不改）\n抽中像素：%ld_%ld（写入 ua/cua）\n样例前：%@\n样例后：%@\n内层钩子：%@ · 外层钩子：%@",
+            verdict,
+            BDSOnOff(scrOn),
+            (long)realW, (long)realH,
+            (long)wantW, (long)wantH,
+            sampleIn, sampleOut,
+            hookInner ? @"已挂" : @"未挂",
+            hookOuter ? @"已挂" : @"未挂"];
+        [kingRows addObject:bds_st_row(
+            @"屏幕网址 ua/cua 像素改写",
+            urlDetail,
+            rewritten ? [NSString stringWithFormat:@"%ld_%ld", (long)wantW, (long)wantH] : @"未改",
+            state,
+            rewritten)];
+    }
 
     // ---- 五、神级 ----
     NSMutableArray<NSDictionary *> *godRows = [NSMutableArray array];
@@ -10546,7 +10595,7 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
 
     // 导出纯文本报告（复制 / 分享 TXT 共用，严格按六级顺序排版）
     NSMutableString *plain = [NSMutableString string];
-    [plain appendFormat:@"【卐解 12.08.01 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
+    [plain appendFormat:@"【卐解 12.08.02 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
         verdictTitle, verdictSub, BDSConfigRest()];
     for (NSDictionary *sec in sections) {
         [plain appendFormat:@"\n========== %@（%@）==========\n", sec[@"title"], sec[@"badge"]];

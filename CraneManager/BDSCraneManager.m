@@ -8,11 +8,11 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.08.02：插件自检增加「屏幕网址 ua/cua」对照行。管理器仍无功能改动，只升版本号。
 //  12.08.01 后补说明（给后续维护看）：
 //    插件 M 已并入「屏幕网址 ua/cua 像素改写」（来自 inapp-shot 12.10.02）。
 //    管理器这边没有对应逻辑改动：总一键本来就会写定向屏幕像素并打开
 //    spoofBaiduTargetedScreen；注入新 dylib 后读同一份配置即可。
-//    版本号仍是 12.08.01，deb 行为与并入前一致。
 // ============================================================================
 
 #import <Foundation/Foundation.h>
@@ -740,7 +740,7 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.08.01";
+    self.title = @"卍解 12.08.02";
     self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.selectedContainerIDs = [NSMutableSet set];
     self.targetedSelectionKeys = [NSMutableSet set];
