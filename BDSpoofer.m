@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.10.01：网址里的 ua、cua 屏幕像素改成抽中机型的像素。系统屏幕仍是真机。
 //  12.07.02：电量改成按天刷新。每天第一次打开在 40%~90% 抽一次，当天接着掉到 25%。
 //    开着每掉 1% 用 10~20 分钟，关掉仍用 40~90 分钟。两档速度仍由总一键定。
 //  12.07.01：版本号改成发布日期。功能和 12.5.94 一样。
@@ -2650,7 +2651,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.07.02）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.10.01）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -3811,13 +3812,66 @@ static void bds_pass_smsLogin(id self, SEL _cmd, id cc, id phone, id code, id en
     id merged = (extra && ![extra isKindOfClass:NSDictionary.class]) ? extra : BDSMergeLoginDevice(extra);
     ((BDSPassSmsIMP)bds_o_smsLogin)(self, _cmd, cc, phone, code, enc, merged, success, verify, failure);
 }
+// 网址参数 ua / cua 是「宽_高_iphone_版本」。宽高以前一直是真机像素。
+// 定向屏幕开着时，只把前两个数字换成抽中机型的物理像素，版本号不动。
+static NSString *bds_rewrite_screen_tokens(NSString *s) {
+    if (!tg_screen_enabled() || ![s isKindOfClass:NSString.class] || s.length < 12) return s;
+    static NSRegularExpression *rx;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        rx = [NSRegularExpression regularExpressionWithPattern:@"(?<![0-9])[0-9]{3,4}_[0-9]{3,4}_iphone_"
+                                                      options:0 error:nil];
+    });
+    if (!rx) return s;
+    NSRange all = NSMakeRange(0, s.length);
+    if (![rx firstMatchInString:s options:0 range:all]) return s;
+    NSString *repl = [NSString stringWithFormat:@"%ld_%ld_iphone_", (long)tg_px_w(), (long)tg_px_h()];
+    return [rx stringByReplacingMatchesInString:s options:0 range:all withTemplate:tg_tpl_escape(repl)];
+}
+
+static NSURL *bds_url_rewrite_screen_ua(NSURL *u) {
+    if (!tg_screen_enabled() || ![u isKindOfClass:NSURL.class]) return u;
+    NSURLComponents *comp = [NSURLComponents componentsWithURL:u resolvingAgainstBaseURL:NO];
+    if (!comp.queryItems.count) return u;
+    BOOL changed = NO;
+    NSMutableArray *items = [NSMutableArray arrayWithCapacity:comp.queryItems.count];
+    for (NSURLQueryItem *it in comp.queryItems) {
+        NSString *nv = bds_rewrite_screen_tokens(it.value);
+        if (it.value && nv && ![nv isEqualToString:it.value]) {
+            changed = YES;
+            [items addObject:[NSURLQueryItem queryItemWithName:it.name value:nv]];
+        } else {
+            [items addObject:it];
+        }
+    }
+    if (!changed) return u;
+    comp.queryItems = items;
+    return comp.URL ?: u;
+}
+
+static NSURLRequest *bds_request_with_screen_ua(NSURLRequest *req) {
+    if (![req isKindOfClass:NSURLRequest.class]) return req;
+    NSURL *nu = bds_url_rewrite_screen_ua(req.URL);
+    if (!nu || [nu isEqual:req.URL]) return req;
+    NSMutableURLRequest *m = [req mutableCopy];
+    if (!m) return req;
+    m.URL = nu;
+    return m;
+}
+
+static IMP bds_o_wk_load;
+static void bds_wk_loadRequest(id self, SEL _cmd, NSURLRequest *req) {
+    NSURLRequest *r = bds_request_with_screen_ua(req);
+    if (bds_o_wk_load) ((void (*)(id, SEL, NSURLRequest *))bds_o_wk_load)(self, _cmd, r);
+}
+
 static id bds_pass_dt1(id self, SEL _cmd, NSURLRequest *req) {
-    NSURLRequest *r = BDSRewriteArchiveRequest(req);
+    NSURLRequest *r = BDSRewriteArchiveRequest(bds_request_with_screen_ua(req));
     if (!bds_pass_orig_ok(bds_o_dt1)) return nil;
     return ((id (*)(id, SEL, id))bds_o_dt1)(self, _cmd, r);
 }
 static id bds_pass_dt2(id self, SEL _cmd, NSURLRequest *req, id handler) {
-    NSURLRequest *r = BDSRewriteArchiveRequest(req);
+    NSURLRequest *r = BDSRewriteArchiveRequest(bds_request_with_screen_ua(req));
     if (!bds_pass_orig_ok(bds_o_dt2)) return nil;
     return ((id (*)(id, SEL, id, id))bds_o_dt2)(self, _cmd, r, handler);
 }
@@ -8618,7 +8672,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.07.02";
+    page.title=@"卐解 12.10.01";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
@@ -10359,6 +10413,11 @@ hookInst(cls, @selector(systemUptime), (IMP)new_systemUptime, &orig_systemUptime
         // 定向机型/iOS/屏幕不依赖基础总开关；内部 IDFV 出口随高级身份一起安装并共用同一个值。
         if (cfgBool(@"spoofBaiduTargeted", NO) || cfgBool(@"spoofBaiduSDK", NO)) {
             installBaiduTargetedHooks();
+        }
+        if (cfgBool(@"spoofBaiduTargetedScreen", NO)) {
+            bds_pass_install_session();
+            Class wk = objc_getClass("WKWebView");
+            if (wk) hookInst(wk, @selector(loadRequest:), (IMP)bds_wk_loadRequest, &bds_o_wk_load);
         }
 
         // 登录页网页标识：只替换 CPU iPhone OS 的系统号，跟随 di 的 SystemVersion。
