@@ -56,6 +56,9 @@ assert 'config[@"deviceProfileName"] ?: config[@"hwMachine"]' in manager
 assert 'config[@"targetedDeviceProfileName"] ?: config[@"targetedHwMachine"]' in manager
 assert 'NSString *currentSuffix = @"（当前）"' in manager and 'UIColor.systemRedColor' in manager
 assert 'page.title=@"卐解 12.08.01"' in plugin
+# 并入自 inapp-shot 的屏幕网址改写（版本号仍 12.08.01）
+assert 'bds_rewrite_screen_tokens' in plugin and 'bds_install_screen_outer' in plugin
+assert '[0-9]{3,4}_[0-9]{3,4}_iphone_' in plugin
 assert 'hw.memsize' in plugin and 'hw.cpufamily' in plugin and 'MGCopyAnswer' in plugin
 assert 'ProductType' in plugin and 'HWModelStr' in plugin and 'kern.osrelease' in plugin
 assert 'BDSAlignmentSelfCheck' in plugin

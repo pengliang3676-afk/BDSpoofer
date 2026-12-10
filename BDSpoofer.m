@@ -8,7 +8,7 @@
 //    【一、基础】    UIDevice / NSProcessInfo / NSLocale / NSTimeZone / 运营商 / UIScreen / 磁盘
 //    【二、中级】    电池电量 / IOKit 电源 / Wi-Fi / 本地 IP / 代理隐藏 / 已装 App 名单
 //    【三、高级】    sysctl / CPU / 硬件对齐 / statfs / dlopen / 剪贴板 / 定位 / iCloud / 隐私权限
-//    【四、王级】    IDFA / 百度 SDK(IDFV) / 百度定向指纹(含灵动岛/UA) / Passport 登录建档
+//    【四、王级】    IDFA / 百度 SDK(IDFV) / 百度定向指纹(含灵动岛/UA/屏幕网址 ua·cua) / Passport 登录建档
 //    【五、神级】    CUID 五件套容器隔离 / 拦截启动时间上报 / 阻止金额提现统计上报
 //    【六、禁区】    越狱路径与绕过(C/dyld/ObjC/Bundle) / Keychain / App Group / Cookie / 自定义 UA
 //    【七、辅助工具】悬浮球独立窗口 / 播放页自动上滑 / 机型池套用
@@ -17,6 +17,14 @@
 //  --------------------------------------------------------------------------
 //
 //  12.08.01：重构六级 UI（基础/中级/高级/王级/神级/禁区）、统一可视化六级自检、修复灵动岛 statusBar=54、整理全文件代码注释。
+//    【后补并入】把 inapp-shot-112901 上已验证的「屏幕网址改写」并进本分支，版本号仍保持 12.08.01。
+//    增加内容：
+//      - 定向屏幕开着时，改写请求 URL 里 ua / cua 的「宽_高_iphone_」前两段为抽中机型 native 像素
+//        （例如 14 Pro → 1179_2556）；App 版本尾巴不动；UIScreen 仍是真机。
+//      - 挂钩 NSURLSession dataTaskWithRequest / dataTaskWithURL 与 WKWebView loadRequest。
+//      - 启动约 0.5 秒后再套一层外层钩子，让提现探针记到的是改后像素，而不是真机 750_1334。
+//    来源提交：inapp-shot-112901 的 c7254dc（首次改写）+ 770c2ae（探针外层）。
+//    未改：六级 UI、总一键/CUID 约定、机型池、电量、管理器行为。
 //  12.07.02：电量改成按天刷新。每天第一次打开在 40%~90% 抽一次，当天接着掉到 25%。
 //    开着每掉 1% 用 10~20 分钟，关掉仍用 40~90 分钟。两档速度仍由总一键定。
 //  12.07.01：版本号改成发布日期。功能和 12.5.94 一样。
@@ -3960,13 +3968,123 @@ static void bds_pass_smsLogin(id self, SEL _cmd, id cc, id phone, id code, id en
     id merged = (extra && ![extra isKindOfClass:NSDictionary.class]) ? extra : BDSMergeLoginDevice(extra);
     ((BDSPassSmsIMP)bds_o_smsLogin)(self, _cmd, cc, phone, code, enc, merged, success, verify, failure);
 }
+
+// --------------------------------------------------------------------------
+// 【并入自 inapp-shot-112901 / 12.10.02】屏幕网址改写（本分支版本号仍用 12.08.01）
+//
+// 背景：
+//   定向屏幕开着时，百度自有出口（getScreenResolution / bp_resolution 等）已经跟着
+//   抽中机型走。但普通请求 URL 里的 ua / cua 仍是「宽_高_iphone_App版本」，前两个
+//   数字以前一直是真机物理像素（SE2 就是 750_1334），和抽中的 13 Pro / 14 Pro 对不上。
+//
+// 做了什么：
+//   1) bds_rewrite_screen_tokens：把字符串里的 数字_数字_iphone_ 换成
+//      tg_px_w()_tg_px_h()_iphone_（抽中机型 native 像素）。App 版本尾巴不动。
+//      也覆盖 cua 写成 %40750_1334_iphone_ 这种编码形式。
+//   2) NSURLSession dataTaskWithRequest: / completionHandler: 走 bds_pass_dt*，
+//      在登录归档改写之前先改屏幕段。
+//   3) WKWebView loadRequest: 同样改。
+//   4) bds_install_screen_outer：启动后再晚约 0.5 秒套一层。原因是提现探针
+//      BDSWithdrawProbe 在主队列才挂钩，会包在启动时那层外面；探针先记到旧的
+//      750_1334，看起来像没改成功。晚挂一层后，探针记到的就是改过的像素。
+//
+// 不改：
+//   UIScreen 仍是真机；系统玻璃、触控、截屏尺寸不动。
+//   开关仍是 spoofBaiduTargetedScreen（总一键 / 一键基础会打开）。
+//   不碰 CUID、不碰机型池、不碰六级 UI。
+// --------------------------------------------------------------------------
+static NSString *bds_rewrite_screen_tokens(NSString *s) {
+    if (!tg_screen_enabled() || ![s isKindOfClass:NSString.class] || s.length < 12) return s;
+    static NSRegularExpression *rx;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        rx = [NSRegularExpression regularExpressionWithPattern:@"(^|[^0-9%]|%40)([0-9]{3,4}_[0-9]{3,4}_iphone_)"
+                                                      options:0 error:nil];
+    });
+    if (!rx) return s;
+    NSRange all = NSMakeRange(0, s.length);
+    if (![rx firstMatchInString:s options:0 range:all]) return s;
+    NSString *repl = [NSString stringWithFormat:@"$1%ld_%ld_iphone_", (long)tg_px_w(), (long)tg_px_h()];
+    return [rx stringByReplacingMatchesInString:s options:0 range:all withTemplate:repl];
+}
+
+static NSURL *bds_url_rewrite_screen_ua(NSURL *u) {
+    if (!tg_screen_enabled() || ![u isKindOfClass:NSURL.class]) return u;
+    NSString *abs = u.absoluteString;
+    NSString *neu = bds_rewrite_screen_tokens(abs);
+    if (!neu.length || [neu isEqualToString:abs]) return u;
+    return [NSURL URLWithString:neu] ?: u;
+}
+
+static NSURLRequest *bds_request_with_screen_ua(NSURLRequest *req) {
+    if (![req isKindOfClass:NSURLRequest.class]) return req;
+    NSURL *nu = bds_url_rewrite_screen_ua(req.URL);
+    if (!nu || [nu isEqual:req.URL]) return req;
+    NSMutableURLRequest *m = [req mutableCopy];
+    if (!m) return req;
+    m.URL = nu;
+    return m;
+}
+
+static IMP bds_o_wk_load;
+static void bds_wk_loadRequest(id self, SEL _cmd, NSURLRequest *req) {
+    NSURLRequest *r = bds_request_with_screen_ua(req);
+    if (bds_o_wk_load) ((void (*)(id, SEL, NSURLRequest *))bds_o_wk_load)(self, _cmd, r);
+}
+
+// 提现探针在主队列才挂钩，会包在启动时那层的外面，先把原来的 750_1334 记下来。
+// 这里晚一点再套一层，探针记到的就是改过的像素。只用一套新函数，避免和原来的钩子套成环。
+static IMP bds_o_screen_dt1, bds_o_screen_dt2, bds_o_screen_dtu, bds_o_screen_dtu2, bds_o_screen_wk;
+static id bds_screen_outer_dt1(id self, SEL _cmd, NSURLRequest *req) {
+    NSURLRequest *r = bds_request_with_screen_ua(req);
+    if (!bds_o_screen_dt1) return nil;
+    return ((id (*)(id, SEL, id))bds_o_screen_dt1)(self, _cmd, r);
+}
+static id bds_screen_outer_dt2(id self, SEL _cmd, NSURLRequest *req, id handler) {
+    NSURLRequest *r = bds_request_with_screen_ua(req);
+    if (!bds_o_screen_dt2) return nil;
+    return ((id (*)(id, SEL, id, id))bds_o_screen_dt2)(self, _cmd, r, handler);
+}
+static id bds_screen_outer_dtu(id self, SEL _cmd, NSURL *url) {
+    NSURL *nu = bds_url_rewrite_screen_ua(url);
+    if (!bds_o_screen_dtu) return nil;
+    return ((id (*)(id, SEL, id))bds_o_screen_dtu)(self, _cmd, nu);
+}
+static id bds_screen_outer_dtu2(id self, SEL _cmd, NSURL *url, id handler) {
+    NSURL *nu = bds_url_rewrite_screen_ua(url);
+    if (!bds_o_screen_dtu2) return nil;
+    return ((id (*)(id, SEL, id, id))bds_o_screen_dtu2)(self, _cmd, nu, handler);
+}
+static void bds_screen_outer_wk(id self, SEL _cmd, NSURLRequest *req) {
+    NSURLRequest *r = bds_request_with_screen_ua(req);
+    if (bds_o_screen_wk) ((void (*)(id, SEL, NSURLRequest *))bds_o_screen_wk)(self, _cmd, r);
+}
+static void bds_screen_steal(Class cls, SEL sel, IMP newImp, IMP *slot) {
+    if (!cls || !slot || *slot) return;
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return;
+    IMP cur = method_getImplementation(m);
+    if (!cur || cur == newImp) return;
+    *slot = cur;
+    method_setImplementation(m, newImp);
+}
+static void bds_install_screen_outer(void) {
+    if (!cfgBool(@"spoofBaiduTargetedScreen", NO)) return;
+    Class sess = objc_getClass("NSURLSession");
+    bds_screen_steal(sess, @selector(dataTaskWithRequest:), (IMP)bds_screen_outer_dt1, &bds_o_screen_dt1);
+    bds_screen_steal(sess, @selector(dataTaskWithRequest:completionHandler:), (IMP)bds_screen_outer_dt2, &bds_o_screen_dt2);
+    bds_screen_steal(sess, @selector(dataTaskWithURL:), (IMP)bds_screen_outer_dtu, &bds_o_screen_dtu);
+    bds_screen_steal(sess, @selector(dataTaskWithURL:completionHandler:), (IMP)bds_screen_outer_dtu2, &bds_o_screen_dtu2);
+    bds_screen_steal(objc_getClass("WKWebView"), @selector(loadRequest:), (IMP)bds_screen_outer_wk, &bds_o_screen_wk);
+}
+
 static id bds_pass_dt1(id self, SEL _cmd, NSURLRequest *req) {
-    NSURLRequest *r = BDSRewriteArchiveRequest(req);
+    NSURLRequest *r = BDSRewriteArchiveRequest(bds_request_with_screen_ua(req));
     if (!bds_pass_orig_ok(bds_o_dt1)) return nil;
     return ((id (*)(id, SEL, id))bds_o_dt1)(self, _cmd, r);
 }
 static id bds_pass_dt2(id self, SEL _cmd, NSURLRequest *req, id handler) {
-    NSURLRequest *r = BDSRewriteArchiveRequest(req);
+    NSURLRequest *r = BDSRewriteArchiveRequest(bds_request_with_screen_ua(req));
     if (!bds_pass_orig_ok(bds_o_dt2)) return nil;
     return ((id (*)(id, SEL, id, id))bds_o_dt2)(self, _cmd, r, handler);
 }
@@ -11102,6 +11220,17 @@ hookInst(cls, @selector(systemUptime), (IMP)new_systemUptime, &orig_systemUptime
         if (cfgBool(@"spoofBaiduTargeted", NO) || cfgBool(@"spoofBaiduSDK", NO) ||
             cfgBool(@"spoofBaiduTargetedScreen", NO) || cfgBool(@"spoofBaiduTargetedUA", NO)) {
             installBaiduTargetedHooks();
+        }
+        // 【并入自 12.10.02】定向屏幕开着时：先挂启动层屏幕改写，再晚 0.5 秒挂外层，
+        // 让提现探针等后挂的记录器看到的是抽中机型像素，而不是真机 750_1334。
+        if (cfgBool(@"spoofBaiduTargetedScreen", NO)) {
+            bds_pass_install_session();
+            Class wkScreen = objc_getClass("WKWebView");
+            if (wkScreen) hookInst(wkScreen, @selector(loadRequest:), (IMP)bds_wk_loadRequest, &bds_o_wk_load);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                bds_install_screen_outer();
+            });
         }
 
         // 登录页网页标识：只替换 CPU iPhone OS 的系统号，跟随 di 的 SystemVersion。
