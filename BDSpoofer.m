@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.12.01：总一键只重抽还开着的项。手动关掉的开关保持关闭，这一项的参数也不改。
 //  12.10.02：屏幕像素等提现探针记完网址之后再改，记录里才能看到抽中机型的像素。
 //  12.10.01：网址里的 ua、cua 屏幕像素改成抽中机型的像素。系统屏幕仍是真机。
 //  12.07.02：电量改成按天刷新。每天第一次打开在 40%~90% 抽一次，当天接着掉到 25%。
@@ -2652,7 +2653,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.10.02）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.12.01）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -8470,6 +8471,80 @@ static NSString *BDSRandomPrivateIPv4(void) {
     return [NSString stringWithFormat:@"%u.%u.%u.%u", a, b, c, d];
 }
 
+// 总一键会先按老规矩写一整套，再把「现在关着」的开关和它自己的值从这次写入里拿掉。
+// 保存是合并：拿掉的键保持原样。所以手动关掉的不会被重新打开，对应参数也不会换成新抽的。
+// 还开着的照常重抽。设备标识和 CUID 继续不碰。一键基础不走这里。
+static NSDictionary<NSString *, NSArray<NSString *> *> *BDSSwitchOwnedValueKeys(void) {
+    return @{
+        @"enabled": @[@"deviceProfileName", @"deviceModel", @"marketingModel",
+                      @"systemVersion", @"systemBuild",
+                      @"screenWidth", @"screenHeight", @"screenScale",
+                      @"nativeScreenWidth", @"nativeScreenHeight"],
+        @"spoofAdvertisingIdentifiers": @[@"idfa"],
+        @"spoofProcessHardware": @[@"deviceName", @"kernHostname", @"memorySize"],
+        @"spoofStorage": @[@"diskSize"],
+        @"spoofSysctl": @[@"hwMachine", @"hwModel", @"kernOSVersion"],
+        @"spoofWiFi": @[@"wifiSSID", @"wifiBSSID"],
+        @"spoofLocalIP": @[@"localIP"],
+        @"spoofBootTime": @[@"bootTimeOffsetSeconds"],
+        @"spoofStatfs": @[@"diskFreePercent"],
+        @"spoofBattery": @[@"batteryBasePct", @"batteryFloorPct", @"batterySecondsPerPct",
+                           @"batteryIdleSecondsPerPct", @"batteryBaseTime", @"batteryLastMilli",
+                           @"batteryLastTime", @"batteryDayKey"],
+        @"spoofBaiduSDK": @[@"idfv", @"deviceID", @"utdid"],
+        @"spoofBaiduTargetedSystem": @[@"targetedSystemVersion", @"targetedSystemBuild"],
+        @"spoofBaiduTargetedModel": @[@"targetedDeviceProfileName", @"targetedHwMachine", @"targetedHwModel"],
+        @"spoofBaiduTargetedScreen": @[@"targetedScreenHwMachine", @"targetedScreenWidth", @"targetedScreenHeight",
+                                       @"targetedScreenScale", @"targetedNativeScreenWidth", @"targetedNativeScreenHeight"],
+        @"spoofBaiduTargetedUA": @[@"targetedUASystemVersion", @"targetedUASystemBuild"],
+        @"spoofBaiduTargetedPush": @[@"targetedPushDeviceProfileName", @"targetedPushHwMachine", @"targetedPushHwModel"],
+    };
+}
+static void BDSKeepClosedSwitches(NSMutableDictionary *values) {
+    NSMutableSet<NSString *> *closed = [NSMutableSet set];
+    NSMutableArray<NSString *> *switches = [NSMutableArray array];
+    for (NSArray *group in BDSSettingGroups()) {
+        for (NSDictionary *item in group) {
+            NSString *key = item[@"key"];
+            if (key.length) [switches addObject:key];
+        }
+    }
+    [switches addObjectsFromArray:BDSSelectedTargetKeys()];
+    for (NSString *key in switches) {
+        BOOL proxy = [key isEqualToString:@"spoofProxyDetection"];
+        if (cfgBool(key, proxy)) continue;
+        [closed addObject:key];
+        [values removeObjectForKey:key];
+    }
+    if ([closed containsObject:@"spoofProxyDetection"]) {
+        [values removeObjectForKey:@"proxyHideDefaultOn"];
+    }
+    NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *owners = [NSMutableDictionary dictionary];
+    [BDSSwitchOwnedValueKeys() enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSArray<NSString *> *fields, BOOL *stop) {
+        (void)stop;
+        for (NSString *field in fields) {
+            NSMutableArray<NSString *> *list = owners[field];
+            if (!list) {
+                list = [NSMutableArray array];
+                owners[field] = list;
+            }
+            [list addObject:key];
+        }
+    }];
+    [owners enumerateKeysAndObjectsUsingBlock:^(NSString *field, NSMutableArray<NSString *> *list, BOOL *stop) {
+        (void)stop;
+        BOOL keep = NO;
+        for (NSString *key in list) {
+            if (![closed containsObject:key]) { keep = YES; break; }
+        }
+        if (!keep) [values removeObjectForKey:field];
+    }];
+    [values removeObjectForKey:@"cuid"];
+    for (NSString *slot in BDSCuidSlotKeys()) {
+        [values removeObjectForKey:BDSCuidChildKeyForSlot(slot)];
+    }
+}
+
 @implementation BDSUIController
 
 + (instancetype)shared {
@@ -8708,7 +8783,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.10.02";
+    page.title=@"卐解 12.12.01";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
@@ -8948,18 +9023,23 @@ static void BDSCaptureScreen(void) {
     [values addEntriesFromDictionary:BDSRandomIdentityValues()];
     values[@"localIP"] = BDSRandomPrivateIPv4();
     [values removeObjectForKey:@"cuid"];
+    BDSKeepClosedSwitches(values);
     BDSMarkRandomModeRun(values, @"advanced");
     values[@"configVersion"] = @190;
     if (!saveConfigValues(values)) {
         [self presentMessage:@"配置文件写入失败，参数没有更换。" title:@"保存失败"];
         return;
     }
+    NSString *model = values[@"deviceProfileName"] ?: cfgStr(@"deviceProfileName", @"未改");
+    NSString *system = values[@"systemVersion"] ?: cfgStr(@"systemVersion", @"未改");
+    NSString *build = values[@"systemBuild"] ?: cfgStr(@"systemBuild", @"未改");
+    NSString *ip = values[@"localIP"] ?: [NSString stringWithFormat:@"%@（未改）", cfgStr(@"localIP", @"未设置")];
     NSString *message = [NSString stringWithFormat:
-        @"已随机基础参数和高级身份。设备标识保持关闭，CUID 没有换。\n"
-         "高级里防越狱检测、Keychain、App Group、WebKit Cookie、自定义 User-Agent 保持关闭。\n"
+        @"已随机还开着的项。你手动关掉的开关保持关闭，对应参数没有改。\n"
+         "设备标识保持关闭，CUID 没有换。\n"
          "请彻底关闭 App 后重新打开。\n\n"
          "机型：%@\n系统：%@ (%@)\n本地 IP：%@",
-        values[@"deviceProfileName"], values[@"systemVersion"], values[@"systemBuild"], values[@"localIP"]];
+        model, system, build, ip];
     [self presentMessage:message title:@"总一键随机已完成"];
 }
 
