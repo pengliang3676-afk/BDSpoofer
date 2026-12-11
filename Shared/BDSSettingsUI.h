@@ -268,7 +268,7 @@ static UIColor *BDSRandomButtonColor(NSUInteger index) {
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return [self.expanded containsIndex:section] ? BDSSettingGroups()[section].count+(self.editParameters?1:0) : 0;
+    return [self.expanded containsIndex:section] ? BDSAssociationRows(section).count+(self.editParameters?1:0) : 0;
 }
 - (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section { return 52; }
 - (UIView *)tableView:(UITableView *)tableView viewForHeaderInSection:(NSInteger)section {
@@ -291,23 +291,25 @@ static UIColor *BDSRandomButtonColor(NSUInteger index) {
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if(section==0) return @"常规开关在首次初始化时开启，后续保留手动选择。";
-    if(section==1 && [self.expanded containsIndex:1]) return @"标注默认关闭的 4 项保持关闭，需要时单独调整。";
+    if(section==1 && [self.expanded containsIndex:1]) return @"圆点是基础里没有的细分项，可以单独关。上面那一项关掉时，下面的也不生效。手动关掉的，总一键不改。标注默认关闭的 4 项保持关闭。";
     if(section==2) return @"修改后彻底关闭百度再打开。";
     return nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-    NSArray *group=BDSSettingGroups()[indexPath.section];
+    NSArray *group=BDSAssociationRows(indexPath.section);
     if(indexPath.row>=group.count) {
         cell.textLabel.text=@"编辑参数"; cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator; return cell;
     }
     NSDictionary *item=group[indexPath.row];
+    BOOL child=item[@"parent"]!=nil;
     cell.textLabel.text=item[@"name"];
     cell.textLabel.numberOfLines=0;
-    cell.detailTextLabel.text=item[@"note"] ?: ([item[@"off"] boolValue]?@"默认关闭":nil);
+    cell.detailTextLabel.text=item[@"note"] ?: (child?@"上面关掉时不生效":([item[@"off"] boolValue]?@"默认关闭":nil));
     cell.detailTextLabel.numberOfLines=0;
     UISwitch *toggle=[[UISwitch alloc] init];
-    toggle.on=[self.configuration[item[@"key"]] boolValue];
+    id stored=self.configuration[item[@"key"]];
+    toggle.on=child ? (stored ? [stored boolValue] : YES) : [stored boolValue];
     toggle.tag=indexPath.section*100+indexPath.row;
     toggle.accessibilityLabel=item[@"name"];
     [toggle addTarget:self action:@selector(changeSwitch:) forControlEvents:UIControlEventValueChanged];
@@ -316,7 +318,7 @@ static UIColor *BDSRandomButtonColor(NSUInteger index) {
     return cell;
 }
 - (void)changeSwitch:(UISwitch *)sender {
-    NSString *key=BDSSettingGroups()[sender.tag/100][sender.tag%100][@"key"];
+    NSString *key=BDSAssociationRows(sender.tag/100)[sender.tag%100][@"key"];
     NSDictionary *changes=@{key:@(sender.on)};
     if(self.saveChanges && self.saveChanges(changes)) {
         NSMutableDictionary *updated=[self.configuration mutableCopy]; [updated addEntriesFromDictionary:changes]; self.configuration=updated;
@@ -329,7 +331,7 @@ static UIColor *BDSRandomButtonColor(NSUInteger index) {
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if(indexPath.row==BDSSettingGroups()[indexPath.section].count && self.editParameters) self.editParameters(indexPath.section);
+    if(indexPath.row==BDSAssociationRows(indexPath.section).count && self.editParameters) self.editParameters(indexPath.section);
 }
 @end
 

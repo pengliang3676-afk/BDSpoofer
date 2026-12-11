@@ -32,6 +32,31 @@ static NSArray<NSArray<NSDictionary *> *> *BDSSettingGroups(void) {
           @{@"key":@"blockStatCashTelemetry",@"name":@"阻止金额统计上报",@"off":@YES,@"note":@"注入后开启。关掉立刻停。"}]
     ];
 }
+// 高级两项下面的细分。只列基础里没有的出口，避免和基础开关各管一遍。
+// 没写过视为开，老配置行为不变。上面的总开关关掉时，这些也不生效。
+static NSArray<NSDictionary *> *BDSAdvancedChildItems(void) {
+    return @[
+        @{@"key":@"spoofBaiduIDFV", @"name":@"· IDFV", @"parent":@"spoofBaiduSDK"},
+        @{@"key":@"spoofBaiduLoginArchive", @"name":@"· 登录建档", @"parent":@"spoofBaiduSDK"},
+        @{@"key":@"spoofBaiduLoginUA", @"name":@"· 登录页系统号", @"parent":@"spoofBaiduSDK"},
+        @{@"key":@"spoofSysctlMachine", @"name":@"· 机型代号", @"parent":@"spoofSysctl"},
+        @{@"key":@"spoofSysctlModel", @"name":@"· 主板号", @"parent":@"spoofSysctl"},
+        @{@"key":@"spoofSysctlOSVersion", @"name":@"· 系统 build", @"parent":@"spoofSysctl"},
+        @{@"key":@"spoofSysctlOSRelease", @"name":@"· 内核版本", @"parent":@"spoofSysctl"},
+    ];
+}
+static NSArray<NSDictionary *> *BDSAssociationRows(NSInteger section) {
+    NSArray<NSDictionary *> *group = BDSSettingGroups()[section];
+    if (section != 1) return group;
+    NSMutableArray *rows = [NSMutableArray array];
+    for (NSDictionary *item in group) {
+        [rows addObject:item];
+        for (NSDictionary *child in BDSAdvancedChildItems()) {
+            if ([child[@"parent"] isEqualToString:item[@"key"]]) [rows addObject:child];
+        }
+    }
+    return rows;
+}
 static NSArray<NSString *> *BDSRegularKeys(void) {
     NSMutableArray *keys=[NSMutableArray array];
     for (NSArray *group in BDSSettingGroups()) for(NSDictionary *item in group)

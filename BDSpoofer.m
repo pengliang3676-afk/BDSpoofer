@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.12.02：高级「百度身份」「系统硬件」下面列出基础里没有的细分开关。关掉的总一键不改。
 //  12.12.01：总一键只重抽还开着的项。手动关掉的开关保持关闭，这一项的参数也不改。
 //  12.10.02：屏幕像素等提现探针记完网址之后再改，记录里才能看到抽中机型的像素。
 //  12.10.01：网址里的 ua、cua 屏幕像素改成抽中机型的像素。系统屏幕仍是真机。
@@ -269,6 +270,10 @@ static NSDictionary *g_config = nil;
 // C hook 使用的全局开关（原子读写，constructor 中从配置设置）
 static int g_enabledC = 0;
 static int g_spoofSysctlC = 0;
+static int g_spoofHwMachineC = 0;
+static int g_spoofHwModelC = 0;
+static int g_spoofKernOSVersionC = 0;
+static int g_spoofKernOSReleaseC = 0;
 static int g_bypassJailbreakC = 0;
 static int g_spoofWiFiC = 0;
 static int g_spoofLocalIPC = 0;
@@ -943,6 +948,17 @@ static void loadConfig() {
 
 static void (*bds_push_cash_switch)(BOOL on) = NULL;
 
+// 系统硬件总开关仍管主机名这条查询。机型代号、主板号、build、内核版本各自再看细分开关。
+// 细分没写过视为开。
+static void bds_sync_sysctl_parts(void) {
+    BOOL parent = cfgBool(@"spoofSysctl", NO);
+    BDS_ATOMIC_SET(g_spoofSysctlC, parent ? 1 : 0);
+    BDS_ATOMIC_SET(g_spoofHwMachineC, (parent && cfgBool(@"spoofSysctlMachine", YES)) ? 1 : 0);
+    BDS_ATOMIC_SET(g_spoofHwModelC, (parent && cfgBool(@"spoofSysctlModel", YES)) ? 1 : 0);
+    BDS_ATOMIC_SET(g_spoofKernOSVersionC, (parent && cfgBool(@"spoofSysctlOSVersion", YES)) ? 1 : 0);
+    BDS_ATOMIC_SET(g_spoofKernOSReleaseC, (parent && cfgBool(@"spoofSysctlOSRelease", YES)) ? 1 : 0);
+}
+
 static BOOL saveConfigValues(NSDictionary *values) {
     if (!values.count) return NO;
     NSMutableDictionary *next = [g_config mutableCopy] ?: [NSMutableDictionary dictionary];
@@ -953,7 +969,7 @@ static BOOL saveConfigValues(NSDictionary *values) {
         bds_update_c_cache();
         // C 层 Hook 属于高级功能，不能被基础总开关 enabled 一并关闭。
         BDS_ATOMIC_SET(g_enabledC, BDSHasEnabledCHookFeature() ? 1 : 0);
-        BDS_ATOMIC_SET(g_spoofSysctlC, cfgBool(@"spoofSysctl", NO) ? 1 : 0);
+        bds_sync_sysctl_parts();
         BDS_ATOMIC_SET(g_bypassJailbreakC, cfgBool(@"bypassJailbreakDetect", NO) ? 1 : 0);
         BDS_ATOMIC_SET(g_spoofWiFiC, cfgBool(@"spoofWiFi", NO) ? 1 : 0);
         BDS_ATOMIC_SET(g_spoofLocalIPC, cfgBool(@"spoofLocalIP", NO) ? 1 : 0);
@@ -1697,7 +1713,7 @@ static BOOL new_batteryMonitoringEnabled(id self, SEL _cmd) {
 
 static IMP orig_identifierForVendor = NULL;
 static NSUUID *new_identifierForVendor(id self, SEL _cmd) {
-    if (!BDSRandomModeWasRun(g_config, @"advanced")) {
+    if (!cfgBool(@"spoofBaiduIDFV", YES) || !BDSRandomModeWasRun(g_config, @"advanced")) {
         BDS_DIAG_RECORD(g_diagIDFV, BDSDiagStatePassed);
         if (orig_identifierForVendor) {
             return ((NSUUID *(*)(id, SEL))orig_identifierForVendor)(self, _cmd);
@@ -2653,7 +2669,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.12.01）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.12.02）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -3267,7 +3283,7 @@ static id tg_bdp_sysver(id self, SEL _cmd) {
 static id tg_bdp_idfv(id self, SEL _cmd) {
     id orig = tg_o_bdp_idfv ? ((id (*)(id, SEL))tg_o_bdp_idfv)(self, _cmd) : nil;
     // IDFV 只有一套：跟随“高级身份”开关和高级参数，不在定向随机中重复生成。
-    if (!cfgBool(@"spoofBaiduSDK", NO) || !BDSRandomModeWasRun(g_config, @"advanced")) {
+    if (!cfgBool(@"spoofBaiduSDK", NO) || !cfgBool(@"spoofBaiduIDFV", YES) || !BDSRandomModeWasRun(g_config, @"advanced")) {
         BDS_DIAG_RECORD(g_diagBaiduTargeted, BDSDiagStatePassed);
         return orig;
     }
@@ -3484,7 +3500,7 @@ static IMP const BDSPassSkip = (IMP)(uintptr_t)~0ULL;
 static BOOL bds_pass_orig_ok(IMP p) { return p && p != BDSPassSkip; }
 
 static NSDictionary *BDSLoginDeviceDict(void) {
-    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofBaiduSDK", NO)) return nil;
+    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofBaiduSDK", NO) || !cfgBool(@"spoofBaiduLoginArchive", YES)) return nil;
     NSString *hw = cfgStr(@"hwMachine", @"");
     if (!hw.length) return nil;
     NSString *name = cfgStr(@"deviceProfileName", @"");
@@ -3605,7 +3621,7 @@ static NSString *BDSPassSanitizeCookieValue(NSString *v) {
 }
 
 static void BDSPassEnsureDVIF(void) {
-    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofBaiduSDK", NO)) return;
+    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofBaiduSDK", NO) || !cfgBool(@"spoofBaiduLoginArchive", YES)) return;
     NSString *raw = BDSPassCookieDi();
     NSString *value = BDSPassSanitizeCookieValue(raw);
     if (!value.length) return;
@@ -4039,13 +4055,13 @@ static int bds_my_sysctlbyname(const char *name, void *oldp, size_t *oldlenp,
     // 原有 sysctl 字符串伪装受 spoofSysctl 控制；启动时间和 CPU 使用各自独立开关。
     const char *fakeStr = NULL;
     if (BDS_ATOMIC_GET(g_spoofSysctlC)) {
-        if (strcmp(name, "hw.machine") == 0) {
+        if (strcmp(name, "hw.machine") == 0 && BDS_ATOMIC_GET(g_spoofHwMachineC)) {
             fakeStr = g_hwMachine;
-        } else if (strcmp(name, "hw.model") == 0) {
+        } else if (strcmp(name, "hw.model") == 0 && BDS_ATOMIC_GET(g_spoofHwModelC)) {
             fakeStr = g_hwModel;
-        } else if (strcmp(name, "kern.osversion") == 0) {
+        } else if (strcmp(name, "kern.osversion") == 0 && BDS_ATOMIC_GET(g_spoofKernOSVersionC)) {
             fakeStr = g_kernOSVersion;
-        } else if (strcmp(name, "kern.osrelease") == 0 && g_kernOSRelease[0]) {
+        } else if (strcmp(name, "kern.osrelease") == 0 && BDS_ATOMIC_GET(g_spoofKernOSReleaseC) && g_kernOSRelease[0]) {
             fakeStr = g_kernOSRelease;
         } else if (strcmp(name, "kern.hostname") == 0) {
             fakeStr = g_kernHostname;
@@ -4158,19 +4174,20 @@ static int bds_my_uname(struct utsname *buf) {
     int r = orig_uname ? orig_uname(buf) : -1;
     if (r != 0 || !buf) return r;
     if (!BDS_ATOMIC_GET(g_enabledC) || !BDS_ATOMIC_GET(g_spoofSysctlC)) return r;
-    if (!g_hwMachine[0]) return r;
-    size_t n = sizeof(buf->machine);
-    strncpy(buf->machine, g_hwMachine, n - 1);
-    buf->machine[n - 1] = '\0';
-    if (g_kernOSRelease[0]) {
+    if (BDS_ATOMIC_GET(g_spoofHwMachineC) && g_hwMachine[0]) {
+        size_t n = sizeof(buf->machine);
+        strncpy(buf->machine, g_hwMachine, n - 1);
+        buf->machine[n - 1] = '\0';
+    }
+    if (BDS_ATOMIC_GET(g_spoofKernOSReleaseC) && g_kernOSRelease[0]) {
         size_t rn = sizeof(buf->release);
         strncpy(buf->release, g_kernOSRelease, rn - 1);
         buf->release[rn - 1] = '\0';
-    }
-    if (g_unameVersion[0]) {
-        size_t vn = sizeof(buf->version);
-        strncpy(buf->version, g_unameVersion, vn - 1);
-        buf->version[vn - 1] = '\0';
+        if (g_unameVersion[0]) {
+            size_t vn = sizeof(buf->version);
+            strncpy(buf->version, g_unameVersion, vn - 1);
+            buf->version[vn - 1] = '\0';
+        }
     }
     return r;
 }
@@ -5924,8 +5941,8 @@ static CFStringRef bds_mg_override(CFStringRef key) {
     if (!key || CFGetTypeID(key) != CFStringGetTypeID()) return NULL;
     if (!BDS_ATOMIC_GET(g_enabledC) || !BDS_ATOMIC_GET(g_spoofSysctlC)) return NULL;
     const char *value = NULL;
-    if (CFStringCompare(key, CFSTR("ProductType"), 0) == kCFCompareEqualTo) value = g_hwMachine;
-    else if (CFStringCompare(key, CFSTR("HWModelStr"), 0) == kCFCompareEqualTo) value = g_hwModel;
+    if (CFStringCompare(key, CFSTR("ProductType"), 0) == kCFCompareEqualTo && BDS_ATOMIC_GET(g_spoofHwMachineC)) value = g_hwMachine;
+    else if (CFStringCompare(key, CFSTR("HWModelStr"), 0) == kCFCompareEqualTo && BDS_ATOMIC_GET(g_spoofHwModelC)) value = g_hwModel;
     if (!value || !value[0]) return NULL;
     return CFStringCreateWithCString(NULL, value, kCFStringEncodingUTF8);
 }
@@ -8483,7 +8500,6 @@ static NSDictionary<NSString *, NSArray<NSString *> *> *BDSSwitchOwnedValueKeys(
         @"spoofAdvertisingIdentifiers": @[@"idfa"],
         @"spoofProcessHardware": @[@"deviceName", @"kernHostname", @"memorySize"],
         @"spoofStorage": @[@"diskSize"],
-        @"spoofSysctl": @[@"hwMachine", @"hwModel", @"kernOSVersion"],
         @"spoofWiFi": @[@"wifiSSID", @"wifiBSSID"],
         @"spoofLocalIP": @[@"localIP"],
         @"spoofBootTime": @[@"bootTimeOffsetSeconds"],
@@ -8491,7 +8507,7 @@ static NSDictionary<NSString *, NSArray<NSString *> *> *BDSSwitchOwnedValueKeys(
         @"spoofBattery": @[@"batteryBasePct", @"batteryFloorPct", @"batterySecondsPerPct",
                            @"batteryIdleSecondsPerPct", @"batteryBaseTime", @"batteryLastMilli",
                            @"batteryLastTime", @"batteryDayKey"],
-        @"spoofBaiduSDK": @[@"idfv", @"deviceID", @"utdid"],
+        @"spoofBaiduSDK": @[@"deviceID", @"utdid"],
         @"spoofBaiduTargetedSystem": @[@"targetedSystemVersion", @"targetedSystemBuild"],
         @"spoofBaiduTargetedModel": @[@"targetedDeviceProfileName", @"targetedHwMachine", @"targetedHwModel"],
         @"spoofBaiduTargetedScreen": @[@"targetedScreenHwMachine", @"targetedScreenWidth", @"targetedScreenHeight",
@@ -8538,6 +8554,31 @@ static void BDSKeepClosedSwitches(NSMutableDictionary *values) {
             if (![closed containsObject:key]) { keep = YES; break; }
         }
         if (!keep) [values removeObjectForKey:field];
+    }];
+    // 细分项没写过视为开。总开关或这一项自己关掉，都不改它的值，也不把开关写回去。
+    NSDictionary<NSString *, NSString *> *childParent = @{
+        @"spoofBaiduIDFV": @"spoofBaiduSDK",
+        @"spoofBaiduLoginArchive": @"spoofBaiduSDK",
+        @"spoofBaiduLoginUA": @"spoofBaiduSDK",
+        @"spoofSysctlMachine": @"spoofSysctl",
+        @"spoofSysctlModel": @"spoofSysctl",
+        @"spoofSysctlOSVersion": @"spoofSysctl",
+        @"spoofSysctlOSRelease": @"spoofSysctl",
+    };
+    NSDictionary<NSString *, NSArray<NSString *> *> *childFields = @{
+        @"spoofBaiduIDFV": @[@"idfv"],
+        @"spoofSysctlMachine": @[@"hwMachine"],
+        @"spoofSysctlModel": @[@"hwModel"],
+        @"spoofSysctlOSVersion": @[@"kernOSVersion"],
+    };
+    [childParent enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSString *parent, BOOL *stop) {
+        (void)stop;
+        BOOL selfOn = cfgBool(key, YES);
+        BOOL parentOn = ![closed containsObject:parent];
+        if (!selfOn) [values removeObjectForKey:key];
+        if (!selfOn || !parentOn) {
+            for (NSString *field in childFields[key]) [values removeObjectForKey:field];
+        }
     }];
     [values removeObjectForKey:@"cuid"];
     for (NSString *slot in BDSCuidSlotKeys()) {
@@ -8783,7 +8824,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.12.01";
+    page.title=@"卐解 12.12.02";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
@@ -10384,7 +10425,7 @@ static void bds_initialize() {
         // 同步 C 全局开关
         // g_enabledC 表示插件 C 层基础设施已加载，不映射基础总开关。
         BDS_ATOMIC_SET(g_enabledC, hasCHookFeature ? 1 : 0);
-        BDS_ATOMIC_SET(g_spoofSysctlC, cfgBool(@"spoofSysctl", NO) ? 1 : 0);
+        bds_sync_sysctl_parts();
         BDS_ATOMIC_SET(g_bypassJailbreakC, cfgBool(@"bypassJailbreakDetect", NO) ? 1 : 0);
         BDS_ATOMIC_SET(g_spoofWiFiC, cfgBool(@"spoofWiFi", NO) ? 1 : 0);
         BDS_ATOMIC_SET(g_spoofLocalIPC, cfgBool(@"spoofLocalIP", NO) ? 1 : 0);
@@ -10447,7 +10488,7 @@ static void bds_initialize() {
             hookInst(cls, @selector(name), (IMP)new_name, &orig_name);
             hookInst(cls, @selector(systemName), (IMP)new_systemName, &orig_systemName);
         }
-        if (cfgBool(@"spoofBaiduSDK", NO)) {
+        if (cfgBool(@"spoofBaiduSDK", NO) && cfgBool(@"spoofBaiduIDFV", YES)) {
             hookInst(cls, @selector(identifierForVendor), (IMP)new_identifierForVendor, &orig_identifierForVendor);
         }
 
@@ -10522,7 +10563,7 @@ hookInst(cls, @selector(systemUptime), (IMP)new_systemUptime, &orig_systemUptime
             installBaiduSDKHooks();
         }
         // 登录归档(di/DVIF) 仍跟随「百度身份参数」总开关，与 CUID 隔离解耦。
-        if (basicEnabled && cfgBool(@"spoofBaiduSDK", NO)) {
+        if (basicEnabled && cfgBool(@"spoofBaiduSDK", NO) && cfgBool(@"spoofBaiduLoginArchive", YES)) {
             installPassportLoginArchiveHooks();
         }
 
@@ -10542,7 +10583,7 @@ hookInst(cls, @selector(systemUptime), (IMP)new_systemUptime, &orig_systemUptime
         }
 
         // 登录页网页标识：只替换 CPU iPhone OS 的系统号，跟随 di 的 SystemVersion。
-        if (cfgBool(@"spoofBaiduSDK", NO)) {
+        if (cfgBool(@"spoofBaiduSDK", NO) && cfgBool(@"spoofBaiduLoginUA", YES)) {
             cls = objc_getClass("WKWebView");
             if (cls) {
                 hookInst(cls, @selector(setCustomUserAgent:), (IMP)new_wk_setCustomUserAgent, &orig_wk_setCustomUserAgent);

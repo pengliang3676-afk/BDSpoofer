@@ -46,7 +46,7 @@ assert 'closeApp' not in manager and 'NSSelectorFromString(@"suspend")' not in m
 assert 'config[@"deviceProfileName"] ?: config[@"hwMachine"]' in manager
 assert 'config[@"targetedDeviceProfileName"] ?: config[@"targetedHwMachine"]' in manager
 assert 'NSString *currentSuffix = @"（当前）"' in manager and 'UIColor.systemRedColor' in manager
-assert 'page.title=@"卐解 12.12.01"' in plugin
+assert 'page.title=@"卐解 12.12.02"' in plugin
 assert 'bds_rewrite_screen_tokens' in plugin and '[0-9]{3,4}_[0-9]{3,4}_iphone_' in plugin
 assert 'bds_install_screen_outer' in plugin
 assert 'hw.memsize' in plugin and 'hw.cpufamily' in plugin and 'MGCopyAnswer' in plugin
@@ -94,8 +94,8 @@ assert 'y_mission_withdraw' in blocker and 'c_pv_withdraw' in blocker
 assert 'BDSInstallCashTelemetryBlocking();' in plugin
 assert plugin.count('loadConfig();') >= 3
 assert '0.50' not in release and '触发风控' not in release
-assert 'BDSpoofer_1.8.1_UI1.3_12.12.01.dylib' in build and 'UI1.1.dylib' not in build
-assert 'BDSpooferCraneManager_1.0.3-ui1_12.12.01_RootHide.deb' in build
+assert 'BDSpoofer_1.8.1_UI1.3_12.12.02.dylib' in build and 'UI1.1.dylib' not in build
+assert 'BDSpooferCraneManager_1.0.3-ui1_12.12.02_RootHide.deb' in build
 assert build.count('-Wl,-no_fixup_chains') >= 2
 assert 'cp build-ui1/BDSCraneManager_arm64 "$BDS_APP/BDSCraneManager"' in build
 assert 'lipo -create build-ui1/BDSCraneManager_arm64 build-ui1/BDSCraneManager_arm64e' not in build
@@ -115,7 +115,7 @@ assert 'cfgBool(@"cuidIsolation", NO) || !bds_cuidSlotChildActive(slot) || !orig
 assert 'BDSLoginDeviceDict' in plugin and 'ssologin' in plugin
 assert 'BDSPassEncryptedDi' in plugin and 'deviceInfoForLogin' in plugin
 assert 'BDSPassEnsureDVIF' in plugin and 'bds_my_uname' in plugin and '{"uname"' in plugin
-assert 'self.title = @"卍解 12.12.01"' in manager
+assert 'self.title = @"卍解 12.12.02"' in manager
 assert 'BDS_CRANE_PROBE' in manager and 'BDSCraneChildSurvived' in manager
 assert '[verified isEqualToDictionary:config]' in manager
 assert 'targetedScreenHwMachine' in plugin and 'targetedScreenHwMachine' in manager
@@ -192,7 +192,7 @@ for name in ['bds_my_stat','bds_my_lstat','bds_my_access','bds_my_fopen','bds_my
     assert strip_guards(plugin,name)==strip_guards(base,name),name
 for path in ['bdspoofer_config.plist','CraneManager/Info.plist','CraneManager/BDSCraneManager.entitlements','CraneManager/BDSCraneManager.libSandy.plist']:plistlib.loads((root/path).read_bytes())
 manager_info=plistlib.loads((root/'CraneManager/Info.plist').read_bytes())
-assert manager_info['CFBundleVersion']=='12.12.01' and manager_info['CFBundleShortVersionString']=='1.0.3-12.12.01'
+assert manager_info['CFBundleVersion']=='12.12.02' and manager_info['CFBundleShortVersionString']=='1.0.3-12.12.02'
 assert 'byg.iosios.net.crane-rootless' not in (root/'CraneManager/control').read_text(encoding='utf-8')
 assert 'CPU iPhone OS ' in plugin and 'setCustomUserAgent:' in plugin
 assert 'if (hw.length && f.count > 3) f[3] = hw;' in plugin
@@ -279,6 +279,11 @@ assert 'bds_cuidSlotChildActive(slot)' in function(plugin,'new_baidu_string_sync
 # di/DVIF 等百度身份项仍归 spoofBaiduSDK，不能被一起拆走
 assert 'cfgBool(@"spoofBaiduSDK"' in function(plugin,'BDSLoginDeviceDict')
 assert 'cfgBool(@"spoofBaiduSDK"' in function(plugin,'BDSPassEnsureDVIF')
+assert 'cfgBool(@"spoofBaiduLoginArchive", YES)' in function(plugin,'BDSLoginDeviceDict')
+for key in ['spoofBaiduIDFV','spoofBaiduLoginArchive','spoofBaiduLoginUA','spoofSysctlMachine','spoofSysctlModel','spoofSysctlOSVersion','spoofSysctlOSRelease']:
+    assert key in policy, key
+assert '· 机型代号' in policy and '· IDFV' in policy
+assert 'BDSAssociationRows' in settings_ui
 # M 一键基础不得开 CUID 隔离（X 面板单独控制）
 assert 'values[@"cuidIsolation"] = @YES;' not in function(plugin,'randomizeBasicProfile')
 # 一键基础打开的定向屏幕开关之后，防越狱检测必须是关的
@@ -460,4 +465,4 @@ sync=function(plugin,'BDSBaiduScreenSyncValues')
 for bad in ['spoofBaiduTargetedModel','spoofBaiduTargetedSystem',
             'spoofBaiduTargetedPush','spoofBaiduTargeted"']:
     assert bad not in sync, bad
-print('PASS UI1.3 12.12.01: orange total random keeps the three separate random buttons, four rare actions are two rows, runtime switch honored by the cash blocker, X/M advanced-random parity, SE2 out of the random pool, boundary-matched dlopen paths, measured C-hook self-check, 9 baseline jailbreak functions unchanged')
+print('PASS UI1.3 12.12.02: orange total random keeps the three separate random buttons, four rare actions are two rows, runtime switch honored by the cash blocker, X/M advanced-random parity, SE2 out of the random pool, boundary-matched dlopen paths, measured C-hook self-check, 9 baseline jailbreak functions unchanged')
