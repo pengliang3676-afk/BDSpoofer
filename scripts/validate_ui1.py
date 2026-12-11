@@ -12,18 +12,20 @@ items=re.findall(r'@\{@"key":@"([^"]+)",@"name":@"[^"]+"(,@"off":@YES)?(?:,@"not
 assert len(items)==28
 regular=[key for key,off in items if not off];risk=[key for key,off in items if off]
 assert len(regular)==21 and len(risk)==7
-assert all(config[k] is False for k in regular)
+assert all(config[k] is True for k in regular)
 for k in risk:
+    if k in ('blockStatCashTelemetry',):
+        continue
     assert config[k] is False,k
 assert config['bypassJailbreakDetect'] is False  # 10.01.01 起默认关闭
 assert config['spoofScreen'] is False and config['configVersion']==189
-assert config['blockStatCashTelemetry'] is False
+assert config['blockStatCashTelemetry'] is True
 assert 'blockStatCashTelemetry' in policy and 'blockStatCashTelemetry' in plugin
 assert '收益上报：%@' in plugin and '? @"已开启" : @"已关闭"' in plugin
 assert all(config['spoofBaiduTargeted'+x] is False for x in ['', 'System','Model','Screen','UA','Push'])
 for text in ['一键随机整套基础参数','一键随机整套高级参数','一键随机定向指纹参数','反关联项','诊断自检','恢复安全']:assert text in plugin,text
 for text in ['一键随机基础整套设置','一键随机高级整套设置','一键随机定向指纹设置','反关联项','恢复安全']:assert text in manager,text
-for text in ['基础功能：当前功能状态  %@','高级功能：%@','定向指纹：%@','反联增强：%@','已经执行一键随机','尚未执行一键随机','UDID：%@']:
+for text in ['基础功能：当前功能状态  %@','高级功能：%@','定向指纹：%@','反联增强：%@','已经执行一键随机','尚未执行一键随机']:
     assert text in plugin,text
 assert '百度身份参数 · 系统硬件参数 · 防越狱检测' not in plugin
 assert '已开启（%lu 项）' not in plugin
@@ -36,8 +38,7 @@ assert 'i==5 ? UIColor.systemRedColor' not in settings_ui
 assert 'CGRectMake(0,0,width,8)' in manager and 'CGRectMake(0,0,width,100)' not in manager
 assert 'CGRectMake(0,0,width,400)' in manager and 'layoutFooterButtons' in manager
 assert '总一键随机' in manager and 'viewWithTag:1007' in manager
-assert 'config[@"cuidIsolation"] = existing[@"cuidIsolation"] ?: @NO;' in manager and 'config[@"cuidOff112404"] = @YES' in manager
-assert 'defaultsOff121203' in plugin and 'defaultsOff121203' in manager
+assert 'config[@"cuidIsolation"] = @YES' in manager and 'config[@"cuidOff112404"] = @YES' in manager
 assert 'config[@"localIP"] = BDSRandomPrivateIPv4();' in manager
 assert 'viewWithTag:1003' in manager and 'viewWithTag:1004' in manager and 'viewWithTag:1005' in manager and 'viewWithTag:1006' in manager
 assert '清除推送编号' in manager and '设备标识(CUID)' in manager and 'showCuidSettings' in manager
@@ -45,7 +46,7 @@ assert 'closeApp' not in manager and 'NSSelectorFromString(@"suspend")' not in m
 assert 'config[@"deviceProfileName"] ?: config[@"hwMachine"]' in manager
 assert 'config[@"targetedDeviceProfileName"] ?: config[@"targetedHwMachine"]' in manager
 assert 'NSString *currentSuffix = @"（当前）"' in manager and 'UIColor.systemRedColor' in manager
-assert 'page.title=@"卐解 12.12.03"' in plugin
+assert 'page.title=@"卐解 12.12.04"' in plugin
 assert 'bds_rewrite_screen_tokens' in plugin and '[0-9]{3,4}_[0-9]{3,4}_iphone_' in plugin
 assert 'bds_install_screen_outer' in plugin
 assert 'hw.memsize' in plugin and 'hw.cpufamily' in plugin and 'MGCopyAnswer' in plugin
@@ -57,11 +58,12 @@ assert 'BDSCaptureScreen();' in plugin and 'creationRequestForAssetFromImage:' i
 assert 'UIPasteboard.generalPasteboard.image' not in plugin and 'placeholderForCreatedAsset' not in plugin and 'BDSShotDelete' not in plugin and 'userTrashAssets:' not in plugin
 assert 'page.captureScreen' in plugin
 assert '总一键随机' in plugin and 'colorWithRed:0.92 green:0.42 blue:0.02' in plugin
-assert '@[@4,@5],@[@6,@7]' in plugin, '四个少用按钮排成两行'
-assert 'page.rowGroups=@[@[@0],@[@1],@[@2],@[@3],@[@4,@5],@[@6,@7],@[@8]];' in plugin
+assert '@[@5,@6],@[@7,@8]' in plugin, '四个少用按钮排成两行'
+assert 'page.rowGroups=@[@[@0],@[@1],@[@2],@[@3,@4],@[@5,@6],@[@7,@8],@[@9]];' in plugin
 assert 'if(i==0) [self randomizeAllProfile];' in plugin
-assert 'if(i==1) [self randomizeBasicProfile];' in plugin and 'if(i==2) [self randomizeAdvancedProfile];' in plugin
-assert 'if(i==7) { [self showCuidSettings]; return; }' in plugin, '极速自己的面板必须能打开设备标识'
+assert 'if(i==1) [self swapHwMachineOnly];' in plugin
+assert 'if(i==2) [self randomizeBasicProfile];' in plugin and 'if(i==3) [self randomizeAdvancedProfile];' in plugin
+assert 'if(i==8) { [self showCuidSettings]; return; }' in plugin, '极速自己的面板必须能打开设备标识'
 assert 'setTitle:@"上滑"' in settings_ui and 'setTitle:@"参数"' in settings_ui
 assert 'toggleSwipe' in plugin and 'BDSSwipeSetEnabled' in plugin and 'openSwipeParams' in plugin
 assert 'kBDSSwipeMinSeconds = 125' in plugin and 'kBDSBackMinSeconds = 420' in plugin
@@ -93,8 +95,8 @@ assert 'y_mission_withdraw' in blocker and 'c_pv_withdraw' in blocker
 assert 'BDSInstallCashTelemetryBlocking();' in plugin
 assert plugin.count('loadConfig();') >= 3
 assert '0.50' not in release and '触发风控' not in release
-assert 'BDSpoofer_1.8.1_UI1.3_12.12.03.dylib' in build and 'UI1.1.dylib' not in build
-assert 'BDSpooferCraneManager_1.0.3-ui1_12.12.03_RootHide.deb' in build
+assert 'BDSpoofer_1.8.1_UI1.3_12.12.04.dylib' in build and 'UI1.1.dylib' not in build
+assert 'BDSpooferCraneManager_1.0.3-ui1_12.12.04_RootHide.deb' in build
 assert build.count('-Wl,-no_fixup_chains') >= 2
 assert 'cp build-ui1/BDSCraneManager_arm64 "$BDS_APP/BDSCraneManager"' in build
 assert 'lipo -create build-ui1/BDSCraneManager_arm64 build-ui1/BDSCraneManager_arm64e' not in build
@@ -114,7 +116,7 @@ assert 'cfgBool(@"cuidIsolation", NO) || !bds_cuidSlotChildActive(slot) || !orig
 assert 'BDSLoginDeviceDict' in plugin and 'ssologin' in plugin
 assert 'BDSPassEncryptedDi' in plugin and 'deviceInfoForLogin' in plugin
 assert 'BDSPassEnsureDVIF' in plugin and 'bds_my_uname' in plugin and '{"uname"' in plugin
-assert 'self.title = @"卍解 12.12.03"' in manager
+assert 'self.title = @"卍解 12.12.04"' in manager
 assert 'BDS_CRANE_PROBE' in manager and 'BDSCraneChildSurvived' in manager
 assert '[verified isEqualToDictionary:config]' in manager
 assert 'targetedScreenHwMachine' in plugin and 'targetedScreenHwMachine' in manager
@@ -143,8 +145,10 @@ assert 'values[@"cuidIsolation"]' not in function(plugin,'randomizeAllProfile'),
 assert 'bds_cuidLockInvalidate();' not in function(plugin,'randomizeAllProfile'), '总一键随机不得重建设备标识'
 assert 'BDSRandomIdentityValues()' in function(plugin,'randomizeAllProfile')
 assert '[values removeObjectForKey:@"cuid"]' in function(plugin,'randomizeAllProfile'), '总一键随机不得更换 CUID'
-assert 'BDSKeepClosedSwitches(values)' in function(plugin,'randomizeAllProfile'), '总一键不得改写手动关闭的项'
-assert 'BDSKeepClosedSwitches(values)' not in function(plugin,'randomizeBasicProfile'), '一键基础仍按原来的打开范围'
+assert 'totalRandomHwMachine' in function(plugin,'swapHwMachineOnly')
+assert '@"hwMachine": machine' in function(plugin,'swapHwMachineOnly')
+assert 'deviceProfileName' not in function(plugin,'swapHwMachineOnly')
+assert 'totalRandomHwMachine' in function(plugin,'randomizeAllProfile')
 def plugin_devices(text):
     body=function(text,'BDSDeviceProfiles')
     blocks=re.findall(r'@\{@"name":\s*@"[^"]+".*?@"disks":\s*@\[(.*?)\]\}',body,re.S)
@@ -191,7 +195,7 @@ for name in ['bds_my_stat','bds_my_lstat','bds_my_access','bds_my_fopen','bds_my
     assert strip_guards(plugin,name)==strip_guards(base,name),name
 for path in ['bdspoofer_config.plist','CraneManager/Info.plist','CraneManager/BDSCraneManager.entitlements','CraneManager/BDSCraneManager.libSandy.plist']:plistlib.loads((root/path).read_bytes())
 manager_info=plistlib.loads((root/'CraneManager/Info.plist').read_bytes())
-assert manager_info['CFBundleVersion']=='12.12.03' and manager_info['CFBundleShortVersionString']=='1.0.3-12.12.03'
+assert manager_info['CFBundleVersion']=='12.12.04' and manager_info['CFBundleShortVersionString']=='1.0.3-12.12.04'
 assert 'byg.iosios.net.crane-rootless' not in (root/'CraneManager/control').read_text(encoding='utf-8')
 assert 'CPU iPhone OS ' in plugin and 'setCustomUserAgent:' in plugin
 assert 'if (hw.length && f.count > 3) f[3] = hw;' in plugin
@@ -278,11 +282,6 @@ assert 'bds_cuidSlotChildActive(slot)' in function(plugin,'new_baidu_string_sync
 # di/DVIF 等百度身份项仍归 spoofBaiduSDK，不能被一起拆走
 assert 'cfgBool(@"spoofBaiduSDK"' in function(plugin,'BDSLoginDeviceDict')
 assert 'cfgBool(@"spoofBaiduSDK"' in function(plugin,'BDSPassEnsureDVIF')
-assert 'cfgBool(@"spoofBaiduLoginArchive", NO)' in function(plugin,'BDSLoginDeviceDict')
-for key in ['spoofBaiduIDFV','spoofBaiduLoginArchive','spoofBaiduLoginUA','spoofSysctlMachine','spoofSysctlModel','spoofSysctlOSVersion','spoofSysctlOSRelease']:
-    assert key in policy, key
-assert '· 机型代号' in policy and '· IDFV' in policy
-assert 'BDSAssociationRows' in settings_ui
 # M 一键基础不得开 CUID 隔离（X 面板单独控制）
 assert 'values[@"cuidIsolation"] = @YES;' not in function(plugin,'randomizeBasicProfile')
 # 一键基础打开的定向屏幕开关之后，防越狱检测必须是关的
@@ -464,8 +463,4 @@ sync=function(plugin,'BDSBaiduScreenSyncValues')
 for bad in ['spoofBaiduTargetedModel','spoofBaiduTargetedSystem',
             'spoofBaiduTargetedPush','spoofBaiduTargeted"']:
     assert bad not in sync, bad
-assert '只随机了你手动打开的项' in function(plugin,'randomizeAllProfile')
-assert 'for (NSString *key in BDSFirstEnabledKeys(groups[0], 6)) values[key] = @YES;' not in function(plugin,'randomizeAllProfile')
-assert 'config[key]=saved[key] ?: @NO;' in policy
-assert 'toggle.on=[stored boolValue];' in settings_ui
-print('PASS UI1.3 12.12.03: all closable switches default off, total random only refreshes manually-on items, cash/proxy/launch no longer force-on, child missing means off')
+print('PASS UI1.3 12.12.04: total random stays 12.10.02, swap machine code excludes that pick, advanced and targeted share a row')

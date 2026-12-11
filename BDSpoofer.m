@@ -4,9 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
-//  12.12.03：可关开关全部默认关。总一键只重抽你手动打开的项；关掉的开关和参数都不动。
-//  12.12.02：高级「百度身份」「系统硬件」下面列出基础里没有的细分开关。关掉的总一键不改。
-//  12.12.01：总一键只重抽还开着的项。手动关掉的开关保持关闭，这一项的参数也不改。
+//  12.12.04：在 12.10.02 总一键上加「换机型代号」。只重抽机型代号，避开总一键占住的那一个。
 //  12.10.02：屏幕像素等提现探针记完网址之后再改，记录里才能看到抽中机型的像素。
 //  12.10.01：网址里的 ua、cua 屏幕像素改成抽中机型的像素。系统屏幕仍是真机。
 //  12.07.02：电量改成按天刷新。每天第一次打开在 40%~90% 抽一次，当天接着掉到 25%。
@@ -271,10 +269,6 @@ static NSDictionary *g_config = nil;
 // C hook 使用的全局开关（原子读写，constructor 中从配置设置）
 static int g_enabledC = 0;
 static int g_spoofSysctlC = 0;
-static int g_spoofHwMachineC = 0;
-static int g_spoofHwModelC = 0;
-static int g_spoofKernOSVersionC = 0;
-static int g_spoofKernOSReleaseC = 0;
 static int g_bypassJailbreakC = 0;
 static int g_spoofWiFiC = 0;
 static int g_spoofLocalIPC = 0;
@@ -347,47 +341,40 @@ static NSDictionary *BDSDefaultConfig(void) {
             @"targetedPushHwMachine": @"iPhone14,6",
             @"targetedPushHwModel": @"D49AP",
             @"targetedGeneratedAt": @0,
-            @"enabled": @NO,
-            @"spoofAdvertisingIdentifiers": @NO,
-            @"spoofProcessHardware": @NO,
-            @"spoofLocale": @NO,
-            @"spoofCarrier": @NO,
+            @"enabled": @YES,
+            @"spoofAdvertisingIdentifiers": @YES,
+            @"spoofProcessHardware": @YES,
+            @"spoofLocale": @YES,
+            @"spoofCarrier": @YES,
             @"spoofScreen": @NO,
-            @"spoofStorage": @NO,
-            @"spoofBaiduSDK": @NO,
-            @"spoofSysctl": @NO,
+            @"spoofStorage": @YES,
+            @"spoofBaiduSDK": @YES,
+            @"spoofSysctl": @YES,
             @"spoofKeychain": @NO,
             @"spoofUserAgent": @NO,
             @"bypassJailbreakDetect": @NO,
-            @"spoofWiFi": @NO,
-            @"spoofLocalIP": @NO,
+            @"spoofWiFi": @YES,
+            @"spoofLocalIP": @YES,
             @"spoofAppGroup": @NO,
-            @"spoofPasteboard": @NO,
-            @"spoofBootTime": @NO,
-            @"spoofCPU": @NO,
-            @"spoofLocation": @NO,
-            @"spoofProxyDetection": @NO,
-            @"spoofStatfs": @NO,
-            @"spoofDlopen": @NO,
-            @"spoofUbiquity": @NO,
-            @"spoofPrivacyPermissions": @NO,
+            @"spoofPasteboard": @YES,
+            @"spoofBootTime": @YES,
+            @"spoofCPU": @YES,
+            @"spoofLocation": @YES,
+            @"spoofProxyDetection": @YES,
+            @"spoofStatfs": @YES,
+            @"spoofDlopen": @YES,
+            @"spoofUbiquity": @YES,
+            @"spoofPrivacyPermissions": @YES,
             @"spoofWebKitCookie": @NO,
-            @"spoofBattery": @NO,
-            @"blockStatCashTelemetry": @NO,
-            @"blockLaunchTimeUpload": @NO,
-            @"spoofBaiduIDFV": @NO,
-            @"spoofBaiduLoginArchive": @NO,
-            @"spoofBaiduLoginUA": @NO,
-            @"spoofSysctlMachine": @NO,
-            @"spoofSysctlModel": @NO,
-            @"spoofSysctlOSVersion": @NO,
-            @"spoofSysctlOSRelease": @NO,
+            @"spoofBattery": @YES,
+            @"blockStatCashTelemetry": @YES,
+            @"blockLaunchTimeUpload": @YES,
             @"wifiSSID": @"",
             @"wifiBSSID": @"",
             // 内网地址。只有总一键才抽一个，写进这个容器。没抽过就仍返回空。
             @"localIP": @"",
-            // 时区跟随「语言与地区」。开关关着时不改时区。
-            @"spoofTimeZone": @NO,
+            // 时区固定按内地。默认开启，与“语言与地区”一起生效。
+            @"spoofTimeZone": @YES,
             @"localTimeZone": @"Asia/Shanghai",
             // 电池：每天第一次打开抽 40~90%。batterySecondsPerPct 是开着时每掉 1% 的秒数。
             // batteryIdleSecondsPerPct 是关掉时的秒数。batteryDayKey 记本地日历日。
@@ -437,7 +424,7 @@ static NSInteger cfgInt(NSString *key, NSInteger def) {
 
 // 金额统计上报拦截的运行期开关查询：每次请求都读一次，关掉立即生效。
 static BOOL BDSCashTelemetrySwitchEnabled(void) {
-    return cfgBool(@"blockStatCashTelemetry", NO);
+    return cfgBool(@"blockStatCashTelemetry", YES);
 }
 static BOOL BDSHasEnabledCHookFeature(void) {
     return cfgBool(@"spoofSysctl", NO) ||
@@ -448,7 +435,7 @@ static BOOL BDSHasEnabledCHookFeature(void) {
            cfgBool(@"spoofBootTime", NO) ||
            cfgBool(@"spoofCPU", NO) ||
            cfgBool(@"spoofProcessHardware", NO) ||
-           cfgBool(@"spoofProxyDetection", NO) ||
+           cfgBool(@"spoofProxyDetection", YES) ||
            cfgBool(@"spoofStatfs", NO) ||
            cfgBool(@"spoofDlopen", NO);
 }
@@ -655,11 +642,12 @@ static void bds_update_c_cache(void) {
 static void loadConfig() {
     NSString *p1 = configPath();
     if (![[NSFileManager defaultManager] fileExistsAtPath:p1]) {
-        // 全新容器：可关开关全部默认关。只有手动打开（或一键基础显式打开）才生效。
-        g_config = @{@"proxyHideDefaultOn": @YES,
-                     @"cashBlockDefault192": @YES,
-                     @"defaultsOff121203": @YES,
-                     @"cuidOff112404": @YES};
+        // 全新容器、从没点过一键随机：只补纯拦截开关 blockLaunchTimeUpload=YES，
+        // 其他开关保持关（用户策略）。cfgBool 默认值也兜底 YES，这里只是让 UI 显示开。
+        g_config = @{@"blockLaunchTimeUpload": @YES,
+                     @"blockStatCashTelemetry": @YES, @"cashBlockDefault192": @YES,
+                     @"spoofProxyDetection": @YES, @"proxyHideDefaultOn": @YES,
+                     @"spoofBootTime": @YES, @"spoofCPU": @YES};
         bds_update_c_cache();
         return;
     }
@@ -888,19 +876,29 @@ static void loadConfig() {
     }
     BDSApplyInitialDefaults(merged, loaded);
     // 注意顺序：迁移必须放在 BDSApplyInitialDefaults 之后。
-    // 12.12.03 起常规开关默认关；下面这些一次性迁移只认标记，不再每次启动强行打开。
+    // 该函数按“常规开关默认开”重写所有常规键，而防越狱检测不在风险键名单里，
+    // 写在它之前会被它设回 @YES（10.01.01 实测就是这个原因导致开关关不掉）。
     if (ver < 189) {
         // 10.01.01：防越狱检测改为默认关闭，一键基础 / 一键高级都不会打开它。
+        // 老配置里这个键通常已存 @YES，光靠默认值救不了，必须强制写一次 @NO。
+        // 用独立的版本号 189 是为了让已经处在 188 的配置也能被这次修正覆盖到，
+        // 且只执行一次：之后用户在面板手动打开仍然有效。
         merged[@"bypassJailbreakDetect"] = @NO;
         merged[@"configVersion"] = @189;
         [merged writeToFile:p1 atomically:YES];
     } else if (ver < 190) {
-        // 10.01.02 曾经把拦截启动时间写成开；12.12.03 起默认关，这里不再强制打开。
+        // 10.01.02：新增“拦截启动时间上报”。老配置磁盘上没有这个键，
+        // BDSApplyInitialDefaults 只在内存里补 @YES，Crane 管理器读磁盘会显示关。
+        // 这里强制写一次 @YES 并落盘，只执行一次；用户之后手动关仍然有效。
+        merged[@"blockLaunchTimeUpload"] = @YES;
         merged[@"configVersion"] = @190;
         [merged writeToFile:p1 atomically:YES];
     }
-    // 10.17.06 曾经把金额拦截写成开。12.12.03 起只认标记，不再补开。
+    // 10.17.06：金额上报注入后默认开。只强制一次。
+    // 老配置里这个键已经写成关，所以不能靠“没有键才补开”。
+    // 之后手动关掉仍然有效；卍解把版本号写回 189 时，认这个标记，不再打开。
     if (![loaded[@"cashBlockDefault192"] boolValue]) {
+        merged[@"blockStatCashTelemetry"] = @YES;
         merged[@"cashBlockDefault192"] = @YES;
         merged[@"configVersion"] = @192;
         [merged writeToFile:p1 atomically:YES];
@@ -912,28 +910,12 @@ static void loadConfig() {
         merged[@"cuidOff112404"] = @YES;
         [merged writeToFile:p1 atomically:YES];
     }
-    // 代理检测隐藏：12.12.03 起默认关，只补标记，不再强行打开。
+    // 代理检测隐藏：不随机也开着。老配置里写成关的，补开一次并落盘。
     if (![loaded[@"proxyHideDefaultOn"] boolValue]) {
         BDSKeepProxyHideOn(merged, loaded);
         [merged writeToFile:p1 atomically:YES];
     }
-    // 12.12.03：老容器里以前默认开着的开关，这次启动全部落到关，只执行一次。
-    // 之后你手动打开的会保留；总一键也只动还开着的项。
-    if (![loaded[@"defaultsOff121203"] boolValue]) {
-        for (NSString *key in BDSRegularKeys()) merged[key] = @NO;
-        for (NSString *key in BDSRiskKeys()) merged[key] = @NO;
-        for (NSString *key in BDSSelectedTargetKeys()) merged[key] = @NO;
-        for (NSDictionary *child in BDSAdvancedChildItems()) merged[child[@"key"]] = @NO;
-        merged[@"spoofBaiduTargeted"] = @NO;
-        merged[@"spoofScreen"] = @NO;
-        merged[@"spoofTimeZone"] = @NO;
-        merged[@"cuidIsolation"] = @NO;
-        for (NSString *slot in BDSCuidSlotKeys()) merged[BDSCuidChildKeyForSlot(slot)] = @NO;
-        merged[@"defaultsOff121203"] = @YES;
-        merged[@"configVersion"] = @193;
-        [merged writeToFile:p1 atomically:YES];
-    }
-    // 没点过一键基础：内存里不套默认机型参数。开关已在上面默认关，这里不再强行打开启动时间/CPU。
+    // 没点过一键基础：内存里关掉机型伪装和广告标识。启动时间和 CPU 保持默认开。不把默认 SE 写回文件。
     if (!BDSRandomModeWasRun(merged, @"basic")) {
         for (NSString *key in @[@"enabled", @"spoofAdvertisingIdentifiers", @"spoofProcessHardware", @"spoofStorage",
                                 @"spoofSysctl", @"spoofCarrier",
@@ -945,6 +927,8 @@ static void loadConfig() {
             if ([key hasPrefix:@"spoof"] || [key isEqualToString:@"enabled"]) merged[key] = @NO;
             else [merged removeObjectForKey:key];
         }
+        merged[@"spoofBootTime"] = @YES;
+        merged[@"spoofCPU"] = @YES;
     }
     // 没点过一键高级：不使用启动时自动生成的五项身份。
     if (!BDSRandomModeWasRun(merged, @"advanced")) {
@@ -959,17 +943,6 @@ static void loadConfig() {
 
 static void (*bds_push_cash_switch)(BOOL on) = NULL;
 
-// 系统硬件总开关仍管主机名这条查询。机型代号、主板号、build、内核版本各自再看细分开关。
-// 细分没写过视为关。
-static void bds_sync_sysctl_parts(void) {
-    BOOL parent = cfgBool(@"spoofSysctl", NO);
-    BDS_ATOMIC_SET(g_spoofSysctlC, parent ? 1 : 0);
-    BDS_ATOMIC_SET(g_spoofHwMachineC, (parent && cfgBool(@"spoofSysctlMachine", NO)) ? 1 : 0);
-    BDS_ATOMIC_SET(g_spoofHwModelC, (parent && cfgBool(@"spoofSysctlModel", NO)) ? 1 : 0);
-    BDS_ATOMIC_SET(g_spoofKernOSVersionC, (parent && cfgBool(@"spoofSysctlOSVersion", NO)) ? 1 : 0);
-    BDS_ATOMIC_SET(g_spoofKernOSReleaseC, (parent && cfgBool(@"spoofSysctlOSRelease", NO)) ? 1 : 0);
-}
-
 static BOOL saveConfigValues(NSDictionary *values) {
     if (!values.count) return NO;
     NSMutableDictionary *next = [g_config mutableCopy] ?: [NSMutableDictionary dictionary];
@@ -980,11 +953,11 @@ static BOOL saveConfigValues(NSDictionary *values) {
         bds_update_c_cache();
         // C 层 Hook 属于高级功能，不能被基础总开关 enabled 一并关闭。
         BDS_ATOMIC_SET(g_enabledC, BDSHasEnabledCHookFeature() ? 1 : 0);
-        bds_sync_sysctl_parts();
+        BDS_ATOMIC_SET(g_spoofSysctlC, cfgBool(@"spoofSysctl", NO) ? 1 : 0);
         BDS_ATOMIC_SET(g_bypassJailbreakC, cfgBool(@"bypassJailbreakDetect", NO) ? 1 : 0);
         BDS_ATOMIC_SET(g_spoofWiFiC, cfgBool(@"spoofWiFi", NO) ? 1 : 0);
         BDS_ATOMIC_SET(g_spoofLocalIPC, cfgBool(@"spoofLocalIP", NO) ? 1 : 0);
-        BDS_ATOMIC_SET(g_spoofProxyC, cfgBool(@"spoofProxyDetection", NO) ? 1 : 0);
+        BDS_ATOMIC_SET(g_spoofProxyC, cfgBool(@"spoofProxyDetection", YES) ? 1 : 0);
         BDS_ATOMIC_SET(g_spoofBootTimeC, cfgBool(@"spoofBootTime", NO) ? 1 : 0);
         BDS_ATOMIC_SET(g_spoofCPUC, cfgBool(@"spoofCPU", NO) ? 1 : 0);
         BDS_ATOMIC_SET(g_spoofMemC, (cfgBool(@"enabled", NO) && cfgBool(@"spoofProcessHardware", NO)) ? 1 : 0);
@@ -1128,7 +1101,7 @@ static void hookClass(Class cls, SEL sel, IMP newImp, IMP *oldImp) {
 // 每次都读开关：运行期关掉立即放行，不重启也能停。
 static NSArray *(*g_bdsOrigSelRecent)(id, SEL, long long) = NULL;
 static NSArray *BDSNewSelRecent(id self, SEL _cmd, long long limit) {
-    if (cfgBool(@"blockLaunchTimeUpload", NO)) {
+    if (cfgBool(@"blockLaunchTimeUpload", YES)) {
         BDS_DIAG_RECORD(g_diagBlockLaunchTime, BDSDiagStateBlocked);
         return @[];
     }
@@ -1136,7 +1109,7 @@ static NSArray *BDSNewSelRecent(id self, SEL _cmd, long long limit) {
 }
 static NSArray *(*g_bdsOrigSelAll)(id, SEL) = NULL;
 static NSArray *BDSNewSelAll(id self, SEL _cmd) {
-    if (cfgBool(@"blockLaunchTimeUpload", NO)) {
+    if (cfgBool(@"blockLaunchTimeUpload", YES)) {
         BDS_DIAG_RECORD(g_diagBlockLaunchTime, BDSDiagStateBlocked);
         return @[];
     }
@@ -1724,7 +1697,7 @@ static BOOL new_batteryMonitoringEnabled(id self, SEL _cmd) {
 
 static IMP orig_identifierForVendor = NULL;
 static NSUUID *new_identifierForVendor(id self, SEL _cmd) {
-    if (!cfgBool(@"spoofBaiduIDFV", NO) || !BDSRandomModeWasRun(g_config, @"advanced")) {
+    if (!BDSRandomModeWasRun(g_config, @"advanced")) {
         BDS_DIAG_RECORD(g_diagIDFV, BDSDiagStatePassed);
         if (orig_identifierForVendor) {
             return ((NSUUID *(*)(id, SEL))orig_identifierForVendor)(self, _cmd);
@@ -1880,8 +1853,7 @@ static NSTimeZone *tg_fake_timezone(void) {
 
 static IMP orig_localTimeZone = NULL;
 static NSTimeZone *new_localTimeZone(id self, SEL _cmd) {
-    // 时区跟「语言与地区」同一扇门：那一项手动打开才改。
-    if (!cfgBool(@"spoofLocale", NO)) {
+    if (!cfgBool(@"spoofTimeZone", NO)) {
         if (orig_localTimeZone) return ((NSTimeZone *(*)(id, SEL))orig_localTimeZone)(self, _cmd);
         return [NSTimeZone timeZoneForSecondsFromGMT:8 * 3600];
     }
@@ -1891,7 +1863,7 @@ static NSTimeZone *new_localTimeZone(id self, SEL _cmd) {
 
 static IMP orig_systemTimeZone = NULL;
 static NSTimeZone *new_systemTimeZone(id self, SEL _cmd) {
-    if (!cfgBool(@"spoofLocale", NO)) {
+    if (!cfgBool(@"spoofTimeZone", NO)) {
         if (orig_systemTimeZone) return ((NSTimeZone *(*)(id, SEL))orig_systemTimeZone)(self, _cmd);
         return [NSTimeZone timeZoneForSecondsFromGMT:8 * 3600];
     }
@@ -1901,7 +1873,7 @@ static NSTimeZone *new_systemTimeZone(id self, SEL _cmd) {
 
 static IMP orig_defaultTimeZone = NULL;
 static NSTimeZone *new_defaultTimeZone(id self, SEL _cmd) {
-    if (!cfgBool(@"spoofLocale", NO)) {
+    if (!cfgBool(@"spoofTimeZone", NO)) {
         if (orig_defaultTimeZone) return ((NSTimeZone *(*)(id, SEL))orig_defaultTimeZone)(self, _cmd);
         return [NSTimeZone timeZoneForSecondsFromGMT:8 * 3600];
     }
@@ -2681,7 +2653,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.12.03）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.12.04）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -3295,7 +3267,7 @@ static id tg_bdp_sysver(id self, SEL _cmd) {
 static id tg_bdp_idfv(id self, SEL _cmd) {
     id orig = tg_o_bdp_idfv ? ((id (*)(id, SEL))tg_o_bdp_idfv)(self, _cmd) : nil;
     // IDFV 只有一套：跟随“高级身份”开关和高级参数，不在定向随机中重复生成。
-    if (!cfgBool(@"spoofBaiduSDK", NO) || !cfgBool(@"spoofBaiduIDFV", NO) || !BDSRandomModeWasRun(g_config, @"advanced")) {
+    if (!cfgBool(@"spoofBaiduSDK", NO) || !BDSRandomModeWasRun(g_config, @"advanced")) {
         BDS_DIAG_RECORD(g_diagBaiduTargeted, BDSDiagStatePassed);
         return orig;
     }
@@ -3512,7 +3484,7 @@ static IMP const BDSPassSkip = (IMP)(uintptr_t)~0ULL;
 static BOOL bds_pass_orig_ok(IMP p) { return p && p != BDSPassSkip; }
 
 static NSDictionary *BDSLoginDeviceDict(void) {
-    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofBaiduSDK", NO) || !cfgBool(@"spoofBaiduLoginArchive", NO)) return nil;
+    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofBaiduSDK", NO)) return nil;
     NSString *hw = cfgStr(@"hwMachine", @"");
     if (!hw.length) return nil;
     NSString *name = cfgStr(@"deviceProfileName", @"");
@@ -3633,7 +3605,7 @@ static NSString *BDSPassSanitizeCookieValue(NSString *v) {
 }
 
 static void BDSPassEnsureDVIF(void) {
-    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofBaiduSDK", NO) || !cfgBool(@"spoofBaiduLoginArchive", NO)) return;
+    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofBaiduSDK", NO)) return;
     NSString *raw = BDSPassCookieDi();
     NSString *value = BDSPassSanitizeCookieValue(raw);
     if (!value.length) return;
@@ -4067,13 +4039,13 @@ static int bds_my_sysctlbyname(const char *name, void *oldp, size_t *oldlenp,
     // 原有 sysctl 字符串伪装受 spoofSysctl 控制；启动时间和 CPU 使用各自独立开关。
     const char *fakeStr = NULL;
     if (BDS_ATOMIC_GET(g_spoofSysctlC)) {
-        if (strcmp(name, "hw.machine") == 0 && BDS_ATOMIC_GET(g_spoofHwMachineC)) {
+        if (strcmp(name, "hw.machine") == 0) {
             fakeStr = g_hwMachine;
-        } else if (strcmp(name, "hw.model") == 0 && BDS_ATOMIC_GET(g_spoofHwModelC)) {
+        } else if (strcmp(name, "hw.model") == 0) {
             fakeStr = g_hwModel;
-        } else if (strcmp(name, "kern.osversion") == 0 && BDS_ATOMIC_GET(g_spoofKernOSVersionC)) {
+        } else if (strcmp(name, "kern.osversion") == 0) {
             fakeStr = g_kernOSVersion;
-        } else if (strcmp(name, "kern.osrelease") == 0 && BDS_ATOMIC_GET(g_spoofKernOSReleaseC) && g_kernOSRelease[0]) {
+        } else if (strcmp(name, "kern.osrelease") == 0 && g_kernOSRelease[0]) {
             fakeStr = g_kernOSRelease;
         } else if (strcmp(name, "kern.hostname") == 0) {
             fakeStr = g_kernHostname;
@@ -4186,20 +4158,19 @@ static int bds_my_uname(struct utsname *buf) {
     int r = orig_uname ? orig_uname(buf) : -1;
     if (r != 0 || !buf) return r;
     if (!BDS_ATOMIC_GET(g_enabledC) || !BDS_ATOMIC_GET(g_spoofSysctlC)) return r;
-    if (BDS_ATOMIC_GET(g_spoofHwMachineC) && g_hwMachine[0]) {
-        size_t n = sizeof(buf->machine);
-        strncpy(buf->machine, g_hwMachine, n - 1);
-        buf->machine[n - 1] = '\0';
-    }
-    if (BDS_ATOMIC_GET(g_spoofKernOSReleaseC) && g_kernOSRelease[0]) {
+    if (!g_hwMachine[0]) return r;
+    size_t n = sizeof(buf->machine);
+    strncpy(buf->machine, g_hwMachine, n - 1);
+    buf->machine[n - 1] = '\0';
+    if (g_kernOSRelease[0]) {
         size_t rn = sizeof(buf->release);
         strncpy(buf->release, g_kernOSRelease, rn - 1);
         buf->release[rn - 1] = '\0';
-        if (g_unameVersion[0]) {
-            size_t vn = sizeof(buf->version);
-            strncpy(buf->version, g_unameVersion, vn - 1);
-            buf->version[vn - 1] = '\0';
-        }
+    }
+    if (g_unameVersion[0]) {
+        size_t vn = sizeof(buf->version);
+        strncpy(buf->version, g_unameVersion, vn - 1);
+        buf->version[vn - 1] = '\0';
     }
     return r;
 }
@@ -5953,8 +5924,8 @@ static CFStringRef bds_mg_override(CFStringRef key) {
     if (!key || CFGetTypeID(key) != CFStringGetTypeID()) return NULL;
     if (!BDS_ATOMIC_GET(g_enabledC) || !BDS_ATOMIC_GET(g_spoofSysctlC)) return NULL;
     const char *value = NULL;
-    if (CFStringCompare(key, CFSTR("ProductType"), 0) == kCFCompareEqualTo && BDS_ATOMIC_GET(g_spoofHwMachineC)) value = g_hwMachine;
-    else if (CFStringCompare(key, CFSTR("HWModelStr"), 0) == kCFCompareEqualTo && BDS_ATOMIC_GET(g_spoofHwModelC)) value = g_hwModel;
+    if (CFStringCompare(key, CFSTR("ProductType"), 0) == kCFCompareEqualTo) value = g_hwMachine;
+    else if (CFStringCompare(key, CFSTR("HWModelStr"), 0) == kCFCompareEqualTo) value = g_hwModel;
     if (!value || !value[0]) return NULL;
     return CFStringCreateWithCString(NULL, value, kCFStringEncodingUTF8);
 }
@@ -6034,6 +6005,7 @@ static const NSTimeInterval BDSButtonCollapseDelay = 10.0;
 - (void)editDeviceName;
 - (void)editIdentifiers;
 - (void)randomizeAllProfile;
+- (void)swapHwMachineOnly;
 - (void)randomizeBasicProfile;
 - (void)randomizeAdvancedProfile;
 - (void)randomizeTargetedProfile;
@@ -6676,7 +6648,7 @@ static NSString *BDSConfigRest(void) {
     }
     [summary appendFormat:@"\n\n反联增强：%@\n收益上报：%@",
         associationEnabled ? @"已开启" : @"已关闭",
-        cfgBool(@"blockStatCashTelemetry", NO) ? @"已开启" : @"已关闭"];
+        cfgBool(@"blockStatCashTelemetry", YES) ? @"已开启" : @"已关闭"];
     return summary;
 }
 
@@ -8500,112 +8472,6 @@ static NSString *BDSRandomPrivateIPv4(void) {
     return [NSString stringWithFormat:@"%u.%u.%u.%u", a, b, c, d];
 }
 
-// 总一键先抽一整套参数，再把「现在关着」的开关和它自己的值从这次写入里拿掉。
-// 保存是合并：拿掉的键保持原样。关掉的不会被打开，对应参数也不换。
-// 只有你手动打开的项才重抽。设备标识和 CUID 继续不碰。一键基础不走这里。
-static NSDictionary<NSString *, NSArray<NSString *> *> *BDSSwitchOwnedValueKeys(void) {
-    return @{
-        @"enabled": @[@"deviceProfileName", @"deviceModel", @"marketingModel",
-                      @"systemVersion", @"systemBuild",
-                      @"screenWidth", @"screenHeight", @"screenScale",
-                      @"nativeScreenWidth", @"nativeScreenHeight",
-                      @"installListOn"],
-        @"spoofAdvertisingIdentifiers": @[@"idfa"],
-        @"spoofProcessHardware": @[@"deviceName", @"kernHostname", @"memorySize"],
-        @"spoofStorage": @[@"diskSize"],
-        @"spoofWiFi": @[@"wifiSSID", @"wifiBSSID"],
-        @"spoofLocalIP": @[@"localIP"],
-        @"spoofBootTime": @[@"bootTimeOffsetSeconds"],
-        @"spoofStatfs": @[@"diskFreePercent"],
-        @"spoofBattery": @[@"batteryBasePct", @"batteryFloorPct", @"batterySecondsPerPct",
-                           @"batteryIdleSecondsPerPct", @"batteryBaseTime", @"batteryLastMilli",
-                           @"batteryLastTime", @"batteryDayKey"],
-        @"spoofBaiduSDK": @[@"deviceID", @"utdid"],
-        @"spoofBaiduTargetedSystem": @[@"targetedSystemVersion", @"targetedSystemBuild"],
-        @"spoofBaiduTargetedModel": @[@"targetedDeviceProfileName", @"targetedHwMachine", @"targetedHwModel"],
-        @"spoofBaiduTargetedScreen": @[@"targetedScreenHwMachine", @"targetedScreenWidth", @"targetedScreenHeight",
-                                       @"targetedScreenScale", @"targetedNativeScreenWidth", @"targetedNativeScreenHeight"],
-        @"spoofBaiduTargetedUA": @[@"targetedUASystemVersion", @"targetedUASystemBuild"],
-        @"spoofBaiduTargetedPush": @[@"targetedPushDeviceProfileName", @"targetedPushHwMachine", @"targetedPushHwModel"],
-    };
-}
-static void BDSKeepClosedSwitches(NSMutableDictionary *values) {
-    NSMutableSet<NSString *> *closed = [NSMutableSet set];
-    NSMutableArray<NSString *> *switches = [NSMutableArray array];
-    for (NSArray *group in BDSSettingGroups()) {
-        for (NSDictionary *item in group) {
-            NSString *key = item[@"key"];
-            if (key.length) [switches addObject:key];
-        }
-    }
-    [switches addObjectsFromArray:BDSSelectedTargetKeys()];
-    for (NSString *key in switches) {
-        // 12.12.03：没写过一律当关。总一键绝不打开当前关着的项。
-        if (cfgBool(key, NO)) continue;
-        [closed addObject:key];
-        [values removeObjectForKey:key];
-    }
-    if ([closed containsObject:@"spoofProxyDetection"]) {
-        [values removeObjectForKey:@"proxyHideDefaultOn"];
-    }
-    NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *owners = [NSMutableDictionary dictionary];
-    [BDSSwitchOwnedValueKeys() enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSArray<NSString *> *fields, BOOL *stop) {
-        (void)stop;
-        for (NSString *field in fields) {
-            NSMutableArray<NSString *> *list = owners[field];
-            if (!list) {
-                list = [NSMutableArray array];
-                owners[field] = list;
-            }
-            [list addObject:key];
-        }
-    }];
-    [owners enumerateKeysAndObjectsUsingBlock:^(NSString *field, NSMutableArray<NSString *> *list, BOOL *stop) {
-        (void)stop;
-        BOOL keep = NO;
-        for (NSString *key in list) {
-            if (![closed containsObject:key]) { keep = YES; break; }
-        }
-        if (!keep) [values removeObjectForKey:field];
-    }];
-    // 细分项没写过视为关。总开关或这一项自己关掉，都不改它的值，也不把开关写回去。
-    NSDictionary<NSString *, NSString *> *childParent = @{
-        @"spoofBaiduIDFV": @"spoofBaiduSDK",
-        @"spoofBaiduLoginArchive": @"spoofBaiduSDK",
-        @"spoofBaiduLoginUA": @"spoofBaiduSDK",
-        @"spoofSysctlMachine": @"spoofSysctl",
-        @"spoofSysctlModel": @"spoofSysctl",
-        @"spoofSysctlOSVersion": @"spoofSysctl",
-        @"spoofSysctlOSRelease": @"spoofSysctl",
-    };
-    NSDictionary<NSString *, NSArray<NSString *> *> *childFields = @{
-        @"spoofBaiduIDFV": @[@"idfv"],
-        @"spoofSysctlMachine": @[@"hwMachine"],
-        @"spoofSysctlModel": @[@"hwModel"],
-        @"spoofSysctlOSVersion": @[@"kernOSVersion"],
-    };
-    [childParent enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSString *parent, BOOL *stop) {
-        (void)stop;
-        BOOL selfOn = cfgBool(key, NO);
-        BOOL parentOn = ![closed containsObject:parent];
-        if (!selfOn) [values removeObjectForKey:key];
-        if (!selfOn || !parentOn) {
-            for (NSString *field in childFields[key]) [values removeObjectForKey:field];
-        }
-    }];
-    // 定向屏幕同步会顺带写 spoofBaiduTargetedScreen/UA=@YES；关着就从这次写入里拿掉。
-    if ([closed containsObject:@"spoofBaiduTargetedScreen"]) {
-        [values removeObjectForKey:@"spoofBaiduTargetedScreen"];
-    }
-    if ([closed containsObject:@"spoofBaiduTargetedUA"]) {
-        [values removeObjectForKey:@"spoofBaiduTargetedUA"];
-    }
-    [values removeObjectForKey:@"cuid"];
-    for (NSString *slot in BDSCuidSlotKeys()) {
-        [values removeObjectForKey:BDSCuidChildKeyForSlot(slot)];
-    }
-}
-
 @implementation BDSUIController
 
 + (instancetype)shared {
@@ -8844,17 +8710,19 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.12.03";
+    page.title=@"卐解 12.12.04";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
-    page.udidText=[NSString stringWithFormat:@"UDID：%@", bds_udid_value().length ? bds_udid_value() : @"尚未生成"];
+    NSString *swapped = cfgStr(@"swappedHwMachine", @"");
+    page.machineCodeText = swapped.length ? [NSString stringWithFormat:@"机型代号：%@", swapped] : @"";
     page.swipeOn=g_bdsSwipeOn;
     __weak BDSActionPage *weakPage=page;
     page.summaryProvider=^NSString *{
         weakPage.summaryLead=BDSConfigLead();
         weakPage.summaryRest=BDSConfigRest();
-        weakPage.udidText=[NSString stringWithFormat:@"UDID：%@", bds_udid_value().length ? bds_udid_value() : @"尚未生成"];
+        NSString *shown = cfgStr(@"swappedHwMachine", @"");
+        weakPage.machineCodeText = shown.length ? [NSString stringWithFormat:@"机型代号：%@", shown] : @"";
         weakPage.swipeOn=g_bdsSwipeOn;
         return BDSConfigSummary();
     };
@@ -8902,23 +8770,26 @@ static void BDSCaptureScreen(void) {
             shoot();
         }
     };
-    NSArray *titles=@[@"总一键随机",@"一键随机整套基础参数",@"一键随机整套高级参数",@"一键随机定向指纹参数",@"反关联项",@"诊断自检",@"恢复安全",@"设备标识",@"关闭"];
-    page.rowGroups=@[@[@0],@[@1],@[@2],@[@3],@[@4,@5],@[@6,@7],@[@8]];
+    NSArray *titles=@[@"总一键随机",@"换机型代号",@"一键随机整套基础参数",@"一键随机整套高级参数",@"一键随机定向指纹参数",@"反关联项",@"诊断自检",@"恢复安全",@"设备标识",@"关闭"];
+    page.rowGroups=@[@[@0],@[@1],@[@2],@[@3,@4],@[@5,@6],@[@7,@8],@[@9]];
     NSMutableArray *items=[NSMutableArray array];
     for(NSUInteger i=0;i<titles.count;i++) {
         NSMutableDictionary *item=[@{@"title":titles[i]} mutableCopy];
         if(i==0) item[@"color"]=[UIColor colorWithRed:0.92 green:0.42 blue:0.02 alpha:1];
-        else if(i<=3) item[@"color"]=BDSRandomButtonColor(i-1);
+        else if(i==1) item[@"color"]=[UIColor colorWithRed:0.42 green:0.25 blue:0.63 alpha:1];
+        else if(i>=2 && i<=4) item[@"color"]=BDSRandomButtonColor(i-2);
+        if(i>=5 && i<=8) item[@"short"]=@YES;
         item[@"action"]=[^{
-            if(i==3) { [self showBaiduTargetedSwitches]; return; }
-            if(i==4) { [self showAssociationSettings]; return; }
-            if(i==7) { [self showCuidSettings]; return; }
+            if(i==4) { [self showBaiduTargetedSwitches]; return; }
+            if(i==5) { [self showAssociationSettings]; return; }
+            if(i==8) { [self showCuidSettings]; return; }
             [weakPage dismissViewControllerAnimated:YES completion:^{
                 if(i==0) [self randomizeAllProfile];
-                else if(i==1) [self randomizeBasicProfile];
-                else if(i==2) [self randomizeAdvancedProfile];
-                else if(i==5) [self showSelfTest];
-                else if(i==6) [self showRestartNotice:saveConfigValues(BDSSafeSwitchValues())];
+                else if(i==1) [self swapHwMachineOnly];
+                else if(i==2) [self randomizeBasicProfile];
+                else if(i==3) [self randomizeAdvancedProfile];
+                else if(i==6) [self showSelfTest];
+                else if(i==7) [self showRestartNotice:saveConfigValues(BDSSafeSwitchValues())];
             }];
         } copy];
         [items addObject:item];
@@ -9063,7 +8934,18 @@ static void BDSCaptureScreen(void) {
         [self presentMessage:@"没有找到可用的机型。" title:@"总一键随机失败"];
         return;
     }
-    // 12.12.03：总一键不再打开任何开关。只给当前已经手动打开的项换参数。
+    NSArray<NSArray<NSDictionary *> *> *groups = BDSSettingGroups();
+    for (NSString *key in BDSFirstEnabledKeys(groups[0], 6)) values[key] = @YES;
+    for (NSString *key in BDSFirstEnabledKeys(groups[1], 3)) values[key] = @YES;
+    for (NSDictionary *item in groups[1]) {
+        if (![item[@"off"] boolValue] && !values[item[@"key"]]) values[item[@"key"]] = @NO;
+    }
+    for (NSString *key in BDSFirstEnabledKeys(groups[2], 13)) values[key] = @YES;
+    for (NSDictionary *item in groups[2]) {
+        if (![item[@"off"] boolValue] && !values[item[@"key"]]) values[item[@"key"]] = @NO;
+    }
+    values[@"spoofProxyDetection"] = @YES;
+    values[@"proxyHideDefaultOn"] = @YES;
     if (g_lastBasicDevice) {
         [values addEntriesFromDictionary:BDSBaiduScreenSyncValues(g_lastBasicDevice)];
     }
@@ -9073,24 +8955,56 @@ static void BDSCaptureScreen(void) {
     [values addEntriesFromDictionary:BDSRandomIdentityValues()];
     values[@"localIP"] = BDSRandomPrivateIPv4();
     [values removeObjectForKey:@"cuid"];
-    BDSKeepClosedSwitches(values);
+    // 记下总一键占住的机型代号。换机型代号只避开这一个，其它参数照这份结果留着。
+    if ([values[@"hwMachine"] isKindOfClass:NSString.class]) {
+        values[@"totalRandomHwMachine"] = values[@"hwMachine"];
+    }
+    [values removeObjectForKey:@"swappedHwMachine"];
     BDSMarkRandomModeRun(values, @"advanced");
-    values[@"configVersion"] = @193;
+    values[@"configVersion"] = @190;
     if (!saveConfigValues(values)) {
         [self presentMessage:@"配置文件写入失败，参数没有更换。" title:@"保存失败"];
         return;
     }
-    NSString *model = values[@"deviceProfileName"] ?: cfgStr(@"deviceProfileName", @"未改");
-    NSString *system = values[@"systemVersion"] ?: cfgStr(@"systemVersion", @"未改");
-    NSString *build = values[@"systemBuild"] ?: cfgStr(@"systemBuild", @"未改");
-    NSString *ip = values[@"localIP"] ?: [NSString stringWithFormat:@"%@（未改）", cfgStr(@"localIP", @"未设置")];
     NSString *message = [NSString stringWithFormat:
-        @"只随机了你手动打开的项。关掉的开关保持关闭，对应参数没有改。\n"
-         "设备标识保持关闭，CUID 没有换。\n"
+        @"已随机基础参数和高级身份。设备标识保持关闭，CUID 没有换。\n"
+         "高级里防越狱检测、Keychain、App Group、WebKit Cookie、自定义 User-Agent 保持关闭。\n"
          "请彻底关闭 App 后重新打开。\n\n"
          "机型：%@\n系统：%@ (%@)\n本地 IP：%@",
-        model, system, build, ip];
+        values[@"deviceProfileName"], values[@"systemVersion"], values[@"systemBuild"], values[@"localIP"]];
     [self presentMessage:message title:@"总一键随机已完成"];
+}
+
+- (void)swapHwMachineOnly {
+    NSString *occupied = cfgStr(@"totalRandomHwMachine", @"");
+    if (!occupied.length) occupied = cfgStr(@"hwMachine", @"");
+    NSMutableArray<NSDictionary *> *pool = [BDSRandomEligibleProfiles() mutableCopy];
+    if (occupied.length) {
+        [pool filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSDictionary *device, NSDictionary *bindings) {
+            (void)bindings;
+            return ![device[@"machine"] isEqualToString:occupied];
+        }]];
+    }
+    if (!pool.count) {
+        [self presentMessage:@"没有可换的机型代号。" title:@"换机型代号失败"];
+        return;
+    }
+    NSDictionary *device = pool[arc4random_uniform((uint32_t)pool.count)];
+    NSString *machine = device[@"machine"];
+    NSMutableDictionary *values = [@{@"hwMachine": machine, @"swappedHwMachine": machine} mutableCopy];
+    if (occupied.length) values[@"totalRandomHwMachine"] = occupied;
+    if (!saveConfigValues(values)) {
+        [self presentMessage:@"配置文件写入失败，机型代号没有更换。" title:@"保存失败"];
+        return;
+    }
+    NSString *kept = occupied.length ? occupied : @"无";
+    NSString *message = [NSString stringWithFormat:
+        @"只换了机型代号。总一键占住的 %@ 没有再抽。\n"
+         "其它参数和开关保持总一键当时的结果。\n"
+         "请彻底关闭 App 后重新打开。\n\n"
+         "机型代号：%@",
+        kept, machine];
+    [self presentMessage:message title:@"机型代号已更换"];
 }
 
 - (void)randomizeBasicProfile {
@@ -10149,7 +10063,7 @@ static NSString *BDSAlignmentSelfCheck(void) {
     [advanced appendFormat:@"\n启动时间：%@", cfgBool(@"spoofBootTime", NO) ? @"开" : @"关"];
     [advanced appendFormat:@"\nCPU 参数：%@", cfgBool(@"spoofCPU", NO) ? @"开" : @"关"];
     [advanced appendFormat:@"\n定位保护：%@", cfgBool(@"spoofLocation", NO) ? @"开" : @"关"];
-    [advanced appendFormat:@"\n代理设置隐藏：%@", cfgBool(@"spoofProxyDetection", NO) ? @"开" : @"关"];
+    [advanced appendFormat:@"\n代理设置隐藏：%@", cfgBool(@"spoofProxyDetection", YES) ? @"开" : @"关"];
     if (cfgBool(@"spoofBootTime", NO)) {
         struct timeval bt;
         size_t btLen = sizeof(bt);
@@ -10416,8 +10330,8 @@ static void bds_initialize() {
         BDSInstallCashTelemetryBlocking();
         bds_push_cash_switch = BDSPushCashSwitchToWebViews;
 
-        // 拦截启动时间上报：默认关。手动打开才装 hook；装后每次读开关，关了立即放行。
-        if (cfgBool(@"blockLaunchTimeUpload", NO)) {
+        // 拦截启动时间上报：默认开。开关开才装 hook；装后每次读开关，关了立即放行。
+        if (cfgBool(@"blockLaunchTimeUpload", YES)) {
             BDSInstallLaunchTimeBlocking();
         }
 
@@ -10434,11 +10348,11 @@ static void bds_initialize() {
         // 同步 C 全局开关
         // g_enabledC 表示插件 C 层基础设施已加载，不映射基础总开关。
         BDS_ATOMIC_SET(g_enabledC, hasCHookFeature ? 1 : 0);
-        bds_sync_sysctl_parts();
+        BDS_ATOMIC_SET(g_spoofSysctlC, cfgBool(@"spoofSysctl", NO) ? 1 : 0);
         BDS_ATOMIC_SET(g_bypassJailbreakC, cfgBool(@"bypassJailbreakDetect", NO) ? 1 : 0);
         BDS_ATOMIC_SET(g_spoofWiFiC, cfgBool(@"spoofWiFi", NO) ? 1 : 0);
         BDS_ATOMIC_SET(g_spoofLocalIPC, cfgBool(@"spoofLocalIP", NO) ? 1 : 0);
-        BDS_ATOMIC_SET(g_spoofProxyC, cfgBool(@"spoofProxyDetection", NO) ? 1 : 0);
+        BDS_ATOMIC_SET(g_spoofProxyC, cfgBool(@"spoofProxyDetection", YES) ? 1 : 0);
         BDS_ATOMIC_SET(g_spoofBootTimeC, cfgBool(@"spoofBootTime", NO) ? 1 : 0);
         BDS_ATOMIC_SET(g_spoofCPUC, cfgBool(@"spoofCPU", NO) ? 1 : 0);
         BDS_ATOMIC_SET(g_spoofMemC, (cfgBool(@"enabled", NO) && cfgBool(@"spoofProcessHardware", NO)) ? 1 : 0);
@@ -10497,7 +10411,7 @@ static void bds_initialize() {
             hookInst(cls, @selector(name), (IMP)new_name, &orig_name);
             hookInst(cls, @selector(systemName), (IMP)new_systemName, &orig_systemName);
         }
-        if (cfgBool(@"spoofBaiduSDK", NO) && cfgBool(@"spoofBaiduIDFV", NO)) {
+        if (cfgBool(@"spoofBaiduSDK", NO)) {
             hookInst(cls, @selector(identifierForVendor), (IMP)new_identifierForVendor, &orig_identifierForVendor);
         }
 
@@ -10572,7 +10486,7 @@ hookInst(cls, @selector(systemUptime), (IMP)new_systemUptime, &orig_systemUptime
             installBaiduSDKHooks();
         }
         // 登录归档(di/DVIF) 仍跟随「百度身份参数」总开关，与 CUID 隔离解耦。
-        if (basicEnabled && cfgBool(@"spoofBaiduSDK", NO) && cfgBool(@"spoofBaiduLoginArchive", NO)) {
+        if (basicEnabled && cfgBool(@"spoofBaiduSDK", NO)) {
             installPassportLoginArchiveHooks();
         }
 
@@ -10592,7 +10506,7 @@ hookInst(cls, @selector(systemUptime), (IMP)new_systemUptime, &orig_systemUptime
         }
 
         // 登录页网页标识：只替换 CPU iPhone OS 的系统号，跟随 di 的 SystemVersion。
-        if (cfgBool(@"spoofBaiduSDK", NO) && cfgBool(@"spoofBaiduLoginUA", NO)) {
+        if (cfgBool(@"spoofBaiduSDK", NO)) {
             cls = objc_getClass("WKWebView");
             if (cls) {
                 hookInst(cls, @selector(setCustomUserAgent:), (IMP)new_wk_setCustomUserAgent, &orig_wk_setCustomUserAgent);
