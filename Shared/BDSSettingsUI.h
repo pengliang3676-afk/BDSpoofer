@@ -290,9 +290,9 @@ static UIColor *BDSRandomButtonColor(NSUInteger index) {
     [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:sender.tag] withRowAnimation:UITableViewRowAnimationAutomatic];
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if(section==0) return @"常规开关在首次初始化时开启，后续保留手动选择。";
-    if(section==1 && [self.expanded containsIndex:1]) return @"圆点是基础里没有的细分项，可以单独关。上面那一项关掉时，下面的也不生效。手动关掉的，总一键不改。标注默认关闭的 4 项保持关闭。";
-    if(section==2) return @"修改后彻底关闭百度再打开。";
+    if(section==0) return @"全部默认关闭。只有手动打开的项才生效；总一键也只改还开着的项。";
+    if(section==1 && [self.expanded containsIndex:1]) return @"圆点是基础里没有的细分项，默认关，可单独开。上面那一项关掉时，下面的也不生效。总一键只改你手动打开的项。";
+    if(section==2) return @"全部默认关闭。修改后彻底关闭百度再打开。";
     return nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -305,11 +305,11 @@ static UIColor *BDSRandomButtonColor(NSUInteger index) {
     BOOL child=item[@"parent"]!=nil;
     cell.textLabel.text=item[@"name"];
     cell.textLabel.numberOfLines=0;
-    cell.detailTextLabel.text=item[@"note"] ?: (child?@"上面关掉时不生效":([item[@"off"] boolValue]?@"默认关闭":nil));
+    cell.detailTextLabel.text=item[@"note"] ?: (child?@"上面关掉时不生效":@"默认关闭");
     cell.detailTextLabel.numberOfLines=0;
     UISwitch *toggle=[[UISwitch alloc] init];
     id stored=self.configuration[item[@"key"]];
-    toggle.on=child ? (stored ? [stored boolValue] : YES) : [stored boolValue];
+    toggle.on=[stored boolValue];
     toggle.tag=indexPath.section*100+indexPath.row;
     toggle.accessibilityLabel=item[@"name"];
     [toggle addTarget:self action:@selector(changeSwitch:) forControlEvents:UIControlEventValueChanged];

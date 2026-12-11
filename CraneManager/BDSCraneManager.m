@@ -438,22 +438,67 @@ static NSMutableDictionary *BDSCreateRandomConfig(NSDictionary *existing,
                                                    BDSRandomMode mode,
                                                    NSSet<NSString *> *selectedTargetedKeys) {
     if (mode == BDSRandomModeAll) {
+        // 与极速总一键一致：只重抽当前已经打开的项，不打开关着的开关，也不动 CUID。
         NSMutableDictionary *config = BDSCreateRandomConfig(existing, BDSRandomModeBasic, nil);
         if (!config) return nil;
         BDSMarkRandomModeRun(config, @"advanced");
         config[@"managerRandomMode"] = @"all";
-        config[@"configVersion"] = @192;
+        config[@"configVersion"] = @193;
         config[@"cashBlockDefault192"] = @YES;
-        config[@"blockStatCashTelemetry"] = @YES;
+        config[@"defaultsOff121203"] = @YES;
         config[@"idfa"] = NSUUID.UUID.UUIDString.uppercaseString;
         config[@"idfv"] = NSUUID.UUID.UUIDString.uppercaseString;
         config[@"deviceID"] = NSUUID.UUID.UUIDString.uppercaseString;
         config[@"utdid"] = BDSRandomHex(32, NO);
         [config removeObjectForKey:@"cuid"];
         config[@"localIP"] = BDSRandomPrivateIPv4();
-        config[@"cuidIsolation"] = @YES;
         config[@"cuidOff112404"] = @YES;
-        for (NSString *slot in BDSCuidSlotKeys()) config[BDSCuidChildKeyForSlot(slot)] = @YES;
+        // Basic 会把一批开关写成开；这里按点总一键前的状态收回关着的项。
+        NSMutableSet<NSString *> *closed = [NSMutableSet set];
+        NSMutableArray<NSString *> *switches = [NSMutableArray array];
+        for (NSArray *group in BDSSettingGroups()) {
+            for (NSDictionary *item in group) {
+                NSString *key = item[@"key"];
+                if (key.length) [switches addObject:key];
+            }
+        }
+        [switches addObjectsFromArray:BDSSelectedTargetKeys()];
+        for (NSDictionary *child in BDSAdvancedChildItems()) {
+            NSString *key = child[@"key"];
+            if (key.length) [switches addObject:key];
+        }
+        for (NSString *key in switches) {
+            id stored = existing[key];
+            if (stored ? [stored boolValue] : NO) continue;
+            [closed addObject:key];
+            config[key] = @NO;
+        }
+        if ([closed containsObject:@"spoofAdvertisingIdentifiers"]) [config removeObjectForKey:@"idfa"];
+        if ([closed containsObject:@"spoofBaiduSDK"]) {
+            [config removeObjectForKey:@"deviceID"];
+            [config removeObjectForKey:@"utdid"];
+        }
+        if ([closed containsObject:@"spoofBaiduIDFV"] || [closed containsObject:@"spoofBaiduSDK"]) {
+            [config removeObjectForKey:@"idfv"];
+        }
+        if ([closed containsObject:@"spoofLocalIP"]) [config removeObjectForKey:@"localIP"];
+        if ([closed containsObject:@"spoofWiFi"]) {
+            [config removeObjectForKey:@"wifiSSID"];
+            [config removeObjectForKey:@"wifiBSSID"];
+        }
+        if ([closed containsObject:@"enabled"]) {
+            for (NSString *field in @[@"deviceProfileName", @"deviceModel", @"marketingModel",
+                                      @"systemVersion", @"systemBuild",
+                                      @"screenWidth", @"screenHeight", @"screenScale",
+                                      @"nativeScreenWidth", @"nativeScreenHeight", @"installListOn"]) {
+                [config removeObjectForKey:field];
+            }
+        }
+        config[@"cuidIsolation"] = existing[@"cuidIsolation"] ?: @NO;
+        for (NSString *slot in BDSCuidSlotKeys()) {
+            NSString *child = BDSCuidChildKeyForSlot(slot);
+            config[child] = existing[child] ?: @NO;
+        }
         return config;
     }
     if (mode == BDSRandomModeAdvanced) {
@@ -713,7 +758,7 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.12.02";
+    self.title = @"卍解 12.12.03";
     self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.selectedContainerIDs = [NSMutableSet set];
     self.targetedSelectionKeys = [NSMutableSet set];
@@ -1047,9 +1092,7 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
         if(!combined) combined=[config mutableCopy];
         else for(NSString *key in BDSSafeSwitchValues()) combined[key]=@([combined[key] boolValue] && [config[key] boolValue]);
     }
-    // 拦截启动时间上报是纯拦截开关，不随一键随机走：
-    // 容器 plist 没写过这个键就默认开；用户手动关过（显式存 @NO）保持关。
-    if (combined && !combined[@"blockLaunchTimeUpload"]) combined[@"blockLaunchTimeUpload"] = @YES;
+    // 12.12.03：没写过的开关一律默认关。
     return combined ?: @{};
 }
 

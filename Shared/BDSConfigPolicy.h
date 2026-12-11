@@ -22,18 +22,18 @@ static NSArray<NSArray<NSDictionary *> *> *BDSSettingGroups(void) {
           @{@"key":@"spoofBootTime",@"name":@"启动时间参数"},
           @{@"key":@"spoofCPU",@"name":@"CPU 参数"},
           @{@"key":@"spoofLocation",@"name":@"定位保护"},
-          @{@"key":@"spoofProxyDetection",@"name":@"代理检测隐藏",@"note":@"默认开启。随机不关闭。"},
+          @{@"key":@"spoofProxyDetection",@"name":@"代理检测隐藏",@"note":@"默认关闭。手动打开才生效。"},
           @{@"key":@"spoofStatfs",@"name":@"剩余空间参数"},
           @{@"key":@"spoofDlopen",@"name":@"dlopen 反检测"},
           @{@"key":@"spoofUbiquity",@"name":@"iCloud 隔离"},
           @{@"key":@"spoofPrivacyPermissions",@"name":@"通讯录与日历保护"},
           @{@"key":@"spoofBattery",@"name":@"电池参数"},
           @{@"key":@"blockLaunchTimeUpload",@"name":@"拦截启动时间上报"},
-          @{@"key":@"blockStatCashTelemetry",@"name":@"阻止金额统计上报",@"off":@YES,@"note":@"注入后开启。关掉立刻停。"}]
+          @{@"key":@"blockStatCashTelemetry",@"name":@"阻止金额统计上报",@"off":@YES,@"note":@"默认关闭。手动打开才拦。"}]
     ];
 }
 // 高级两项下面的细分。只列基础里没有的出口，避免和基础开关各管一遍。
-// 没写过视为开，老配置行为不变。上面的总开关关掉时，这些也不生效。
+// 没写过视为关。上面的总开关关掉时，这些也不生效。
 static NSArray<NSDictionary *> *BDSAdvancedChildItems(void) {
     return @[
         @{@"key":@"spoofBaiduIDFV", @"name":@"· IDFV", @"parent":@"spoofBaiduSDK"},
@@ -152,17 +152,17 @@ static NSDictionary *BDSSafeSwitchValues(void) {
     values[@"cuidIsolation"]=@NO;
     // CUID 5 个子开关恢复安全时一并关掉。默认也是关。
     for (NSString *slot in BDSCuidSlotKeys()) values[BDSCuidChildKeyForSlot(slot)]=@NO;
-    // 恢复安全会关掉其它开关。代理检测隐藏保持开，不跟随机、也不跟这一键走。
-    values[@"spoofProxyDetection"]=@YES;
+    for (NSDictionary *child in BDSAdvancedChildItems()) values[child[@"key"]]=@NO;
+    // 12.12.03：恢复安全后全部可关开关保持关，代理也不例外。
+    values[@"spoofProxyDetection"]=@NO;
     values[@"proxyHideDefaultOn"]=@YES;
     return values;
 }
-// 老配置在 1.8.1 被写成关，只有一键基础才会再打开。这里补开一次。
-// 之后在开关里手动关掉仍然有效。
+// 12.12.03 起代理也默认关。这个函数只认标记，不再把关着的代理强行打开。
 static void BDSKeepProxyHideOn(NSMutableDictionary *config, NSDictionary *saved) {
     if ([saved[@"proxyHideDefaultOn"] boolValue]) return;
-    config[@"spoofProxyDetection"] = @YES;
     config[@"proxyHideDefaultOn"] = @YES;
+    (void)config;
 }
 static void BDSSeedInitialIdentities(NSMutableDictionary *config, NSDictionary *saved) {
     for(NSString *key in @[@"idfa",@"idfv",@"deviceID",@"cuid",@"utdid"]) {
@@ -174,10 +174,15 @@ static void BDSSeedInitialIdentities(NSMutableDictionary *config, NSDictionary *
     }
 }
 // Initialization is separate from randomization. Explicit saved choices survive.
+// 12.12.03：可关开关没写过一律默认关；只有手动打开（或一键基础显式打开）才生效。
 static void BDSApplyInitialDefaults(NSMutableDictionary *config, NSDictionary *saved) {
-    for(NSString *key in BDSRegularKeys()) config[key]=saved[key] ?: @YES;
+    for(NSString *key in BDSRegularKeys()) config[key]=saved[key] ?: @NO;
     for(NSString *key in BDSRiskKeys()) config[key]=saved[key] ?: @NO;
     for(NSString *key in BDSSelectedTargetKeys()) config[key]=saved[key] ?: @NO;
+    for (NSDictionary *child in BDSAdvancedChildItems()) {
+        NSString *key = child[@"key"];
+        config[key] = saved[key] ?: @NO;
+    }
     config[@"spoofBaiduTargeted"]=saved[@"spoofBaiduTargeted"] ?: @NO;
     config[@"spoofScreen"]=@NO;
     config[@"targetedScreenHwMachine"]=saved[@"targetedScreenHwMachine"] ?: config[@"targetedHwMachine"] ?: @"iPhone14,6";
