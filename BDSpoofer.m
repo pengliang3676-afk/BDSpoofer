@@ -7574,15 +7574,26 @@ static void BDSDiandianAskRelaunch(NSUInteger gen) {
     notify_post("com.bds.diandian.relaunch");
 }
 
+static BOOL BDSDiandianTotalShown(void) {
+    UIViewController *top = BDSTopController();
+    if (![top isKindOfClass:UIAlertController.class]) return NO;
+    return [((UIAlertController *)top).title containsString:@"总一键"];
+}
+
+static void BDSDiandianFinishTotal(NSUInteger gen) {
+    if (!BDSDiandianLive(gen)) return;
+    if (!BDSDiandianTotalShown()) [[BDSUIController shared] randomizeAllProfile];
+    BDSDiandianAfter(1.4, ^{ BDSDiandianAskRelaunch(gen); });
+}
+
 static void BDSDiandianStepTotal(NSUInteger gen, NSInteger left) {
     if (!BDSDiandianLive(gen)) return;
     if (BDSDiandianTapExact(@"总一键随机", NO, YES)) {
-        BDSDiandianAfter(1.4, ^{ BDSDiandianAskRelaunch(gen); });
+        BDSDiandianAfter(1.2, ^{ BDSDiandianFinishTotal(gen); });
         return;
     }
     if (left <= 0) {
-        [[BDSUIController shared] randomizeAllProfile];
-        BDSDiandianAfter(1.4, ^{ BDSDiandianAskRelaunch(gen); });
+        BDSDiandianFinishTotal(gen);
         return;
     }
     BDSDiandianAfter(0.4, ^{ BDSDiandianStepTotal(gen, left - 1); });
