@@ -7715,6 +7715,7 @@ static void BDSDiandianTryWithdraw(void (^done)(BOOL ok)) {
     BDSDiandianTryWeb(webs, 0, done);
 }
 
+static void BDSDiandianNote(NSString *text);
 static void BDSDiandianStepTotal(NSUInteger gen, NSInteger left);
 static void BDSDiandianStepFloat(NSUInteger gen, NSInteger left);
 static void BDSDiandianStepWithdraw(NSUInteger gen, NSInteger left);
