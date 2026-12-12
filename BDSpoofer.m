@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.13.04：点「我的」改走底栏选中，画面上写出当前点到哪一步。
 //  12.13.03：点点时间用通知传给桌面插件，避免沙盒写不到配置；开启后显示下次启动时刻。
 //  12.13.02：点点时间改成自己填。时、分、秒起、秒止，默认仍是 0 点 03 到 10 秒。
 //  12.13.01：截屏旁边加「点点」。开着时按填写的时间打开，按顺序点完再关掉重开。默认关，记住。
@@ -2657,7 +2658,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.13.03）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.13.04）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -7707,6 +7708,7 @@ static void BDSDiandianTryWeb(NSArray<WKWebView *> *webs, NSUInteger index, void
 }
 
 static void BDSDiandianTryWithdraw(void (^done)(BOOL ok)) {
+    BDSDiandianNote(@"点点：点立即提现");
     if (BDSDiandianTapExact(@"立即提现", NO, NO)) { done(YES); return; }
     NSMutableArray<WKWebView *> *webs = [NSMutableArray array];
     for (UIWindow *window in BDSSwipeVisibleWindows()) BDSDiandianCollectWeb(window, webs);
@@ -7738,6 +7740,7 @@ static void BDSDiandianFinishTotal(NSUInteger gen) {
 
 static void BDSDiandianStepTotal(NSUInteger gen, NSInteger left) {
     if (!BDSDiandianLive(gen)) return;
+    BDSDiandianNote(@"点点：点总一键");
     if (BDSDiandianTapExact(@"总一键随机", NO, YES)) {
         BDSDiandianAfter(1.2, ^{ BDSDiandianFinishTotal(gen); });
         return;
@@ -7751,6 +7754,7 @@ static void BDSDiandianStepTotal(NSUInteger gen, NSInteger left) {
 
 static void BDSDiandianStepFloat(NSUInteger gen, NSInteger left) {
     if (!BDSDiandianLive(gen)) return;
+    BDSDiandianNote(@"点点：点悬浮窗");
     UIWindow *overlay = BDSFloatingOverlayWindow();
     UIButton *button = overlay ? objc_getAssociatedObject(overlay, BDSButtonKey) : nil;
     if (!button) {
@@ -7776,20 +7780,81 @@ static void BDSDiandianStepWithdraw(NSUInteger gen, NSInteger left) {
     });
 }
 
+static const void *BDSDiandianNoteKey = &BDSDiandianNoteKey;
+
+static void BDSDiandianNote(NSString *text) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIWindow *overlay = BDSFloatingOverlayWindow();
+        UIView *host = overlay.rootViewController.view;
+        if (!host) return;
+        UILabel *label = objc_getAssociatedObject(overlay, BDSDiandianNoteKey);
+        if (!label) {
+            label = [[UILabel alloc] initWithFrame:CGRectMake(16, 48, CGRectGetWidth(host.bounds) - 32, 28)];
+            label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+            label.backgroundColor = [UIColor colorWithWhite:0 alpha:0.72];
+            label.textColor = UIColor.whiteColor;
+            label.font = [UIFont boldSystemFontOfSize:14];
+            label.textAlignment = NSTextAlignmentCenter;
+            label.layer.cornerRadius = 8;
+            label.layer.masksToBounds = YES;
+            [host addSubview:label];
+            objc_setAssociatedObject(overlay, BDSDiandianNoteKey, label, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        label.text = text;
+        label.hidden = !text.length;
+        [host bringSubviewToFront:label];
+    });
+}
+
+static BOOL BDSDiandianSelectTab(NSString *title) {
+    for (UIWindow *window in BDSSwipeVisibleWindows()) {
+        UITabBar *bar = BDSSwipeFindTabBar(window, 0);
+        if (!bar || bar.hidden || bar.alpha < 0.4 || !bar.window) continue;
+        NSArray<UITabBarItem *> *items = bar.items;
+        NSInteger index = NSNotFound;
+        for (NSInteger i = 0; i < (NSInteger)items.count; i++) {
+            NSString *name = [items[i].title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if ([name isEqualToString:title] || [name containsString:title]) { index = i; break; }
+        }
+        if (index == NSNotFound) continue;
+        UIResponder *responder = bar;
+        while (responder && ![responder isKindOfClass:UITabBarController.class]) responder = responder.nextResponder;
+        if ([responder isKindOfClass:UITabBarController.class] && index < (NSInteger)((UITabBarController *)responder).viewControllers.count) {
+            ((UITabBarController *)responder).selectedIndex = index;
+            return YES;
+        }
+        if ([bar.delegate respondsToSelector:@selector(tabBar:didSelectItem:)]) {
+            bar.selectedItem = items[index];
+            [bar.delegate tabBar:bar didSelectItem:items[index]];
+            return YES;
+        }
+    }
+    return NO;
+}
+
 static void BDSDiandianStepMine(NSUInteger gen, NSInteger left, BOOL secondHalf) {
     if (!BDSDiandianLive(gen)) return;
-    if (BDSDiandianTapExact(@"我的", YES, NO)) {
-        if (secondHalf) { BDSDiandianMarkDone(); return; }
-        BDSDiandianAfter(1.2, ^{ BDSDiandianStepWithdraw(gen, 25); });
+    BDSDiandianNote(secondHalf ? @"点点：再点我的" : @"点点：点我的");
+    if (BDSDiandianSelectTab(@"我的") || BDSDiandianTapExact(@"我的", YES, NO)) {
+        if (secondHalf) {
+            BDSDiandianNote(@"点点：完成");
+            BDSDiandianMarkDone();
+            return;
+        }
+        BDSDiandianAfter(1.6, ^{ BDSDiandianStepWithdraw(gen, 40); });
         return;
     }
-    if (left <= 0) { g_ddRunning = NO; return; }
+    if (left <= 0) {
+        BDSDiandianNote(@"点点：没找到我的");
+        g_ddRunning = NO;
+        return;
+    }
     BDSDiandianAfter(0.8, ^{ BDSDiandianStepMine(gen, left - 1, secondHalf); });
 }
 
 static void BDSDiandianRunFirst(NSUInteger gen) {
     BDSDiandianWritePhase(1);
-    BDSDiandianStepMine(gen, 25, NO);
+    BDSDiandianStepMine(gen, 45, NO);
 }
 
 static void BDSDiandianConsider(void) {
@@ -7804,7 +7869,7 @@ static void BDSDiandianConsider(void) {
     NSUInteger gen = g_ddGen;
     if (sameDay && fresh && phase == 2) {
         g_ddRunning = YES;
-        BDSDiandianStepMine(gen, 25, YES);
+        BDSDiandianStepMine(gen, 45, YES);
         return;
     }
     if (sameDay && fresh && phase == 1) {
@@ -9081,7 +9146,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.13.03";
+    page.title=@"卐解 12.13.04";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
