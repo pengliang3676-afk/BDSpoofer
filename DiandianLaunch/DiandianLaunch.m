@@ -2,12 +2,15 @@
 #import <notify.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <dlfcn.h>
 
 // 只注入 SpringBoard。极速没开着的时候，dylib 拉不起自己，也关不掉自己。
 // 这里按填写的时分秒窗口打开极速，以及点完总一键之后关掉再打开。
 
-static NSString *const kPrefPath = @"/var/jb/var/mobile/Library/Preferences/com.bds.diandian.plist";
+static NSString *const kPrefPathJB = @"/var/jb/var/mobile/Library/Preferences/com.bds.diandian.plist";
+static NSString *const kPrefPathTmp = @"/tmp/com.bds.diandian.plist";
 static NSString *const kBundleID = @"com.baidu.BaiduMobileInfo";
+static NSString *const kScheduleName = @"com.bds.diandian.schedule";
 
 static BOOL g_enabled = NO;
 static NSInteger g_hour = 0;
@@ -33,28 +36,55 @@ static void dd_clamp(void) {
     }
 }
 
-static void dd_save(void) {
-    NSString *dir = kPrefPath.stringByDeletingLastPathComponent;
-    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-    [@{
+static NSDictionary *dd_prefs_dict(void) {
+    return @{
         @"enabled": @(g_enabled),
         @"hour": @(g_hour),
         @"minute": @(g_minute),
         @"secFrom": @(g_secLo),
         @"secTo": @(g_secHi),
         @"fireAt": @(g_fireAt)
-    } writeToFile:kPrefPath atomically:YES];
+    };
+}
+
+static void dd_save(void) {
+    NSDictionary *prefs = dd_prefs_dict();
+    for (NSString *path in @[kPrefPathJB, kPrefPathTmp]) {
+        [[NSFileManager defaultManager] createDirectoryAtPath:path.stringByDeletingLastPathComponent
+                                  withIntermediateDirectories:YES attributes:nil error:nil];
+        [prefs writeToFile:path atomically:YES];
+    }
+}
+
+static void dd_apply_prefs(NSDictionary *prefs) {
+    if (![prefs isKindOfClass:NSDictionary.class]) return;
+    if (prefs[@"enabled"]) g_enabled = [prefs[@"enabled"] boolValue];
+    if (prefs[@"hour"]) g_hour = [prefs[@"hour"] integerValue];
+    if (prefs[@"minute"]) g_minute = [prefs[@"minute"] integerValue];
+    if (prefs[@"secFrom"]) g_secLo = [prefs[@"secFrom"] integerValue];
+    if (prefs[@"secTo"]) g_secHi = [prefs[@"secTo"] integerValue];
+    if (prefs[@"fireAt"]) g_fireAt = [prefs[@"fireAt"] doubleValue];
+    dd_clamp();
+}
+
+static BOOL dd_apply_notify_state(void) {
+    int token = 0;
+    uint64_t state = 0;
+    if (notify_register_check(kScheduleName.UTF8String, &token) != NOTIFY_STATUS_OK) return NO;
+    if (notify_get_state(token, &state) != NOTIFY_STATUS_OK) return NO;
+    if ((state & (1ULL << 32)) == 0) return NO;
+    g_hour = (NSInteger)(state & 0xff);
+    g_minute = (NSInteger)((state >> 8) & 0xff);
+    g_secLo = (NSInteger)((state >> 16) & 0xff);
+    g_secHi = (NSInteger)((state >> 24) & 0xff);
+    dd_clamp();
+    return YES;
 }
 
 static void dd_load(void) {
-    NSDictionary *prefs = [NSDictionary dictionaryWithContentsOfFile:kPrefPath];
-    g_enabled = [prefs[@"enabled"] boolValue];
-    g_hour = prefs[@"hour"] ? [prefs[@"hour"] integerValue] : 0;
-    g_minute = prefs[@"minute"] ? [prefs[@"minute"] integerValue] : 0;
-    g_secLo = prefs[@"secFrom"] ? [prefs[@"secFrom"] integerValue] : 3;
-    g_secHi = prefs[@"secTo"] ? [prefs[@"secTo"] integerValue] : 10;
-    g_fireAt = [prefs[@"fireAt"] doubleValue];
-    dd_clamp();
+    NSDictionary *prefs = [NSDictionary dictionaryWithContentsOfFile:kPrefPathTmp];
+    if (!prefs.count) prefs = [NSDictionary dictionaryWithContentsOfFile:kPrefPathJB];
+    dd_apply_prefs(prefs);
 }
 
 static NSTimeInterval dd_next_fire(void) {
@@ -74,12 +104,26 @@ static void dd_open(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         Class workspaceClass = objc_getClass("LSApplicationWorkspace");
         SEL sharedSel = sel_registerName("defaultWorkspace");
-        if (!workspaceClass || ![workspaceClass respondsToSelector:sharedSel]) return;
-        id workspace = ((id (*)(id, SEL))objc_msgSend)(workspaceClass, sharedSel);
-        SEL openSel = sel_registerName("openApplicationWithBundleID:");
-        if ([workspace respondsToSelector:openSel]) {
-            ((BOOL (*)(id, SEL, id))objc_msgSend)(workspace, openSel, kBundleID);
+        id workspace = nil;
+        if (workspaceClass && [workspaceClass respondsToSelector:sharedSel]) {
+            workspace = ((id (*)(id, SEL))objc_msgSend)(workspaceClass, sharedSel);
         }
+        if (workspace) {
+            SEL openOpts = sel_registerName("openApplicationWithBundleID:options:error:");
+            if ([workspace respondsToSelector:openOpts]) {
+                ((BOOL (*)(id, SEL, id, id, id *))objc_msgSend)(workspace, openOpts, kBundleID, @{}, NULL);
+                return;
+            }
+            SEL openSel = sel_registerName("openApplicationWithBundleID:");
+            if ([workspace respondsToSelector:openSel]) {
+                ((BOOL (*)(id, SEL, id))objc_msgSend)(workspace, openSel, kBundleID);
+                return;
+            }
+        }
+        void *handle = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_LAZY);
+        if (!handle) return;
+        Boolean (*launch)(CFStringRef, Boolean) = dlsym(handle, "SBSLaunchApplicationWithIdentifier");
+        if (launch) launch((__bridge CFStringRef)kBundleID, false);
     });
 }
 
@@ -96,6 +140,7 @@ static void dd_kill(void) {
 
 static void dd_arm(void) {
     dd_load();
+    dd_apply_notify_state();
     g_enabled = YES;
     g_fireAt = dd_next_fire();
     dd_save();
@@ -123,10 +168,11 @@ static void dd_tick(void) {
         dd_save();
         return;
     }
-    if (now + 0.4 >= g_fireAt && now < g_fireAt + 2.5) {
+    if (now + 0.8 >= g_fireAt && now < g_fireAt + 5.0) {
+        NSTimeInterval fired = g_fireAt;
         g_fireAt = dd_next_fire();
         dd_save();
-        dd_open();
+        if (fired > 1) dd_open();
     }
 }
 

@@ -4,8 +4,9 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.13.03：点点时间用通知传给桌面插件，避免沙盒写不到配置；开启后显示下次启动时刻。
 //  12.13.02：点点时间改成自己填。时、分、秒起、秒止，默认仍是 0 点 03 到 10 秒。
-//  12.13.02：截屏旁边加「点点」。开着时按填写的时间打开，按顺序点完再关掉重开。默认关，记住。
+//  12.13.01：截屏旁边加「点点」。开着时按填写的时间打开，按顺序点完再关掉重开。默认关，记住。
 //  12.12.04：在 12.10.02 总一键上加「换机型代号」。只重抽机型代号，避开总一键占住的那一个。
 //  12.10.02：屏幕像素等提现探针记完网址之后再改，记录里才能看到抽中机型的像素。
 //  12.10.01：网址里的 ua、cua 屏幕像素改成抽中机型的像素。系统屏幕仍是真机。
@@ -2656,7 +2657,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.13.02）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.13.03）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -7531,24 +7532,45 @@ static NSTimeInterval BDSDiandianNextFire(NSInteger hour, NSInteger minute, NSIn
     return tomorrow.timeIntervalSince1970 + offset;
 }
 
+static NSString *BDSDiandianFireText(NSTimeInterval fireAt) {
+    if (fireAt < 1) return @"未安排";
+    NSDateFormatter *fmt = [NSDateFormatter new];
+    fmt.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    fmt.timeZone = NSTimeZone.localTimeZone;
+    fmt.dateFormat = @"MM-dd HH:mm:ss";
+    return [fmt stringFromDate:[NSDate dateWithTimeIntervalSince1970:fireAt]];
+}
+
 static void BDSDiandianSetArmed(BOOL on) {
     NSInteger hour = cfgInt(@"diandianHour", 0);
     NSInteger minute = cfgInt(@"diandianMinute", 0);
     NSInteger secFrom = cfgInt(@"diandianSecFrom", 3);
     NSInteger secTo = cfgInt(@"diandianSecTo", 10);
     BDSDiandianClampTimes(&hour, &minute, &secFrom, &secTo);
+    NSTimeInterval fireAt = on ? BDSDiandianNextFire(hour, minute, secFrom, secTo) : 0;
     NSDictionary *prefs = @{
         @"enabled": @(on),
         @"hour": @(hour),
         @"minute": @(minute),
         @"secFrom": @(secFrom),
         @"secTo": @(secTo),
-        @"fireAt": @(on ? BDSDiandianNextFire(hour, minute, secFrom, secTo) : 0)
+        @"fireAt": @(fireAt)
     };
-    NSString *path = @"/var/jb/var/mobile/Library/Preferences/com.bds.diandian.plist";
-    [[NSFileManager defaultManager] createDirectoryAtPath:path.stringByDeletingLastPathComponent
-                              withIntermediateDirectories:YES attributes:nil error:nil];
-    [prefs writeToFile:path atomically:YES];
+    for (NSString *path in @[@"/tmp/com.bds.diandian.plist",
+                             @"/var/jb/var/mobile/Library/Preferences/com.bds.diandian.plist"]) {
+        [[NSFileManager defaultManager] createDirectoryAtPath:path.stringByDeletingLastPathComponent
+                                  withIntermediateDirectories:YES attributes:nil error:nil];
+        [prefs writeToFile:path atomically:YES];
+    }
+    uint64_t packed = ((uint64_t)hour & 0xff) |
+                      (((uint64_t)minute & 0xff) << 8) |
+                      (((uint64_t)secFrom & 0xff) << 16) |
+                      (((uint64_t)secTo & 0xff) << 24) |
+                      (1ULL << 32);
+    int token = 0;
+    if (notify_register_check("com.bds.diandian.schedule", &token) == NOTIFY_STATUS_OK) {
+        notify_set_state(token, packed);
+    }
     notify_post(on ? "com.bds.diandian.arm" : "com.bds.diandian.disarm");
 }
 
@@ -7560,7 +7582,7 @@ static void BDSDiandianShowEditor(void (^done)(BOOL on)) {
     NSInteger secFrom = cfgInt(@"diandianSecFrom", 3);
     NSInteger secTo = cfgInt(@"diandianSecTo", 10);
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"点点时间"
-                                                                   message:@"填时、分、秒起、秒止。到点会在这段秒数里随机启动。"
+                                                                   message:@"从上到下：时、分、秒起、秒止。到点会在这段秒数里随机启动。时间已过就安排到明天。"
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
         field.placeholder = @"时 0-23";
@@ -7598,6 +7620,20 @@ static void BDSDiandianShowEditor(void (^done)(BOOL on)) {
         BDSDiandianSetArmed(on);
         if (!on) g_ddGen += 1;
         if (done) done(on);
+        if (on) {
+            NSTimeInterval fireAt = BDSDiandianNextFire(h, m, a, b);
+            NSString *msg = [NSString stringWithFormat:@"下次启动：%@", BDSDiandianFireText(fireAt)];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                UIViewController *host = BDSTopController();
+                if (!host || [host isKindOfClass:UIAlertController.class]) return;
+                UIAlertController *tip = [UIAlertController alertControllerWithTitle:@"点点已开启"
+                                                                             message:msg
+                                                                      preferredStyle:UIAlertControllerStyleAlert];
+                [tip addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+                [host presentViewController:tip animated:YES completion:nil];
+            });
+        }
     };
     [alert addAction:[UIAlertAction actionWithTitle:@"开启" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         (void)action;
@@ -9045,7 +9081,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.13.02";
+    page.title=@"卐解 12.13.03";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
