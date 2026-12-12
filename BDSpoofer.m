@@ -7707,6 +7707,8 @@ static void BDSDiandianTryWeb(NSArray<WKWebView *> *webs, NSUInteger index, void
     }];
 }
 
+static void BDSDiandianNote(NSString *text);
+
 static void BDSDiandianTryWithdraw(void (^done)(BOOL ok)) {
     BDSDiandianNote(@"点点：点立即提现");
     if (BDSDiandianTapExact(@"立即提现", NO, NO)) { done(YES); return; }
@@ -7715,7 +7717,6 @@ static void BDSDiandianTryWithdraw(void (^done)(BOOL ok)) {
     BDSDiandianTryWeb(webs, 0, done);
 }
 
-static void BDSDiandianNote(NSString *text);
 static void BDSDiandianStepTotal(NSUInteger gen, NSInteger left);
 static void BDSDiandianStepFloat(NSUInteger gen, NSInteger left);
 static void BDSDiandianStepWithdraw(NSUInteger gen, NSInteger left);
