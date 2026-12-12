@@ -4,35 +4,70 @@
 #import <objc/message.h>
 
 // 只注入 SpringBoard。极速没开着的时候，dylib 拉不起自己，也关不掉自己。
-// 这里负责凌晨 0 点 03 到 10 秒之间打开极速，以及点完总一键之后关掉再打开。
+// 这里按填写的时分秒窗口打开极速，以及点完总一键之后关掉再打开。
 
 static NSString *const kPrefPath = @"/var/jb/var/mobile/Library/Preferences/com.bds.diandian.plist";
 static NSString *const kBundleID = @"com.baidu.BaiduMobileInfo";
 
 static BOOL g_enabled = NO;
+static NSInteger g_hour = 0;
+static NSInteger g_minute = 0;
+static NSInteger g_secLo = 3;
+static NSInteger g_secHi = 10;
 static NSTimeInterval g_fireAt = 0;
 static dispatch_source_t g_timer = NULL;
+
+static void dd_clamp(void) {
+    if (g_hour < 0) g_hour = 0;
+    if (g_hour > 23) g_hour = 23;
+    if (g_minute < 0) g_minute = 0;
+    if (g_minute > 59) g_minute = 59;
+    if (g_secLo < 0) g_secLo = 0;
+    if (g_secLo > 59) g_secLo = 59;
+    if (g_secHi < 0) g_secHi = 0;
+    if (g_secHi > 59) g_secHi = 59;
+    if (g_secHi < g_secLo) {
+        NSInteger t = g_secLo;
+        g_secLo = g_secHi;
+        g_secHi = t;
+    }
+}
 
 static void dd_save(void) {
     NSString *dir = kPrefPath.stringByDeletingLastPathComponent;
     [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-    [@{@"enabled": @(g_enabled), @"fireAt": @(g_fireAt)} writeToFile:kPrefPath atomically:YES];
+    [@{
+        @"enabled": @(g_enabled),
+        @"hour": @(g_hour),
+        @"minute": @(g_minute),
+        @"secFrom": @(g_secLo),
+        @"secTo": @(g_secHi),
+        @"fireAt": @(g_fireAt)
+    } writeToFile:kPrefPath atomically:YES];
 }
 
 static void dd_load(void) {
     NSDictionary *prefs = [NSDictionary dictionaryWithContentsOfFile:kPrefPath];
     g_enabled = [prefs[@"enabled"] boolValue];
+    g_hour = prefs[@"hour"] ? [prefs[@"hour"] integerValue] : 0;
+    g_minute = prefs[@"minute"] ? [prefs[@"minute"] integerValue] : 0;
+    g_secLo = prefs[@"secFrom"] ? [prefs[@"secFrom"] integerValue] : 3;
+    g_secHi = prefs[@"secTo"] ? [prefs[@"secTo"] integerValue] : 10;
     g_fireAt = [prefs[@"fireAt"] doubleValue];
+    dd_clamp();
 }
 
 static NSTimeInterval dd_next_fire(void) {
+    dd_clamp();
     NSCalendar *calendar = [NSCalendar currentCalendar];
     NSDate *start = [calendar startOfDayForDate:NSDate.date];
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
-    NSTimeInterval today = start.timeIntervalSince1970 + 3.0 + arc4random_uniform(8);
+    uint32_t span = (uint32_t)(g_secHi - g_secLo + 1);
+    NSTimeInterval offset = g_hour * 3600.0 + g_minute * 60.0 + g_secLo + arc4random_uniform(span);
+    NSTimeInterval today = start.timeIntervalSince1970 + offset;
     if (today > now + 0.5) return today;
     NSDate *tomorrow = [calendar dateByAddingUnit:NSCalendarUnitDay value:1 toDate:start options:0];
-    return tomorrow.timeIntervalSince1970 + 3.0 + arc4random_uniform(8);
+    return tomorrow.timeIntervalSince1970 + offset;
 }
 
 static void dd_open(void) {
@@ -60,12 +95,14 @@ static void dd_kill(void) {
 }
 
 static void dd_arm(void) {
+    dd_load();
     g_enabled = YES;
-    if (g_fireAt < NSDate.date.timeIntervalSince1970 + 0.5) g_fireAt = dd_next_fire();
+    g_fireAt = dd_next_fire();
     dd_save();
 }
 
 static void dd_disarm(void) {
+    dd_load();
     g_enabled = NO;
     dd_save();
 }

@@ -4,7 +4,8 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
-//  12.13.01：截屏旁边加「点点」。开着时凌晨 0 点 03 到 10 秒之间打开，按顺序点完再关掉重开。默认关，记住。
+//  12.13.02：点点时间改成自己填。时、分、秒起、秒止，默认仍是 0 点 03 到 10 秒。
+//  12.13.02：截屏旁边加「点点」。开着时按填写的时间打开，按顺序点完再关掉重开。默认关，记住。
 //  12.12.04：在 12.10.02 总一键上加「换机型代号」。只重抽机型代号，避开总一键占住的那一个。
 //  12.10.02：屏幕像素等提现探针记完网址之后再改，记录里才能看到抽中机型的像素。
 //  12.10.01：网址里的 ua、cua 屏幕像素改成抽中机型的像素。系统屏幕仍是真机。
@@ -2655,7 +2656,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.13.01）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.13.02）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -7471,11 +7472,35 @@ static NSString *BDSDiandianToday(void) {
     return [fmt stringFromDate:NSDate.date];
 }
 
+static void BDSDiandianClampTimes(NSInteger *hour, NSInteger *minute, NSInteger *secFrom, NSInteger *secTo) {
+    if (!hour || !minute || !secFrom || !secTo) return;
+    if (*hour < 0) *hour = 0;
+    if (*hour > 23) *hour = 23;
+    if (*minute < 0) *minute = 0;
+    if (*minute > 59) *minute = 59;
+    if (*secFrom < 0) *secFrom = 0;
+    if (*secFrom > 59) *secFrom = 59;
+    if (*secTo < 0) *secTo = 0;
+    if (*secTo > 59) *secTo = 59;
+    if (*secTo < *secFrom) {
+        NSInteger t = *secFrom;
+        *secFrom = *secTo;
+        *secTo = t;
+    }
+}
+
 static BOOL BDSDiandianLaunchWindow(void) {
+    NSInteger hour = cfgInt(@"diandianHour", 0);
+    NSInteger minute = cfgInt(@"diandianMinute", 0);
+    NSInteger secFrom = cfgInt(@"diandianSecFrom", 3);
+    NSInteger secTo = cfgInt(@"diandianSecTo", 10);
+    BDSDiandianClampTimes(&hour, &minute, &secFrom, &secTo);
     NSDateComponents *parts = [[NSCalendar currentCalendar] components:NSCalendarUnitHour|NSCalendarUnitMinute|NSCalendarUnitSecond fromDate:NSDate.date];
-    if (parts.hour != 0) return NO;
-    NSInteger second = parts.minute * 60 + parts.second;
-    return second >= 3 && second <= 180;
+    NSInteger now = parts.hour * 3600 + parts.minute * 60 + parts.second;
+    NSInteger begin = hour * 3600 + minute * 60 + secFrom;
+    NSInteger delta = now - begin;
+    if (delta < 0) delta += 24 * 3600;
+    return delta <= 180;
 }
 
 static void BDSDiandianWritePhase(NSInteger phase) {
@@ -7493,8 +7518,97 @@ static void BDSDiandianMarkDone(void) {
     g_ddRunning = NO;
 }
 
+static NSTimeInterval BDSDiandianNextFire(NSInteger hour, NSInteger minute, NSInteger secFrom, NSInteger secTo) {
+    BDSDiandianClampTimes(&hour, &minute, &secFrom, &secTo);
+    NSCalendar *calendar = [NSCalendar currentCalendar];
+    NSDate *start = [calendar startOfDayForDate:NSDate.date];
+    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+    uint32_t span = (uint32_t)(secTo - secFrom + 1);
+    NSTimeInterval offset = hour * 3600.0 + minute * 60.0 + secFrom + arc4random_uniform(span);
+    NSTimeInterval today = start.timeIntervalSince1970 + offset;
+    if (today > now + 0.5) return today;
+    NSDate *tomorrow = [calendar dateByAddingUnit:NSCalendarUnitDay value:1 toDate:start options:0];
+    return tomorrow.timeIntervalSince1970 + offset;
+}
+
 static void BDSDiandianSetArmed(BOOL on) {
+    NSInteger hour = cfgInt(@"diandianHour", 0);
+    NSInteger minute = cfgInt(@"diandianMinute", 0);
+    NSInteger secFrom = cfgInt(@"diandianSecFrom", 3);
+    NSInteger secTo = cfgInt(@"diandianSecTo", 10);
+    BDSDiandianClampTimes(&hour, &minute, &secFrom, &secTo);
+    NSDictionary *prefs = @{
+        @"enabled": @(on),
+        @"hour": @(hour),
+        @"minute": @(minute),
+        @"secFrom": @(secFrom),
+        @"secTo": @(secTo),
+        @"fireAt": @(on ? BDSDiandianNextFire(hour, minute, secFrom, secTo) : 0)
+    };
+    NSString *path = @"/var/jb/var/mobile/Library/Preferences/com.bds.diandian.plist";
+    [[NSFileManager defaultManager] createDirectoryAtPath:path.stringByDeletingLastPathComponent
+                              withIntermediateDirectories:YES attributes:nil error:nil];
+    [prefs writeToFile:path atomically:YES];
     notify_post(on ? "com.bds.diandian.arm" : "com.bds.diandian.disarm");
+}
+
+static void BDSDiandianShowEditor(void (^done)(BOOL on)) {
+    UIViewController *presenter = BDSTopController();
+    if (!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
+    NSInteger hour = cfgInt(@"diandianHour", 0);
+    NSInteger minute = cfgInt(@"diandianMinute", 0);
+    NSInteger secFrom = cfgInt(@"diandianSecFrom", 3);
+    NSInteger secTo = cfgInt(@"diandianSecTo", 10);
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"点点时间"
+                                                                   message:@"填时、分、秒起、秒止。到点会在这段秒数里随机启动。"
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = @"时 0-23";
+        field.keyboardType = UIKeyboardTypeNumberPad;
+        field.text = [NSString stringWithFormat:@"%ld", (long)hour];
+    }];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = @"分 0-59";
+        field.keyboardType = UIKeyboardTypeNumberPad;
+        field.text = [NSString stringWithFormat:@"%ld", (long)minute];
+    }];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = @"秒起";
+        field.keyboardType = UIKeyboardTypeNumberPad;
+        field.text = [NSString stringWithFormat:@"%ld", (long)secFrom];
+    }];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = @"秒止";
+        field.keyboardType = UIKeyboardTypeNumberPad;
+        field.text = [NSString stringWithFormat:@"%ld", (long)secTo];
+    }];
+    void (^apply)(BOOL) = ^(BOOL on) {
+        NSInteger h = alert.textFields[0].text.integerValue;
+        NSInteger m = alert.textFields[1].text.integerValue;
+        NSInteger a = alert.textFields[2].text.integerValue;
+        NSInteger b = alert.textFields[3].text.integerValue;
+        BDSDiandianClampTimes(&h, &m, &a, &b);
+        saveConfigValues(@{
+            @"diandianOn": @(on),
+            @"diandianHour": @(h),
+            @"diandianMinute": @(m),
+            @"diandianSecFrom": @(a),
+            @"diandianSecTo": @(b)
+        });
+        BDSDiandianSetArmed(on);
+        if (!on) g_ddGen += 1;
+        if (done) done(on);
+    };
+    [alert addAction:[UIAlertAction actionWithTitle:@"开启" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        (void)action;
+        apply(YES);
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        (void)action;
+        apply(NO);
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [presenter presentViewController:alert animated:YES completion:nil];
 }
 
 static BOOL BDSDiandianLive(NSUInteger gen) {
@@ -8931,7 +9045,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.13.01";
+    page.title=@"卐解 12.13.02";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
@@ -8950,13 +9064,11 @@ static void BDSCaptureScreen(void) {
         return BDSConfigSummary();
     };
     page.toggleDiandian=^{
-        BOOL on=!cfgBool(@"diandianOn", NO);
-        saveConfigValues(@{@"diandianOn": @(on)});
-        BDSDiandianSetArmed(on);
-        if (!on) g_ddGen += 1;
-        if (!weakPage) return;
-        weakPage.diandianOn=on;
-        [weakPage.tableView reloadData];
+        BDSDiandianShowEditor(^(BOOL on) {
+            if (!weakPage) return;
+            weakPage.diandianOn=on;
+            [weakPage.tableView reloadData];
+        });
     };
     page.toggleSwipe=^{
         BDSSwipeSetEnabled(!g_bdsSwipeOn);

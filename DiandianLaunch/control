@@ -1,6 +1,6 @@
 Package: com.bds.diandian
 Name: 点点
-Version: 12.13.01
+Version: 12.13.02
 Architecture: iphoneos-arm64e
 Description: 凌晨 0 点 03 到 10 秒之间打开百度极速，点完后关掉再打开。只注入 SpringBoard。
 Maintainer: Codex
