@@ -19,6 +19,8 @@ static UIColor *BDSRandomButtonColor(NSUInteger index) {
 @property(nonatomic,assign) BOOL swipeOn;
 @property(nonatomic,copy) NSString *(^summaryProvider)(void);
 @property(nonatomic,copy) void (^captureScreen)(void);
+@property(nonatomic,assign) BOOL diandianOn;
+@property(nonatomic,copy) void (^toggleDiandian)(void);
 @property(nonatomic,copy) void (^toggleSwipe)(void);
 @property(nonatomic,copy) void (^openSwipeParams)(void);
 @end
@@ -150,9 +152,22 @@ static UIColor *BDSRandomButtonColor(NSUInteger index) {
     [params addTarget:self action:@selector(paramsTapped) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:params];
     if(self.captureScreen) {
-        UIButton *shot=[UIButton buttonWithType:UIButtonTypeSystem];
         CGFloat shotBottomGap=self.machineCodeText.length ? 14+22 : 14;
-        shot.frame=CGRectMake(cardWidth-16-72, CGRectGetHeight(card.bounds)-shotBottomGap-36, 72, 36);
+        CGFloat btnW=68;
+        CGFloat btnY=CGRectGetHeight(card.bounds)-shotBottomGap-36;
+        UIButton *dot=[UIButton buttonWithType:UIButtonTypeSystem];
+        dot.frame=CGRectMake(cardWidth-16-btnW-6-btnW, btnY, btnW, 36);
+        dot.autoresizingMask=UIViewAutoresizingFlexibleLeftMargin|UIViewAutoresizingFlexibleTopMargin;
+        dot.backgroundColor=self.diandianOn ? [UIColor colorWithRed:0.08 green:0.38 blue:0.84 alpha:1] : [UIColor colorWithWhite:0.62 alpha:1];
+        dot.layer.cornerRadius=8;
+        dot.layer.masksToBounds=YES;
+        dot.titleLabel.font=[UIFont boldSystemFontOfSize:15];
+        [dot setTitle:@"点点" forState:UIControlStateNormal];
+        [dot setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        [dot addTarget:self action:@selector(diandianTapped) forControlEvents:UIControlEventTouchUpInside];
+        [card addSubview:dot];
+        UIButton *shot=[UIButton buttonWithType:UIButtonTypeSystem];
+        shot.frame=CGRectMake(cardWidth-16-btnW, btnY, btnW, 36);
         shot.autoresizingMask=UIViewAutoresizingFlexibleLeftMargin|UIViewAutoresizingFlexibleTopMargin;
         shot.backgroundColor=[UIColor colorWithRed:0.08 green:0.38 blue:0.84 alpha:1];
         shot.layer.cornerRadius=8;
@@ -235,6 +250,9 @@ static UIColor *BDSRandomButtonColor(NSUInteger index) {
 }
 - (void)captureScreenTapped {
     if(self.captureScreen) self.captureScreen();
+}
+- (void)diandianTapped {
+    if(self.toggleDiandian) self.toggleDiandian();
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     NSArray<NSNumber *> *group=[self resolvedRows][indexPath.row];

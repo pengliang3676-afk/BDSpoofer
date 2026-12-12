@@ -4,6 +4,7 @@
 //  注入方式：TrollFools
 //  不依赖 Substrate/ElleKit，使用 Objective-C runtime method_setImplementation
 //
+//  12.13.01：截屏旁边加「点点」。开着时凌晨 0 点 03 到 10 秒之间打开，按顺序点完再关掉重开。默认关，记住。
 //  12.12.04：在 12.10.02 总一键上加「换机型代号」。只重抽机型代号，避开总一键占住的那一个。
 //  12.10.02：屏幕像素等提现探针记完网址之后再改，记录里才能看到抽中机型的像素。
 //  12.10.01：网址里的 ua、cua 屏幕像素改成抽中机型的像素。系统屏幕仍是真机。
@@ -212,6 +213,7 @@
 #import <Security/Security.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import <notify.h>
 #import <sys/sysctl.h>
 #import <sys/utsname.h>
 #import <sys/stat.h>
@@ -2653,7 +2655,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.12.04）=========="];
+    [m appendString:@"\n========== 零、CUID 容器隔离（补丁 v12.13.01）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6000,6 +6002,7 @@ static const NSTimeInterval BDSButtonCollapseDelay = 10.0;
 @property (nonatomic, assign) NSUInteger floatingButtonGeneration;
 + (instancetype)shared;
 - (void)attachButton;
+- (void)buttonTapped:(UIButton *)button;
 - (void)openPanel;
 - (void)editSystemVersion;
 - (void)editDeviceName;
@@ -7446,6 +7449,213 @@ static BOOL BDSSwipeTapPoint(UIView *view, CGPoint windowPoint) {
     return BDSSwipeSendTouch(touch, view, windowPoint, 3, now, NO);
 }
 
+// 点点：开关记在配置里，默认关。凌晨由桌面插件拉起，这里按顺序点。
+static NSString *const kBDSDiandianJS =
+    @"var nodes=document.querySelectorAll('a,button,div,span,p');"
+     "for(var i=0;i<nodes.length;i++){"
+     "var t=(nodes[i].innerText||'').replace(/\\s+/g,'');"
+     "if(t==='立即提现'||(t.indexOf('立即提现')===0&&t.length<12)){nodes[i].click();return '1';}"
+     "}return '0';";
+static BOOL g_ddRunning = NO;
+static NSUInteger g_ddGen = 0;
+
+static NSString *BDSDiandianStatePath(void) {
+    return [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/bds_diandian_run.plist"];
+}
+
+static NSString *BDSDiandianToday(void) {
+    NSDateFormatter *fmt = [NSDateFormatter new];
+    fmt.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    fmt.timeZone = NSTimeZone.localTimeZone;
+    fmt.dateFormat = @"yyyy-MM-dd";
+    return [fmt stringFromDate:NSDate.date];
+}
+
+static BOOL BDSDiandianLaunchWindow(void) {
+    NSDateComponents *parts = [[NSCalendar currentCalendar] components:NSCalendarUnitHour|NSCalendarUnitMinute|NSCalendarUnitSecond fromDate:NSDate.date];
+    if (parts.hour != 0) return NO;
+    NSInteger second = parts.minute * 60 + parts.second;
+    return second >= 3 && second <= 180;
+}
+
+static void BDSDiandianWritePhase(NSInteger phase) {
+    NSString *path = BDSDiandianStatePath();
+    NSMutableDictionary *state = [[NSDictionary dictionaryWithContentsOfFile:path] mutableCopy] ?: [NSMutableDictionary dictionary];
+    if (phase == 1 || [state[@"started"] doubleValue] <= 0) state[@"started"] = @(NSDate.date.timeIntervalSince1970);
+    state[@"phase"] = @(phase);
+    state[@"day"] = BDSDiandianToday();
+    [state writeToFile:path atomically:YES];
+}
+
+static void BDSDiandianMarkDone(void) {
+    NSDictionary *state = @{@"phase": @0, @"day": BDSDiandianToday(), @"done": BDSDiandianToday()};
+    [state writeToFile:BDSDiandianStatePath() atomically:YES];
+    g_ddRunning = NO;
+}
+
+static void BDSDiandianSetArmed(BOOL on) {
+    notify_post(on ? "com.bds.diandian.arm" : "com.bds.diandian.disarm");
+}
+
+static BOOL BDSDiandianLive(NSUInteger gen) {
+    if (gen != g_ddGen || !cfgBool(@"diandianOn", NO)) {
+        g_ddRunning = NO;
+        return NO;
+    }
+    return YES;
+}
+
+static void BDSDiandianAfter(NSTimeInterval delay, void (^block)(void)) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), block);
+}
+
+static void BDSDiandianCollect(UIView *view, NSMutableArray<UIView *> *found, BOOL (^match)(UIView *view, CGRect box, CGSize screen), UIWindow *window, int depth) {
+    if (!view || depth > 90 || view.hidden || view.alpha < 0.05) return;
+    if (view.window == window) {
+        CGRect box = [view convertRect:view.bounds toView:window];
+        if (box.size.width > 8 && box.size.height > 8 && match(view, box, window.bounds.size)) [found addObject:view];
+    }
+    for (UIView *sub in view.subviews) BDSDiandianCollect(sub, found, match, window, depth + 1);
+}
+
+static BOOL BDSDiandianTapExact(NSString *exact, BOOL bottomRight, BOOL includeOverlay) {
+    NSMutableArray<UIWindow *> *windows = [BDSSwipeVisibleWindows() mutableCopy];
+    if (includeOverlay) {
+        UIWindow *overlay = BDSFloatingOverlayWindow();
+        if (overlay) [windows addObject:overlay];
+    }
+    for (UIWindow *window in windows) {
+        NSMutableArray<UIView *> *found = [NSMutableArray array];
+        BDSDiandianCollect(window, found, ^BOOL(UIView *view, CGRect box, CGSize screen) {
+            NSString *text = [[BDSSwipeViewText(view) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] copy];
+            if (![text isEqualToString:exact]) return NO;
+            if (!bottomRight) return YES;
+            return CGRectGetMidY(box) > screen.height * 0.72 && CGRectGetMidX(box) > screen.width * 0.62;
+        }, window, 0);
+        for (UIView *view in found) {
+            UIWindow *host = view.window ?: window;
+            CGPoint point = [view convertPoint:CGPointMake(CGRectGetMidX(view.bounds), CGRectGetMidY(view.bounds)) toView:host];
+            UIView *hit = [host hitTest:point withEvent:nil] ?: view;
+            if (BDSSwipeTapPoint(hit, point)) return YES;
+        }
+    }
+    return NO;
+}
+
+static void BDSDiandianCollectWeb(UIView *view, NSMutableArray<WKWebView *> *webs) {
+    if ([view isKindOfClass:WKWebView.class]) [webs addObject:(WKWebView *)view];
+    for (UIView *sub in view.subviews) BDSDiandianCollectWeb(sub, webs);
+}
+
+static void BDSDiandianTryWeb(NSArray<WKWebView *> *webs, NSUInteger index, void (^done)(BOOL ok)) {
+    if (index >= webs.count) { done(NO); return; }
+    [webs[index] evaluateJavaScript:kBDSDiandianJS completionHandler:^(id result, NSError *error) {
+        (void)error;
+        if ([result isKindOfClass:NSString.class] && [result isEqualToString:@"1"]) done(YES);
+        else BDSDiandianTryWeb(webs, index + 1, done);
+    }];
+}
+
+static void BDSDiandianTryWithdraw(void (^done)(BOOL ok)) {
+    if (BDSDiandianTapExact(@"立即提现", NO, NO)) { done(YES); return; }
+    NSMutableArray<WKWebView *> *webs = [NSMutableArray array];
+    for (UIWindow *window in BDSSwipeVisibleWindows()) BDSDiandianCollectWeb(window, webs);
+    BDSDiandianTryWeb(webs, 0, done);
+}
+
+static void BDSDiandianStepTotal(NSUInteger gen, NSInteger left);
+static void BDSDiandianStepFloat(NSUInteger gen, NSInteger left);
+static void BDSDiandianStepWithdraw(NSUInteger gen, NSInteger left);
+static void BDSDiandianStepMine(NSUInteger gen, NSInteger left, BOOL secondHalf);
+
+static void BDSDiandianAskRelaunch(NSUInteger gen) {
+    if (!BDSDiandianLive(gen)) return;
+    BDSDiandianWritePhase(2);
+    notify_post("com.bds.diandian.relaunch");
+}
+
+static void BDSDiandianStepTotal(NSUInteger gen, NSInteger left) {
+    if (!BDSDiandianLive(gen)) return;
+    if (BDSDiandianTapExact(@"总一键随机", NO, YES)) {
+        BDSDiandianAfter(1.4, ^{ BDSDiandianAskRelaunch(gen); });
+        return;
+    }
+    if (left <= 0) {
+        [[BDSUIController shared] randomizeAllProfile];
+        BDSDiandianAfter(1.4, ^{ BDSDiandianAskRelaunch(gen); });
+        return;
+    }
+    BDSDiandianAfter(0.4, ^{ BDSDiandianStepTotal(gen, left - 1); });
+}
+
+static void BDSDiandianStepFloat(NSUInteger gen, NSInteger left) {
+    if (!BDSDiandianLive(gen)) return;
+    UIWindow *overlay = BDSFloatingOverlayWindow();
+    UIButton *button = overlay ? objc_getAssociatedObject(overlay, BDSButtonKey) : nil;
+    if (!button) {
+        [[BDSUIController shared] attachButton];
+        if (left <= 0) { g_ddRunning = NO; return; }
+        BDSDiandianAfter(0.6, ^{ BDSDiandianStepFloat(gen, left - 1); });
+        return;
+    }
+    [[BDSUIController shared] buttonTapped:button];
+    BDSDiandianAfter(0.9, ^{ BDSDiandianStepTotal(gen, 15); });
+}
+
+static void BDSDiandianStepWithdraw(NSUInteger gen, NSInteger left) {
+    if (!BDSDiandianLive(gen)) return;
+    BDSDiandianTryWithdraw(^(BOOL ok) {
+        if (!BDSDiandianLive(gen)) return;
+        if (ok) {
+            BDSDiandianAfter(1.6, ^{ BDSDiandianStepFloat(gen, 8); });
+            return;
+        }
+        if (left <= 0) { g_ddRunning = NO; return; }
+        BDSDiandianAfter(0.8, ^{ BDSDiandianStepWithdraw(gen, left - 1); });
+    });
+}
+
+static void BDSDiandianStepMine(NSUInteger gen, NSInteger left, BOOL secondHalf) {
+    if (!BDSDiandianLive(gen)) return;
+    if (BDSDiandianTapExact(@"我的", YES, NO)) {
+        if (secondHalf) { BDSDiandianMarkDone(); return; }
+        BDSDiandianAfter(1.2, ^{ BDSDiandianStepWithdraw(gen, 25); });
+        return;
+    }
+    if (left <= 0) { g_ddRunning = NO; return; }
+    BDSDiandianAfter(0.8, ^{ BDSDiandianStepMine(gen, left - 1, secondHalf); });
+}
+
+static void BDSDiandianRunFirst(NSUInteger gen) {
+    BDSDiandianWritePhase(1);
+    BDSDiandianStepMine(gen, 25, NO);
+}
+
+static void BDSDiandianConsider(void) {
+    if (!cfgBool(@"diandianOn", NO) || g_ddRunning) return;
+    NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:BDSDiandianStatePath()] ?: @{};
+    NSString *today = BDSDiandianToday();
+    if ([state[@"done"] isEqualToString:today]) return;
+    NSInteger phase = [state[@"phase"] integerValue];
+    BOOL sameDay = [state[@"day"] isEqualToString:today];
+    BOOL fresh = [state[@"started"] doubleValue] > 0 && NSDate.date.timeIntervalSince1970 - [state[@"started"] doubleValue] < 600.0;
+    g_ddGen += 1;
+    NSUInteger gen = g_ddGen;
+    if (sameDay && fresh && phase == 2) {
+        g_ddRunning = YES;
+        BDSDiandianStepMine(gen, 25, YES);
+        return;
+    }
+    if (sameDay && fresh && phase == 1) {
+        g_ddRunning = YES;
+        BDSDiandianRunFirst(gen);
+        return;
+    }
+    if (!BDSDiandianLaunchWindow()) return;
+    g_ddRunning = YES;
+    BDSDiandianRunFirst(gen);
+}
+
 static BOOL BDSSwipeFeedIsFront(UIScrollView *scroll) {
     UIWindow *window = scroll.window;
     if (!window) return NO;
@@ -8710,13 +8920,14 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.12.04";
+    page.title=@"卐解 12.13.01";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.pageSummary=BDSConfigSummary();
     NSString *swapped = cfgStr(@"swappedHwMachine", @"");
     page.machineCodeText = swapped.length ? [NSString stringWithFormat:@"机型代号：%@", swapped] : @"";
     page.swipeOn=g_bdsSwipeOn;
+    page.diandianOn=cfgBool(@"diandianOn", NO);
     __weak BDSActionPage *weakPage=page;
     page.summaryProvider=^NSString *{
         weakPage.summaryLead=BDSConfigLead();
@@ -8724,7 +8935,17 @@ static void BDSCaptureScreen(void) {
         NSString *shown = cfgStr(@"swappedHwMachine", @"");
         weakPage.machineCodeText = shown.length ? [NSString stringWithFormat:@"机型代号：%@", shown] : @"";
         weakPage.swipeOn=g_bdsSwipeOn;
+        weakPage.diandianOn=cfgBool(@"diandianOn", NO);
         return BDSConfigSummary();
+    };
+    page.toggleDiandian=^{
+        BOOL on=!cfgBool(@"diandianOn", NO);
+        saveConfigValues(@{@"diandianOn": @(on)});
+        BDSDiandianSetArmed(on);
+        if (!on) g_ddGen += 1;
+        if (!weakPage) return;
+        weakPage.diandianOn=on;
+        [weakPage.tableView reloadData];
     };
     page.toggleSwipe=^{
         BDSSwipeSetEnabled(!g_bdsSwipeOn);
@@ -10271,6 +10492,8 @@ static void BDSInstallUI(void) {
             // 从卍解返回百度时同步它刚写入的机型、系统和定向参数。
             loadConfig();
             [[BDSUIController shared] attachButton];
+            if (cfgBool(@"diandianOn", NO)) BDSDiandianSetArmed(YES);
+            BDSDiandianConsider();
         }];
         // 主窗口一出现就挂载（开屏广告结束后 keyWindow 会切换，这里也能重新置顶）。
         [nc addObserverForName:UIWindowDidBecomeKeyNotification
@@ -10285,6 +10508,7 @@ static void BDSInstallUI(void) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
                 [[BDSUIController shared] attachButton];
+                BDSDiandianConsider();
             });
         }
     });
