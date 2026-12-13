@@ -2209,27 +2209,9 @@ static const CGFloat kBDSASDockCenterOffset = 68.5; // 1:1 对齐 XingLanSwipe �
         UIView *container = overlay.rootViewController.view;
         UIButton *btn = objc_getAssociatedObject(overlay, BDSASDockButtonKey);
         if (!btn) {
-            UIEdgeInsets safe = overlay.safeAreaInsets;
-            if (safe.top < 1.0 && safe.bottom < 1.0) {
-                UIWindow *mainWin = BDSMainWindow();
-                if (mainWin) safe = mainWin.safeAreaInsets;
-                if (safe.top < 1.0) safe.top = 20.0; // 首次布局前兜底非刘海状态栏高度，防止偏移 10pt
-            }
-            CGFloat ch = CGRectGetHeight(overlay.bounds);
-            CGFloat safeMidY = safe.top + (ch - safe.top - safe.bottom) / 2.0;
-            NSInteger savedPermille = cfgInt(@"autoSwipeDockYPermilleV3", 0);
-            CGFloat cy = (savedPermille > 0)
-                ? (ch * ((CGFloat)savedPermille / 1000.0))
-                : (safeMidY + kBDSASDockCenterOffset);
-            cy = MIN(MAX(cy, safe.top + kBDSASDockSize / 2.0 + 10.0),
-                     ch - safe.bottom - kBDSASDockSize / 2.0 - 10.0);
-            CGFloat x = safe.left + kBDSASDockLeading;
-
+            // 1:1 对齐 XingLanSwipe 原版 AutoLayout 锁定（无拖拽手势，彻底防止误触乱跑）
             btn = [UIButton buttonWithType:UIButtonTypeCustom];
-            btn.frame = CGRectMake(x, cy - kBDSASDockSize / 2.0, kBDSASDockSize, kBDSASDockSize);
-            btn.autoresizingMask = UIViewAutoresizingFlexibleRightMargin |
-                                   UIViewAutoresizingFlexibleTopMargin |
-                                   UIViewAutoresizingFlexibleBottomMargin;
+            btn.translatesAutoresizingMaskIntoConstraints = NO;
             btn.layer.cornerRadius = kBDSASDockSize / 2.0;
             btn.layer.borderWidth = 1.5;
             btn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.80].CGColor;
@@ -2244,15 +2226,19 @@ static const CGFloat kBDSASDockCenterOffset = 68.5; // 1:1 对齐 XingLanSwipe �
             btn.titleLabel.minimumScaleFactor = 0.72;
             [btn addTarget:self action:@selector(dockTapped:) forControlEvents:UIControlEventTouchUpInside];
 
-            UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(dockPanned:)];
-            [btn addGestureRecognizer:pan];
-
             UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(dockLongPressed:)];
             lp.minimumPressDuration = 0.35;
             lp.cancelsTouchesInView = YES;
             [btn addGestureRecognizer:lp];
 
             [container addSubview:btn];
+            UILayoutGuide *safeArea = container.safeAreaLayoutGuide;
+            [NSLayoutConstraint activateConstraints:@[
+                [btn.leadingAnchor constraintEqualToAnchor:safeArea.leadingAnchor constant:kBDSASDockLeading],
+                [btn.centerYAnchor constraintEqualToAnchor:safeArea.centerYAnchor constant:kBDSASDockCenterOffset],
+                [btn.widthAnchor constraintEqualToConstant:kBDSASDockSize],
+                [btn.heightAnchor constraintEqualToConstant:kBDSASDockSize],
+            ]];
             objc_setAssociatedObject(overlay, BDSASDockButtonKey, btn, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         [self applyStyleToButton:btn];
@@ -2279,29 +2265,6 @@ static const CGFloat kBDSASDockCenterOffset = 68.5; // 1:1 对齐 XingLanSwipe �
     UIImpactFeedbackGenerator *fb = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
     [fb impactOccurred];
     if (g_bdsASOnOpenParams) g_bdsASOnOpenParams();
-}
-
-- (void)dockPanned:(UIPanGestureRecognizer *)pan {
-    UIButton *btn = (UIButton *)pan.view;
-    UIView *container = btn.superview;
-    if (!btn || !container) return;
-    if (pan.state == UIGestureRecognizerStateBegan) {
-        [pan setTranslation:CGPointZero inView:container];
-        return;
-    }
-    CGPoint tr = [pan translationInView:container];
-    CGFloat half = kBDSASDockSize / 2.0;
-    UIEdgeInsets safe = container.window.safeAreaInsets;
-    CGFloat ch = CGRectGetHeight(container.bounds);
-    CGFloat ny = MIN(MAX(btn.center.y + tr.y, safe.top + half + 10.0), ch - safe.bottom - half - 10.0);
-    btn.center = CGPointMake(safe.left + kBDSASDockLeading + half, ny);
-    [pan setTranslation:CGPointZero inView:container];
-    if (pan.state == UIGestureRecognizerStateEnded ||
-        pan.state == UIGestureRecognizerStateCancelled ||
-        pan.state == UIGestureRecognizerStateFailed) {
-        NSInteger permille = (NSInteger)(((ny / MAX(ch, 1.0)) * 1000.0) + 0.5);
-        saveConfigValues(@{@"autoSwipeDockYPermilleV3": @(permille)});
-    }
 }
 
 @end
