@@ -995,6 +995,8 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
 @property(nonatomic,assign) NSInteger backMin;
 @property(nonatomic,assign) NSInteger backMax;
 @property(nonatomic,assign) BOOL popupOn;
+@property(nonatomic,assign) NSInteger adStayMin;
+@property(nonatomic,assign) NSInteger adStayMax;
 @property(nonatomic,assign) BOOL dockOn;
 @property(nonatomic,copy) void (^saveConfig)(NSDictionary *changes);
 @property(nonatomic,copy) void (^testSwipeOnce)(void);
@@ -1065,7 +1067,7 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
     if (section == 0) return 4; // 上下滑开关 / 间隔 / 偶发回滑 / 回滑概率
     if (section == 1) return 2; // 小说翻页开关 / 间隔
     if (section == 2) return 2; // 定时返回开关 / 间隔
-    if (section == 3) return 2; // 关闭弹窗开关 / 左侧悬浮球开关
+    if (section == 3) return 3; // 关闭弹窗开关 / 广告停留秒数 / 左侧悬浮球开关
     return 3;                   // 试滑试翻试返回 / 实时状态 / 最近日志+清空
 }
 
@@ -1081,7 +1083,7 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
     if (section == 0) return @"App 启动默认自动开启（红球「开」），全部参数自动记住；在登录/验证码/提现等敏感页会自动静默暂停，点红球可随时变绿「停」。";
     if (section == 1) return @"进入小说阅读页自动切到本模式（无需手切，不触发视频定时返回）；兼容左右平移、仿真与上下滚屏，手势严格锁在正文带（16%–66%），绝不点底部广告栏。";
     if (section == 2) return @"只在二级/多层视频页逐层连续返回，直到回到带底栏根页为止（已在底栏根页或小说页时跳过）；退回首页停 2–4 秒后自动点回「视频」，返回期间自动暂停滑动。";
-    if (section == 3) return @"自动关闭播完的广告、连续看视频「立即领取」、已解锁付费章节及小说充值/买断/VIP弹窗；广告倒计时播放中自动暂停，严格避开充值/购买/下载/详情类高危按钮。长按左侧「开/停」球可直接打开本页。";
+    if (section == 3) return @"自动处理播完的广告、连续看视频「立即领取」、已解锁付费章节及小说充值/买断/VIP弹窗；无倒计时广告先自然停留（默认 8–15 秒）再处理，倒计时广告播完后再停 2–4 秒，严格避开充值/购买/下载/详情类高危按钮。长按左侧「开/停」球可直接打开本页。";
     return nil;
 }
 
@@ -1166,6 +1168,7 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
     }
     if (indexPath.section == 3) {
         if (indexPath.row == 0) return [self bdsSwitchCellWithTitle:@"自动关闭弹窗" on:self.popupOn tag:13];
+        if (indexPath.row == 1) return [self bdsRangeCellWithTitle:@"广告停留" lo:self.adStayMin hi:self.adStayMax loTag:7 hiTag:8];
         return [self bdsSwitchCellWithTitle:@"显示左侧固定「开/停」球" on:self.dockOn tag:14];
     }
     // Section 4：验收与日志
@@ -1319,8 +1322,10 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
     else if (field.tag == 2) { key = @"autoSwipeMaxSec";      slot = &_swipeMax; other = self.swipeMin; isMin = NO; }
     else if (field.tag == 3) { key = @"autoSwipeBackMinSec";  slot = &_backMin;  other = self.backMax;  minBound = 10; maxBound = 7200; }
     else if (field.tag == 4) { key = @"autoSwipeBackMaxSec";  slot = &_backMax;  other = self.backMin;  minBound = 10; maxBound = 7200; isMin = NO; }
-    else if (field.tag == 5) { key = @"autoSwipeNovelMinSec"; slot = &_novelMin; other = self.novelMax; minBound = 2;  maxBound = 3600; }
-    else if (field.tag == 6) { key = @"autoSwipeNovelMaxSec"; slot = &_novelMax; other = self.novelMin; minBound = 2;  maxBound = 3600; isMin = NO; }
+    else if (field.tag == 5) { key = @"autoSwipeNovelMinSec";  slot = &_novelMin;  other = self.novelMax;  minBound = 2;  maxBound = 3600; }
+    else if (field.tag == 6) { key = @"autoSwipeNovelMaxSec";  slot = &_novelMax;  other = self.novelMin;  minBound = 2;  maxBound = 3600; isMin = NO; }
+    else if (field.tag == 7) { key = @"autoSwipeAdStayMinSec"; slot = &_adStayMin; other = self.adStayMax; minBound = 3;  maxBound = 120; }
+    else if (field.tag == 8) { key = @"autoSwipeAdStayMaxSec"; slot = &_adStayMax; other = self.adStayMin; minBound = 3;  maxBound = 120;  isMin = NO; }
     if (!key || !slot) return;
     BOOL ok = (n >= minBound && n <= maxBound && ((isMin && n < other) || (!isMin && n > other)));
     if (!ok) {

@@ -32,9 +32,11 @@ static const NSInteger kBDSASDefaultSwipeMin = 90;
 static const NSInteger kBDSASDefaultSwipeMax = 150;
 static const NSInteger kBDSASDefaultBackMin  = 120;
 static const NSInteger kBDSASDefaultBackMax  = 240;
-static const NSInteger kBDSASDefaultNovelMin = 5;
-static const NSInteger kBDSASDefaultNovelMax = 10;
-static const NSInteger kBDSASMaxBackSteps    = 8;
+static const NSInteger kBDSASDefaultNovelMin  = 5;
+static const NSInteger kBDSASDefaultNovelMax  = 10;
+static const NSInteger kBDSASDefaultAdStayMin = 8;
+static const NSInteger kBDSASDefaultAdStayMax = 15;
+static const NSInteger kBDSASMaxBackSteps     = 8;
 
 static BOOL g_bdsASRunning = NO;         // 每次冷启动默认关，不持久化
 static BDSASPhase g_bdsASPhase = BDSASPhaseIdle;
@@ -44,7 +46,9 @@ static NSTimeInterval g_bdsASBackDue = 0;
 static NSTimeInterval g_bdsASNovelDue = 0;
 static BOOL g_bdsASLastWasDown = NO;     // 避免连续两次偶发回滑
 static BOOL g_bdsASAdCountdownNoted = NO;
-static BOOL g_bdsASAdSeenPrevTick = NO;
+static BOOL g_bdsASAdCountdownSeen = NO;
+static BOOL g_bdsASAdDwellNoted = NO;
+static NSTimeInterval g_bdsASAdDwellUntil = 0;
 static BOOL g_bdsASSensitiveNoted = NO;
 static NSTimeInterval g_bdsASPopupCoolUntil = 0;
 
@@ -119,6 +123,20 @@ static NSInteger BDSASNovelMax(void) {
     NSInteger lo = cfgInt(@"autoSwipeNovelMinSec", kBDSASDefaultNovelMin);
     NSInteger hi = cfgInt(@"autoSwipeNovelMaxSec", kBDSASDefaultNovelMax);
     if (lo < 2 || lo > 3600 || hi < 2 || hi > 3600 || lo >= hi) return kBDSASDefaultNovelMax;
+    return hi;
+}
+
+static NSInteger BDSASAdStayMin(void) {
+    NSInteger lo = cfgInt(@"autoSwipeAdStayMinSec", kBDSASDefaultAdStayMin);
+    NSInteger hi = cfgInt(@"autoSwipeAdStayMaxSec", kBDSASDefaultAdStayMax);
+    if (lo < 3 || lo > 120 || hi < 3 || hi > 120 || lo >= hi) return kBDSASDefaultAdStayMin;
+    return lo;
+}
+
+static NSInteger BDSASAdStayMax(void) {
+    NSInteger lo = cfgInt(@"autoSwipeAdStayMinSec", kBDSASDefaultAdStayMin);
+    NSInteger hi = cfgInt(@"autoSwipeAdStayMaxSec", kBDSASDefaultAdStayMax);
+    if (lo < 3 || lo > 120 || hi < 3 || hi > 120 || lo >= hi) return kBDSASDefaultAdStayMax;
     return hi;
 }
 
@@ -1116,6 +1134,7 @@ static BOOL BDSASWalkFindText(UIView *v, UIWindow *w, BOOL (^match)(NSString *te
 @end
 
 static BOOL BDSASClassIsNovelPayPopup(NSString *name);
+static BOOL BDSASViewIsNovelAdOrBar(UIView *view);
 
 static void BDSASScanViewTreeOnce(UIView *v, UIWindow *w, BDSASScreenScan *scan, int depth) {
     if (!v || !w || depth > 64 || v.hidden || v.alpha < 0.05) return;
@@ -1123,6 +1142,7 @@ static void BDSASScanViewTreeOnce(UIView *v, UIWindow *w, BDSASScreenScan *scan,
         NSString *cn = NSStringFromClass(v.class);
         CGRect box = [v convertRect:v.bounds toView:w];
         CGSize scr = w.bounds.size;
+        BOOL inBottomAdBar = BDSASViewIsNovelAdOrBar(v);
 
         // 1) 小说阅读器视图识别
         if (!scan.hasReaderView &&
@@ -1152,18 +1172,24 @@ static void BDSASScanViewTreeOnce(UIView *v, UIWindow *w, BDSASScreenScan *scan,
                 scan.sensitiveWord = t;
             }
 
-            // 4) 广告倒计时 & 播完态 & 在屏标记
-            if (!scan.hasAdCountdown && t.length <= 60 &&
-                ([t containsString:@"完成解锁"] || [t containsString:@"秒后可"] || [t containsString:@"秒后获得"])) {
+            // 4) 广告倒计时 & 播完态 & 在屏标记（严格忽略小说底部常驻广告条，防止正文页误判）
+            if (!inBottomAdBar && !scan.hasAdCountdown && t.length <= 60 &&
+                ([t containsString:@"完成解锁"] || [t containsString:@"秒后可"] ||
+                 [t containsString:@"秒后获得"] || [t containsString:@"秒后继续"] ||
+                 [t containsString:@"秒后跳过"] || [t containsString:@"秒后翻页"] ||
+                 [t containsString:@"秒后关闭"] || [t containsString:@"后可翻页"] ||
+                 [t containsString:@"后可跳过"] || [t containsString:@"后可继续"])) {
                 scan.hasAdCountdown = YES;
             }
-            if (!scan.hasAdFinished && t.length <= 24 &&
+            if (!inBottomAdBar && !scan.hasAdFinished && t.length <= 24 &&
                 ([t containsString:@"点击重播"] || [t containsString:@"已解锁付费章节"])) {
                 scan.hasAdFinished = YES;
             }
-            if (!scan.hasAdPresent && t.length <= 14) {
-                if (([t isEqualToString:@"广告"] && CGRectGetMinY(box) < scr.height * 0.28) ||
-                    [t containsString:@"点击重播"] || [t containsString:@"立即下载"] || [t containsString:@"查看详情"]) {
+            if (!inBottomAdBar && !scan.hasAdPresent && t.length <= 16) {
+                if (([t isEqualToString:@"广告"] && CGRectGetMinY(box) < scr.height * 0.30) ||
+                    [t containsString:@"点击重播"] ||
+                    (([t containsString:@"立即下载"] || [t containsString:@"查看详情"] || [t containsString:@"立即体验"]) &&
+                     CGRectGetMinY(box) < scr.height * 0.78)) {
                     scan.hasAdPresent = YES;
                 }
             }
@@ -1241,16 +1267,9 @@ static BOOL BDSASTryClaimContinuousVideoReward(BDSASScreenScan *scan) {
     return NO;
 }
 
-// 规则 A：播完的广告弹窗（复用单遍扫描结果）
+// 规则 A：停留足够的广告弹窗关闭（复用单遍扫描结果，倒计时结束与自然浏览停留均在主循环完成）
 static BOOL BDSASTryCloseFinishedAd(BDSASScreenScan *scan) {
-    if (!scan.hasAdPresent) {
-        g_bdsASAdSeenPrevTick = NO;
-        return NO;
-    }
-    BOOL wasSeen = g_bdsASAdSeenPrevTick;
-    g_bdsASAdSeenPrevTick = YES;
-    // 未明确看到结束态时，至少确认稳定存在 1 个巡检周期（2 秒）再关，防止误关闪现条幅
-    if (!scan.hasAdFinished && !wasSeen) return NO;
+    if (!scan.hasAdPresent && !scan.hasAdFinished) return NO;
     if (!scan.adCloseBtn || !scan.adCloseWin) return NO;
 
     CGRect box = [scan.adCloseBtn convertRect:scan.adCloseBtn.bounds toView:scan.adCloseWin];
@@ -1259,8 +1278,10 @@ static BOOL BDSASTryCloseFinishedAd(BDSASScreenScan *scan) {
 
     if (BDSASSafeSingleTap(scan.adCloseBtn, scan.adCloseWin)) {
         g_bdsASStatPopupAd++;
-        g_bdsASAdSeenPrevTick = NO;
-        BDSASLog(@"关闭弹窗：关闭播完广告");
+        g_bdsASAdDwellUntil = 0;
+        g_bdsASAdDwellNoted = NO;
+        g_bdsASAdCountdownSeen = NO;
+        BDSASLog(@"关闭弹窗：停留后关闭广告");
         return YES;
     }
     return NO;
@@ -1962,16 +1983,46 @@ static void BDSASTickOnce(uint64_t gen) {
 
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
 
-    // 广告倒计时播放中：全面暂停滑动、翻页与返回，绝不乱点
+    // 广告倒计时播放中（含「秒后可翻页/解锁/继续阅读」提示）：全面暂停滑动、翻页、返回与关广告
     if (scan.hasAdCountdown && !scan.hasAdFinished) {
+        g_bdsASAdCountdownSeen = YES;
+        g_bdsASAdDwellUntil = 0;
+        g_bdsASAdDwellNoted = NO;
         if (!g_bdsASAdCountdownNoted) {
             g_bdsASAdCountdownNoted = YES;
-            BDSASLog(@"广告倒计时中，暂停滑动与返回");
+            BDSASLog(@"广告倒计时/等待翻页中，暂停操作");
         }
         BDSASScheduleTick(gen);
         return;
     }
     g_bdsASAdCountdownNoted = NO;
+
+    // 广告页自然停留浏览期：
+    // - 刚播完的倒计时广告：停 2–4 秒后再自然关闭/翻走（绝不 0 秒秒关）
+    // - 普通无倒计时插页/翻页广告：停 8–15 秒（可调）后再关或翻走，留足自然浏览时间
+    BOOL adVisible = (scan.hasAdPresent || scan.hasAdFinished);
+    if (!adVisible) {
+        g_bdsASAdDwellUntil = 0;
+        g_bdsASAdDwellNoted = NO;
+        g_bdsASAdCountdownSeen = NO;
+    } else {
+        if (g_bdsASAdDwellUntil <= 0) {
+            BOOL afterCountdown = (g_bdsASAdCountdownSeen || scan.hasAdFinished);
+            double stay = afterCountdown
+                ? BDSASRandDelay(2.0, 4.0)
+                : BDSASRandDelay((double)BDSASAdStayMin(), (double)BDSASAdStayMax());
+            g_bdsASAdDwellUntil = now + stay;
+            if (!g_bdsASAdDwellNoted) {
+                g_bdsASAdDwellNoted = YES;
+                BDSASLog([NSString stringWithFormat:(afterCountdown ? @"广告已播完，停 %.0fs 后处理" : @"发现广告页，自然停留 %.0fs 后处理"), stay]);
+            }
+        }
+        if (now < g_bdsASAdDwellUntil) {
+            // 停留浏览中：暂停关闭广告、暂停翻页、暂停上滑与返回
+            BDSASScheduleTick(gen);
+            return;
+        }
+    }
 
     BOOL onNovel = matchedNovelVC || scan.hasReaderView;
 
@@ -1996,6 +2047,16 @@ static void BDSASTickOnce(uint64_t gen) {
     // 方案 A 自动识别当前所在页面：在小说阅读页则只跑小说翻页（绝不误触视频定时返回）
     if (onNovel) {
         if (BDSASNovelOn()) {
+            if (adVisible && g_bdsASAdDwellUntil > 0 && now >= g_bdsASAdDwellUntil) {
+                // 无 × 的小说整页广告已停留满 8–15s，立刻顺滑翻走并重置广告计时
+                g_bdsASAdDwellUntil = 0;
+                g_bdsASAdDwellNoted = NO;
+                g_bdsASAdCountdownSeen = NO;
+                g_bdsASNovelDue = now + BDSASRandDelay((double)BDSASNovelMin(), (double)BDSASNovelMax());
+                BDSASExecuteNovelPageTurn(NO, gen, nil);
+                BDSASScheduleTick(gen);
+                return;
+            }
             if (g_bdsASNovelDue <= 0) {
                 g_bdsASNovelDue = now + BDSASRandDelay((double)BDSASNovelMin(), (double)BDSASNovelMax());
             }
@@ -2060,7 +2121,9 @@ static void BDSAutoSwipeSetRunning(BOOL running) {
     g_bdsASGen++;
     g_bdsASPhase = BDSASPhaseIdle;
     g_bdsASAdCountdownNoted = NO;
-    g_bdsASAdSeenPrevTick = NO;
+    g_bdsASAdCountdownSeen = NO;
+    g_bdsASAdDwellNoted = NO;
+    g_bdsASAdDwellUntil = 0;
     g_bdsASSensitiveNoted = NO;
     if (!running) {
         g_bdsASSwipeDue = 0;

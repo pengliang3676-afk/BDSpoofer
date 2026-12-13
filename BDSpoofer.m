@@ -16,6 +16,7 @@
 //    【九、入口构造】constructor 启动装配（只装已开启模块的钩子，禁区关闭零挂钩）
 //  --------------------------------------------------------------------------
 //
+//  12.13.10：广告页自然停留（无倒计时广告默认停 8–15s 可调，倒计时/等翻页广告播完后再停 2–4s，严格排除小说底部常驻广告条防误判）。
 //  12.13.09：省电精简（2 秒单遍扫描，巡检量降 >90%）+ 回滑概率默认改为 2%（参数页 2%/5%/10% 可选）。
 //  12.13.08：左侧悬浮球改为 AutoLayout 固定锁死（safeArea 左 5pt / 中 +68.5pt，取消拖拽手势彻底防误触乱跑）。
 //  12.13.07：内置小说自动翻页（方案 A 自动识别阅读页、默认 5–10s、严守正文带 16%–66% 绝不点底部广告）+ 安全自动关闭小说充值/买断/VIP 弹窗。
@@ -2800,7 +2801,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.13.09）=========="];
+    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.13.10）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6829,7 +6830,7 @@ static NSString *BDSConfigRest(void) {
     NSString *batText = cfgBool(@"spoofBattery", NO)
         ? [NSString stringWithFormat:@"电量 %ld%%", (long)lroundf(bds_battery_level() * 100.0f)]
         : @"电量真机";
-    return [NSString stringWithFormat:@"IP %@ · %@ · 12.13.09", ipText, batText];
+    return [NSString stringWithFormat:@"IP %@ · %@ · 12.13.10", ipText, batText];
 }
 
 static NSString *BDSConfigSummary(void) {
@@ -7261,8 +7262,10 @@ static void BDSCaptureScreen(void) {
     params.backOn   = BDSASBackOn();
     params.backMin  = BDSASBackMin();
     params.backMax  = BDSASBackMax();
-    params.popupOn  = BDSASPopupOn();
-    params.dockOn   = BDSASDockOn();
+    params.popupOn   = BDSASPopupOn();
+    params.adStayMin = BDSASAdStayMin();
+    params.adStayMax = BDSASAdStayMax();
+    params.dockOn    = BDSASDockOn();
     params.saveConfig = ^(NSDictionary *changes) {
         if (!changes.count) return;
         saveConfigValues(changes);
@@ -7295,7 +7298,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.13.09";
+    page.title=@"卐解 12.13.10";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.tierSummary=BDSTierSummaryLine(g_config);
@@ -8997,7 +9000,7 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
 
     // 导出纯文本报告（复制 / 分享 TXT 共用，严格按六级顺序排版）
     NSMutableString *plain = [NSMutableString string];
-    [plain appendFormat:@"【卐解 12.13.09 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
+    [plain appendFormat:@"【卐解 12.13.10 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
         verdictTitle, verdictSub, BDSConfigRest()];
     for (NSDictionary *sec in sections) {
         [plain appendFormat:@"\n========== %@（%@）==========\n", sec[@"title"], sec[@"badge"]];
