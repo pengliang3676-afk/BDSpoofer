@@ -1150,8 +1150,8 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         cell.textLabel.text = @"回滑概率";
         cell.textLabel.font = [UIFont systemFontOfSize:15];
-        UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[@"5%", @"10%"]];
-        seg.selectedSegmentIndex = (self.downPct == 10) ? 1 : 0;
+        UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[@"2%", @"5%", @"10%"]];
+        seg.selectedSegmentIndex = (self.downPct == 10) ? 2 : ((self.downPct == 5) ? 1 : 0);
         [seg addTarget:self action:@selector(downPctChanged:) forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = seg;
         return cell;
@@ -1281,8 +1281,8 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
 }
 
 - (void)downPctChanged:(UISegmentedControl *)seg {
-    self.downPct = (seg.selectedSegmentIndex == 1) ? 10 : 5;
-    if (self.saveConfig) self.saveConfig(@{@"autoSwipeDownPct": @(self.downPct)});
+    self.downPct = (seg.selectedSegmentIndex == 2) ? 10 : ((seg.selectedSegmentIndex == 1) ? 5 : 2);
+    if (self.saveConfig) self.saveConfig(@{@"autoSwipeDownPctV2": @(self.downPct)});
 }
 
 - (void)testSwipeTapped {

@@ -74,8 +74,10 @@ static BOOL BDSASPopupOn(void)   { return cfgBool(@"autoSwipePopupOn", YES); }
 static BOOL BDSASDockOn(void)    { return cfgBool(@"autoSwipeDockOn", YES); }
 
 static NSInteger BDSASDownPct(void) {
-    NSInteger v = cfgInt(@"autoSwipeDownPct", 5);
-    return (v == 10) ? 10 : 5;
+    NSInteger v = cfgInt(@"autoSwipeDownPctV2", 2);
+    if (v == 10) return 10;
+    if (v == 5) return 5;
+    return 2;
 }
 
 static NSInteger BDSASSwipeMin(void) {
@@ -352,16 +354,6 @@ static BOOL BDSASIsSensitivePage(UIWindow *content, NSString **reasonOut) {
             if (reasonOut) *reasonOut = hitWord ?: @"敏感页";
             return YES;
         }
-    }
-    return NO;
-}
-
-static BOOL BDSASHasSystemAlert(UIWindow *content) {
-    if (!content.rootViewController) return NO;
-    NSMutableArray<UIViewController *> *vcs = [NSMutableArray array];
-    BDSASCollectVisibleVCs(content.rootViewController, vcs, 0);
-    for (UIViewController *vc in vcs) {
-        if ([vc isKindOfClass:UIAlertController.class]) return YES;
     }
     return NO;
 }
@@ -1100,121 +1092,172 @@ static BOOL BDSASWalkFindText(UIView *v, UIWindow *w, BOOL (^match)(NSString *te
     return NO;
 }
 
-// 检测是否处于广告倒计时播放中（保护暂停：播放中绝不乱点、绝不滑）
-static BOOL BDSASIsAdCountdownActive(void) {
-    for (UIWindow *w in BDSASVisibleWindows()) {
-        BOOL hasCountdown = BDSASWalkFindText(w, w, ^BOOL(NSString *t, CGRect box) {
-            (void)box;
-            if (t.length > 60) return NO;
-            return [t containsString:@"完成解锁"] || [t containsString:@"秒后可"] || [t containsString:@"秒后获得"];
-        }, NULL, 0);
-        if (hasCountdown) {
-            BOOL hasFinished = BDSASWalkFindText(w, w, ^BOOL(NSString *t, CGRect box) {
-                (void)box;
-                return t.length <= 24 && ([t containsString:@"点击重播"] || [t containsString:@"已解锁付费章节"]);
-            }, NULL, 0);
-            if (!hasFinished) return YES;
-        }
-    }
-    return NO;
-}
+// 单遍全屏扫描结果（每 2 秒只遍历 1 遍控件树，同时拿到敏感页/倒计时/4类弹窗/小说视图状态，省电 90%+）
+@interface BDSASScreenScan : NSObject
+@property(nonatomic,copy) NSString *sensitiveWord;
+@property(nonatomic,assign) BOOL hasAdCountdown;
+@property(nonatomic,assign) BOOL hasAdFinished;
+@property(nonatomic,assign) BOOL hasAdPresent;
+@property(nonatomic,strong) UIView *adCloseBtn;
+@property(nonatomic,strong) UIWindow *adCloseWin;
+@property(nonatomic,assign) CGFloat adCloseArea;
+@property(nonatomic,assign) BOOL hasRewardTitle;
+@property(nonatomic,strong) UIView *rewardClaimBtn;
+@property(nonatomic,strong) UIWindow *rewardWin;
+@property(nonatomic,strong) UIView *unlockedTitleView;
+@property(nonatomic,strong) UIWindow *unlockedWin;
+@property(nonatomic,strong) UIView *novelPayOverlay;
+@property(nonatomic,strong) UIWindow *novelPayOverlayWin;
+@property(nonatomic,strong) UIView *novelPayLabel;
+@property(nonatomic,strong) UIWindow *novelPayLabelWin;
+@property(nonatomic,assign) BOOL hasReaderView;
+@end
+@implementation BDSASScreenScan
+@end
 
-// 规则 B：「连续看视频奖励」+「立即领取」（不靠颜色，只认双文字同时在屏）
-static BOOL BDSASTryClaimContinuousVideoReward(void) {
-    for (UIWindow *w in BDSASVisibleWindows()) {
-        BOOL hasTitle = BDSASWalkFindText(w, w, ^BOOL(NSString *t, CGRect box) {
-            (void)box;
-            return t.length <= 24 && [t containsString:@"连续看视频奖励"];
-        }, NULL, 0);
-        if (!hasTitle) continue;
-        UIView *claimBtn = nil;
-        BOOL hasBtn = BDSASWalkFindText(w, w, ^BOOL(NSString *t, CGRect box) {
-            (void)box;
-            return [t isEqualToString:@"立即领取"];
-        }, &claimBtn, 0);
-        if (hasBtn && claimBtn && BDSASSafeSingleTap(claimBtn, w)) {
-            g_bdsASStatPopupClaim++;
-            BDSASLog(@"关闭弹窗：点击「连续看视频奖励·立即领取」");
-            return YES;
-        }
-    }
-    return NO;
-}
+static BOOL BDSASClassIsNovelPayPopup(NSString *name);
 
-// 规则 A 辅助：找明确的广告关闭按钮（白名单类名/文字 + 严格排除词）
-static void BDSASFindAdCloseInView(UIView *v, UIWindow *w, UIView **best, int depth) {
+static void BDSASScanViewTreeOnce(UIView *v, UIWindow *w, BDSASScreenScan *scan, int depth) {
     if (!v || !w || depth > 64 || v.hidden || v.alpha < 0.05) return;
     if (BDSASOnScreen(v, w)) {
-        NSString *t = BDSASViewText(v) ?: @"";
         NSString *cn = NSStringFromClass(v.class);
-        if (!BDSASHasExcludedWord(t)) {
+        CGRect box = [v convertRect:v.bounds toView:w];
+        CGSize scr = w.bounds.size;
+
+        // 1) 小说阅读器视图识别
+        if (!scan.hasReaderView &&
+            ([cn containsString:@"BDReaderHorizontalScrollView"] ||
+             [cn containsString:@"BDReaderVerticalCollectionView"] ||
+             [cn containsString:@"BDReaderHorizontalRenderView"] ||
+             [cn containsString:@"BDReaderPageMiddleContainerView"] ||
+             [cn containsString:@"BDReaderTabPageView"])) {
+            scan.hasReaderView = YES;
+        }
+
+        // 2) 小说充值 / 买断 / VIP 浮层容器识别
+        if (!scan.novelPayOverlay && BDSASClassIsNovelPayPopup(cn) &&
+            box.size.width >= 160 && box.size.height >= 120) {
+            scan.novelPayOverlay = v;
+            scan.novelPayOverlayWin = w;
+        }
+
+        NSString *t = BDSASViewText(v);
+        if (t.length) {
+            // 3) 敏感页文字检测（登录/验证码/实名/提现）
+            if (!scan.sensitiveWord && t.length <= 30 &&
+                ([t containsString:@"短信验证码"] || [t containsString:@"输入验证码"] ||
+                 [t containsString:@"手机号登录"] || [t containsString:@"一键登录"] ||
+                 [t containsString:@"账号密码登录"] || [t containsString:@"实名认证"] ||
+                 [t containsString:@"立即提现"] || [t containsString:@"绑定银行卡"])) {
+                scan.sensitiveWord = t;
+            }
+
+            // 4) 广告倒计时 & 播完态 & 在屏标记
+            if (!scan.hasAdCountdown && t.length <= 60 &&
+                ([t containsString:@"完成解锁"] || [t containsString:@"秒后可"] || [t containsString:@"秒后获得"])) {
+                scan.hasAdCountdown = YES;
+            }
+            if (!scan.hasAdFinished && t.length <= 24 &&
+                ([t containsString:@"点击重播"] || [t containsString:@"已解锁付费章节"])) {
+                scan.hasAdFinished = YES;
+            }
+            if (!scan.hasAdPresent && t.length <= 14) {
+                if (([t isEqualToString:@"广告"] && CGRectGetMinY(box) < scr.height * 0.28) ||
+                    [t containsString:@"点击重播"] || [t containsString:@"立即下载"] || [t containsString:@"查看详情"]) {
+                    scan.hasAdPresent = YES;
+                }
+            }
+
+            // 5) 连续看视频奖励 + 立即领取
+            if (!scan.hasRewardTitle && t.length <= 24 && [t containsString:@"连续看视频奖励"]) {
+                scan.hasRewardTitle = YES;
+            }
+            if (!scan.rewardClaimBtn && [t isEqualToString:@"立即领取"]) {
+                scan.rewardClaimBtn = v;
+                scan.rewardWin = w;
+            }
+
+            // 6) 已解锁付费章节
+            if (!scan.unlockedTitleView && t.length <= 36 && [t containsString:@"已解锁付费章节"]) {
+                scan.unlockedTitleView = v;
+                scan.unlockedWin = w;
+            }
+
+            // 7) 小说买断 / 充值提示文案（严避底部 22% 广告带）
+            if (!scan.novelPayLabel && t.length <= 36 && CGRectGetMinY(box) <= scr.height * 0.78 &&
+                ([t containsString:@"买断"] || [t containsString:@"余额不足"] ||
+                 [t containsString:@"去充值"] || [t containsString:@"立即充值"] ||
+                 [t containsString:@"开通会员"] || [t containsString:@"开通VIP"] ||
+                 [t containsString:@"批量购买"] || [t containsString:@"自动购买下一章"] ||
+                 [t containsString:@"购买本章"] || [t containsString:@"书币充值"] ||
+                 [t containsString:@"首充特惠"])) {
+                scan.novelPayLabel = v;
+                scan.novelPayLabelWin = w;
+            }
+        }
+
+        // 8) 广告安全关闭按钮候选（白名单类名/文字 + 排除高危词）
+        NSString *safeT = t ?: @"";
+        if (!BDSASHasExcludedWord(safeT)) {
             BOOL byClass = [cn containsString:@"AdCloseButton"] || [cn containsString:@"CommonAdClose"];
-            BOOL byWord = ([t isEqualToString:@"关闭"] || [t isEqualToString:@"×"] ||
-                           [t isEqualToString:@"✕"] || [t isEqualToString:@"✖"] ||
-                           [t caseInsensitiveCompare:@"x"] == NSOrderedSame);
+            BOOL byWord = ([safeT isEqualToString:@"关闭"] || [safeT isEqualToString:@"×"] ||
+                           [safeT isEqualToString:@"✕"] || [safeT isEqualToString:@"✖"] ||
+                           [safeT caseInsensitiveCompare:@"x"] == NSOrderedSame);
             if (byClass || byWord) {
-                CGRect box = [v convertRect:v.bounds toView:w];
                 CGFloat maxSide = byClass ? 100.0 : 68.0;
                 if (box.size.width >= 12 && box.size.width <= maxSide &&
                     box.size.height >= 12 && box.size.height <= maxSide) {
-                    if (!*best) {
-                        *best = v;
-                    } else {
-                        CGRect ob = [*best convertRect:(*best).bounds toView:w];
-                        if (box.size.width * box.size.height < ob.size.width * ob.size.height) *best = v;
+                    CGFloat area = box.size.width * box.size.height;
+                    if (!scan.adCloseBtn || area < scan.adCloseArea) {
+                        scan.adCloseBtn = v;
+                        scan.adCloseWin = w;
+                        scan.adCloseArea = area;
                     }
                 }
             }
         }
     }
-    for (UIView *sub in v.subviews) BDSASFindAdCloseInView(sub, w, best, depth + 1);
+    for (UIView *sub in v.subviews) {
+        BDSASScanViewTreeOnce(sub, w, scan, depth + 1);
+    }
 }
 
-// 规则 A：播完的广告弹窗
-static BOOL BDSASTryCloseFinishedAd(void) {
-    BOOL adPresent = NO;
-    BOOL adFinished = NO;
-    UIView *closeTarget = nil;
-    UIWindow *closeWin = nil;
-
+static BDSASScreenScan *BDSASRunSinglePassScan(void) {
+    BDSASScreenScan *scan = [BDSASScreenScan new];
     for (UIWindow *w in BDSASVisibleWindows()) {
-        CGSize scr = w.bounds.size;
-        if (!adPresent) {
-            adPresent = BDSASWalkFindText(w, w, ^BOOL(NSString *t, CGRect box) {
-                if (t.length > 14) return NO;
-                if ([t isEqualToString:@"广告"] && CGRectGetMinY(box) < scr.height * 0.28) return YES;
-                return [t containsString:@"点击重播"] || [t containsString:@"立即下载"] || [t containsString:@"查看详情"];
-            }, NULL, 0);
-        }
-        if (!adFinished) {
-            adFinished = BDSASWalkFindText(w, w, ^BOOL(NSString *t, CGRect box) {
-                (void)box;
-                return t.length <= 24 && ([t containsString:@"点击重播"] || [t containsString:@"已解锁付费章节"]);
-            }, NULL, 0);
-        }
-        if (!closeTarget) {
-            UIView *cand = nil;
-            BDSASFindAdCloseInView(w, w, &cand, 0);
-            if (cand) { closeTarget = cand; closeWin = w; }
-        }
+        BDSASScanViewTreeOnce(w, w, scan, 0);
     }
+    return scan;
+}
 
-    if (!adPresent) {
+// 规则 B：「连续看视频奖励」+「立即领取」（复用单遍扫描结果）
+static BOOL BDSASTryClaimContinuousVideoReward(BDSASScreenScan *scan) {
+    if (!scan.hasRewardTitle || !scan.rewardClaimBtn || !scan.rewardWin) return NO;
+    if (BDSASSafeSingleTap(scan.rewardClaimBtn, scan.rewardWin)) {
+        g_bdsASStatPopupClaim++;
+        BDSASLog(@"关闭弹窗：点击「连续看视频奖励·立即领取」");
+        return YES;
+    }
+    return NO;
+}
+
+// 规则 A：播完的广告弹窗（复用单遍扫描结果）
+static BOOL BDSASTryCloseFinishedAd(BDSASScreenScan *scan) {
+    if (!scan.hasAdPresent) {
         g_bdsASAdSeenPrevTick = NO;
         return NO;
     }
     BOOL wasSeen = g_bdsASAdSeenPrevTick;
     g_bdsASAdSeenPrevTick = YES;
-    // 未明确看到结束态时，至少确认稳定存在 2 秒再关，防止误关闪现条幅
-    if (!adFinished && !wasSeen) return NO;
-    if (!closeTarget || !closeWin) return NO;
+    // 未明确看到结束态时，至少确认稳定存在 1 个巡检周期（2 秒）再关，防止误关闪现条幅
+    if (!scan.hasAdFinished && !wasSeen) return NO;
+    if (!scan.adCloseBtn || !scan.adCloseWin) return NO;
 
-    // 最终点击前再校验落点文字不含高危排除词
-    CGRect box = [closeTarget convertRect:closeTarget.bounds toView:closeWin];
-    UIView *hit = [closeWin hitTest:CGPointMake(CGRectGetMidX(box), CGRectGetMidY(box)) withEvent:nil] ?: closeTarget;
+    CGRect box = [scan.adCloseBtn convertRect:scan.adCloseBtn.bounds toView:scan.adCloseWin];
+    UIView *hit = [scan.adCloseWin hitTest:CGPointMake(CGRectGetMidX(box), CGRectGetMidY(box)) withEvent:nil] ?: scan.adCloseBtn;
     if (BDSASHasExcludedWord(BDSASViewText(hit) ?: @"")) return NO;
 
-    if (BDSASSafeSingleTap(closeTarget, closeWin)) {
+    if (BDSASSafeSingleTap(scan.adCloseBtn, scan.adCloseWin)) {
         g_bdsASStatPopupAd++;
         g_bdsASAdSeenPrevTick = NO;
         BDSASLog(@"关闭弹窗：关闭播完广告");
@@ -1223,23 +1266,12 @@ static BOOL BDSASTryCloseFinishedAd(void) {
     return NO;
 }
 
-// 规则 C：「已解锁付费章节」无 × 时依次点右上角倒三角 / 左下角返回 / 系统 pop
-static BOOL BDSASTryCloseUnlockedChapter(void) {
-    UIView *titleView = nil;
-    UIWindow *host = nil;
-    for (UIWindow *w in BDSASVisibleWindows()) {
-        if (BDSASWalkFindText(w, w, ^BOOL(NSString *t, CGRect box) {
-            (void)box;
-            return t.length <= 36 && [t containsString:@"已解锁付费章节"];
-        }, &titleView, 0)) {
-            host = w;
-            break;
-        }
-    }
+// 规则 C：「已解锁付费章节」无 × 时依次点右上角倒三角 / 左下角返回 / 系统 pop（复用单遍扫描结果）
+static BOOL BDSASTryCloseUnlockedChapter(BDSASScreenScan *scan) {
+    UIView *titleView = scan.unlockedTitleView;
+    UIWindow *host = scan.unlockedWin;
     if (!titleView || !host) return NO;
-    UIView *existingClose = nil;
-    BDSASFindAdCloseInView(host, host, &existingClose, 0);
-    if (existingClose) return NO; // 有 × 时优先走规则 A
+    if (scan.adCloseBtn && scan.adCloseWin == host) return NO; // 有 × 时优先走规则 A
 
     CGRect tBox = [titleView convertRect:titleView.bounds toView:host];
     // 1) 同行右侧顶部小倒三角
@@ -1735,23 +1767,6 @@ static BOOL BDSASClassIsNovelPayPopup(NSString *name) {
     return NO;
 }
 
-static void BDSASFindNovelPayOverlayInView(UIView *v, UIWindow *w, UIView **outPopup, int depth) {
-    if (!v || !w || depth > 48 || v.hidden || v.alpha < 0.05 || *outPopup) return;
-    NSString *cn = NSStringFromClass(v.class);
-    if (BDSASClassIsNovelPayPopup(cn) && BDSASOnScreen(v, w)) {
-        CGRect box = [v convertRect:v.bounds toView:w];
-        // 排除底部细长广告条，只认真正的弹窗/半屏面板
-        if (box.size.width >= 160 && box.size.height >= 120) {
-            *outPopup = v;
-            return;
-        }
-    }
-    for (UIView *sub in v.subviews) {
-        BDSASFindNovelPayOverlayInView(sub, w, outPopup, depth + 1);
-        if (*outPopup) return;
-    }
-}
-
 static BOOL BDSASIsSafeDismissWord(NSString *t) {
     if (!t.length || t.length > 12) return NO;
     if (BDSASHasExcludedWord(t)) return NO;
@@ -1813,12 +1828,10 @@ static void BDSASFindPayCloseInSubtree(UIView *v, UIWindow *w, CGRect popupBox, 
     }
 }
 
-static BOOL BDSASTryCloseNovelPayPopup(UIWindow *content) {
+static BOOL BDSASTryCloseNovelPayPopup(UIWindow *content, NSArray<UIViewController *> *vcs, BDSASScreenScan *scan, BOOL onNovel) {
     if (!content) return NO;
 
-    // 1) 检查是否弹出了小说充值 / 买断 / VIP / 福利类控制器
-    NSMutableArray<UIViewController *> *vcs = [NSMutableArray array];
-    if (content.rootViewController) BDSASCollectVisibleVCs(content.rootViewController, vcs, 0);
+    // 1) 检查是否弹出了小说充值 / 买断 / VIP / 福利类控制器（复用单遍收集的 vcs）
     for (UIViewController *vc in [vcs reverseObjectEnumerator]) {
         NSString *cn = NSStringFromClass(vc.class);
         if (!BDSASClassIsNovelPayPopup(cn)) continue;
@@ -1848,11 +1861,10 @@ static BOOL BDSASTryCloseNovelPayPopup(UIWindow *content) {
         }
     }
 
-    // 2) 检查当前窗口里的覆盖层弹窗（BBANovelChargeView / VipView / DialogView / AlertView）
-    for (UIWindow *w in BDSASVisibleWindows()) {
-        UIView *popupView = nil;
-        BDSASFindNovelPayOverlayInView(w, w, &popupView, 0);
-        if (!popupView) continue;
+    // 2) 复用单遍扫描抓到的覆盖层弹窗（BBANovelChargeView / VipView / DialogView / AlertView）
+    if (scan.novelPayOverlay && scan.novelPayOverlayWin) {
+        UIView *popupView = scan.novelPayOverlay;
+        UIWindow *w = scan.novelPayOverlayWin;
         CGRect pBox = [popupView convertRect:popupView.bounds toView:w];
         UIView *closeBtn = nil;
         int bestScore = 0;
@@ -1862,7 +1874,6 @@ static BOOL BDSASTryCloseNovelPayPopup(UIWindow *content) {
             BDSASLog([NSString stringWithFormat:@"关闭弹窗：关闭充值/买断浮层 [%@]", NSStringFromClass(popupView.class)]);
             return YES;
         }
-        // 若未找到独立按钮，调用浮层自带关闭方法（绝不触碰付费按钮）
         for (NSString *sn in @[@"dismiss", @"close", @"hide", @"closeAction", @"dismissView"]) {
             SEL s = NSSelectorFromString(sn);
             if ([popupView respondsToSelector:s]) {
@@ -1876,45 +1887,31 @@ static BOOL BDSASTryCloseNovelPayPopup(UIWindow *content) {
         }
     }
 
-    // 3) 文案兜底（仅在小说阅读相关界面中出现明显买断/充值/VIP 弹窗文案，且不在底部 20% 广告条）
-    BOOL onNovel = BDSASIsOnNovelPage(content, NULL, NULL, NULL);
-    if (!onNovel) return NO;
-    for (UIWindow *w in BDSASVisibleWindows()) {
-        CGSize scr = w.bounds.size;
-        UIView *payLabel = nil;
-        BOOL hasPayPrompt = BDSASWalkFindText(w, w, ^BOOL(NSString *t, CGRect box) {
-            if (t.length > 36 || CGRectGetMinY(box) > scr.height * 0.78) return NO;
-            return [t containsString:@"买断"] || [t containsString:@"余额不足"] ||
-                   [t containsString:@"去充值"] || [t containsString:@"立即充值"] ||
-                   [t containsString:@"开通会员"] || [t containsString:@"开通VIP"] ||
-                   [t containsString:@"批量购买"] || [t containsString:@"自动购买下一章"] ||
-                   [t containsString:@"购买本章"] || [t containsString:@"书币充值"] ||
-                   [t containsString:@"首充特惠"];
-        }, &payLabel, 0);
-        if (!hasPayPrompt || !payLabel) continue;
-
-        // 向上找到包含该文案的弹窗卡片容器，仅在容器内找安全关闭/取消按钮
-        UIView *card = payLabel.superview;
-        for (int i = 0; i < 6 && card.superview && card.superview != w; i++) {
-            CGRect cb = [card convertRect:card.bounds toView:w];
-            if (cb.size.width >= scr.width * 0.65 && cb.size.height >= 160) break;
-            card = card.superview;
-        }
-        if (!card) continue;
-        CGRect cBox = [card convertRect:card.bounds toView:w];
-        UIView *closeBtn = nil;
-        int bestScore = 0;
-        BDSASFindPayCloseInSubtree(card, w, cBox, &closeBtn, &bestScore, 0);
-        if (closeBtn && bestScore >= 70 && BDSASSafeSingleTap(closeBtn, w)) {
-            g_bdsASStatPopupPay++;
-            BDSASLog(@"关闭弹窗：关闭小说充值/买断提示");
-            return YES;
-        }
+    // 3) 文案兜底（复用单遍扫描结果，仅在小说阅读页中处理，绝不碰底部 22% 广告条）
+    if (!onNovel || !scan.novelPayLabel || !scan.novelPayLabelWin) return NO;
+    UIView *payLabel = scan.novelPayLabel;
+    UIWindow *w = scan.novelPayLabelWin;
+    CGSize scr = w.bounds.size;
+    UIView *card = payLabel.superview;
+    for (int i = 0; i < 6 && card.superview && card.superview != w; i++) {
+        CGRect cb = [card convertRect:card.bounds toView:w];
+        if (cb.size.width >= scr.width * 0.65 && cb.size.height >= 160) break;
+        card = card.superview;
+    }
+    if (!card) return NO;
+    CGRect cBox = [card convertRect:card.bounds toView:w];
+    UIView *closeBtn = nil;
+    int bestScore = 0;
+    BDSASFindPayCloseInSubtree(card, w, cBox, &closeBtn, &bestScore, 0);
+    if (closeBtn && bestScore >= 70 && BDSASSafeSingleTap(closeBtn, w)) {
+        g_bdsASStatPopupPay++;
+        BDSASLog(@"关闭弹窗：关闭小说充值/买断提示");
+        return YES;
     }
     return NO;
 }
 
-#pragma mark - 六、单线程互斥主调度循环（方案 A：自动识别视频页 / 小说页）
+#pragma mark - 六、单线程互斥主调度循环（方案 A：2 秒单遍省电扫描，自动识别视频页 / 小说页）
 
 static void BDSASScheduleTick(uint64_t gen);
 
@@ -1927,19 +1924,36 @@ static void BDSASTickOnce(uint64_t gen) {
         return;
     }
 
-    // ① 保护暂停（最高优先级）：后台 / 面板 / 键盘 / 系统弹窗 / 登录验证码等敏感页
+    // ① 保护暂停（最高优先级）：后台 / 面板 / 键盘 / 无内容窗口
     UIWindow *content = BDSASContentWindow();
     if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive ||
-        BDSASPanelOpen() || BDSASKeyboardVisible() || !content || BDSASHasSystemAlert(content)) {
+        BDSASPanelOpen() || BDSASKeyboardVisible() || !content) {
         BDSASScheduleTick(gen);
         return;
     }
 
+    // 单次收集可见控制器链，同时用于系统弹窗、敏感页、小说页与充值页判断
+    NSMutableArray<UIViewController *> *vcs = [NSMutableArray array];
+    if (content.rootViewController) BDSASCollectVisibleVCs(content.rootViewController, vcs, 0);
     NSString *sensReason = nil;
-    if (BDSASIsSensitivePage(content, &sensReason)) {
+    BOOL matchedNovelVC = NO;
+    for (UIViewController *vc in [vcs reverseObjectEnumerator]) {
+        if ([vc isKindOfClass:UIAlertController.class]) {
+            BDSASScheduleTick(gen);
+            return;
+        }
+        NSString *cn = NSStringFromClass(vc.class);
+        if (!sensReason && BDSASClassIsSensitivePage(cn)) sensReason = cn;
+        if (!matchedNovelVC && BDSASClassIsNovelReaderPage(cn)) matchedNovelVC = YES;
+    }
+
+    // 每轮只遍历 1 遍屏幕控件树，一次取齐所有状态（较此前每 1 秒扫 6 遍降耗 >90%）
+    BDSASScreenScan *scan = BDSASRunSinglePassScan();
+    if (!sensReason && scan.sensitiveWord.length) sensReason = scan.sensitiveWord;
+    if (sensReason) {
         if (!g_bdsASSensitiveNoted) {
             g_bdsASSensitiveNoted = YES;
-            BDSASLog([NSString stringWithFormat:@"保护暂停：敏感页 [%@]", sensReason ?: @"登录"]);
+            BDSASLog([NSString stringWithFormat:@"保护暂停：敏感页 [%@]", sensReason]);
         }
         BDSASScheduleTick(gen);
         return;
@@ -1949,7 +1963,7 @@ static void BDSASTickOnce(uint64_t gen) {
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
 
     // 广告倒计时播放中：全面暂停滑动、翻页与返回，绝不乱点
-    if (BDSASIsAdCountdownActive()) {
+    if (scan.hasAdCountdown && !scan.hasAdFinished) {
         if (!g_bdsASAdCountdownNoted) {
             g_bdsASAdCountdownNoted = YES;
             BDSASLog(@"广告倒计时中，暂停滑动与返回");
@@ -1959,12 +1973,14 @@ static void BDSASTickOnce(uint64_t gen) {
     }
     g_bdsASAdCountdownNoted = NO;
 
+    BOOL onNovel = matchedNovelVC || scan.hasReaderView;
+
     // ② 关闭弹窗（第二优先级，带 2.5s 画面冷却；覆盖广告、连续奖励、已解锁章节及小说充值/买断弹窗）
     if (BDSASPopupOn() && now >= g_bdsASPopupCoolUntil) {
-        BOOL closed = BDSASTryClaimContinuousVideoReward() ||
-                      BDSASTryCloseFinishedAd() ||
-                      BDSASTryCloseUnlockedChapter() ||
-                      BDSASTryCloseNovelPayPopup(content);
+        BOOL closed = BDSASTryClaimContinuousVideoReward(scan) ||
+                      BDSASTryCloseFinishedAd(scan) ||
+                      BDSASTryCloseUnlockedChapter(scan) ||
+                      BDSASTryCloseNovelPayPopup(content, vcs, scan, onNovel);
         if (closed) {
             g_bdsASPhase = BDSASPhaseClosingPopup;
             g_bdsASPopupCoolUntil = now + 3.0;
@@ -1978,7 +1994,6 @@ static void BDSASTickOnce(uint64_t gen) {
     }
 
     // 方案 A 自动识别当前所在页面：在小说阅读页则只跑小说翻页（绝不误触视频定时返回）
-    BOOL onNovel = BDSASIsOnNovelPage(content, NULL, NULL, NULL);
     if (onNovel) {
         if (BDSASNovelOn()) {
             if (g_bdsASNovelDue <= 0) {
@@ -2023,7 +2038,7 @@ static void BDSASTickOnce(uint64_t gen) {
 }
 
 static void BDSASScheduleTick(uint64_t gen) {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         BDSASTickOnce(gen);
     });
