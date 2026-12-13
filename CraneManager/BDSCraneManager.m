@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.13.02：插件 M 新增全新独立视频页自动上滑引擎与左侧固定「开/停」悬浮球；管理器无功能改动，同步版本号。
 //  12.13.01：插件 M 已彻底移除旧版自动上滑引擎与参数页；管理器无功能改动，同步版本号。
 //  12.08.02：插件自检增加「屏幕网址 ua/cua」对照行。管理器仍无功能改动，只升版本号。
 //  12.08.01 后补说明（给后续维护看）：
@@ -741,7 +742,7 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.13.01";
+    self.title = @"卍解 12.13.02";
     self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.selectedContainerIDs = [NSMutableSet set];
     self.targetedSelectionKeys = [NSMutableSet set];

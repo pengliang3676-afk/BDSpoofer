@@ -11,11 +11,14 @@
 //    【四、王级】    IDFA / 百度 SDK(IDFV) / 百度定向指纹(含灵动岛/UA/屏幕网址 ua·cua) / Passport 登录建档
 //    【五、神级】    CUID 五件套容器隔离 / 拦截启动时间上报 / 阻止金额提现统计上报
 //    【六、禁区】    越狱路径与绕过(C/dyld/ObjC/Bundle) / Keychain / App Group / Cookie / 自定义 UA
-//    【七、辅助工具】悬浮球独立窗口 / 截屏 / 机型池套用
+//    【七、辅助工具】悬浮球独立窗口 / 全新视频页自动上滑(BDSAutoSwipe.h) / 左侧固定开停球 / 截屏 / 机型池套用
 //    【八、六级 UI】 插件主面板 / 六级开关详情 / 统一六级可视化自检 / 只读 CUID 明文探针
 //    【九、入口构造】constructor 启动装配（只装已开启模块的钩子，禁区关闭零挂钩）
 //  --------------------------------------------------------------------------
 //
+//  12.13.02：从零重写视频页自动上滑引擎（独立 Shared/BDSAutoSwipe.h，仅插件 M）：
+//    单线程 4 级互斥状态机（保护暂停 > 3 类安全白名单关弹窗 > 二级页定时返回 > 拟人微弧上滑+偶发回滑），
+//    新增左侧固定不缩边「红开 / 绿停」悬浮球（单击启停、长按进参数、上下拖动记住位置），参数持久化记住。
 //  12.13.01：彻底移除旧版自动上滑引擎、参数页及面板上滑/参数入口。
 //  12.08.02：六级自检「王级」增加「屏幕网址 ua/cua」一行。打开自检就能看改写样例前后、
 //    真机像素 / 抽中像素、外层钩子有没有挂上。不用再靠提现探针 txt 判断这项。
@@ -1112,6 +1115,8 @@ static void bds_diag_reset_counter(BDSDiagCounter *counter) {
     __atomic_store_n(&counter->lastState, BDSDiagStateNever, __ATOMIC_RELAXED);
 }
 
+static void BDSASResetLogs(void);
+
 static void bds_diag_reset_all(void) {
     BDSDiagCounter *counters[] = {
         &g_diagUIDevice, &g_diagIDFV, &g_diagAdvertising, &g_diagProcess,
@@ -1129,6 +1134,7 @@ static void bds_diag_reset_all(void) {
         bds_diag_reset_counter(counters[i]);
     }
     for (int i = 0; i < 28; i++) __atomic_store_n(&g_schemeAsk[i], 0, __ATOMIC_RELAXED);
+    BDSASResetLogs();
 }
 
 #pragma mark - 【零、基础框架】ObjC Runtime Hook 工具
@@ -2784,7 +2790,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.13.01）=========="];
+    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.13.02）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6181,6 +6187,7 @@ static const NSTimeInterval BDSButtonCollapseDelay = 10.0;
 + (instancetype)shared;
 - (void)attachButton;
 - (void)openPanel;
+- (void)openSwipeParamsFromNav:(UINavigationController *)nav;
 - (void)editSystemVersion;
 - (void)editDeviceName;
 - (void)editIdentifiers;
@@ -6812,7 +6819,7 @@ static NSString *BDSConfigRest(void) {
     NSString *batText = cfgBool(@"spoofBattery", NO)
         ? [NSString stringWithFormat:@"电量 %ld%%", (long)lroundf(bds_battery_level() * 100.0f)]
         : @"电量真机";
-    return [NSString stringWithFormat:@"IP %@ · %@ · 12.13.01", ipText, batText];
+    return [NSString stringWithFormat:@"IP %@ · %@ · 12.13.02", ipText, batText];
 }
 
 static NSString *BDSConfigSummary(void) {
@@ -6988,6 +6995,8 @@ static NSString *BDSRandomPrivateIPv4(void) {
     return [NSString stringWithFormat:@"%u.%u.%u.%u", a, b, c, d];
 }
 
+#import "Shared/BDSAutoSwipe.h"
+
 @implementation BDSUIController
 
 + (instancetype)shared {
@@ -7032,6 +7041,14 @@ static NSString *BDSRandomPrivateIPv4(void) {
             [self scheduleButtonCollapse:button];
         }
         [container bringSubviewToFront:button];
+        // 挂载/刷新左侧独立固定「开/停」自动上滑悬浮球
+        g_bdsASOnStateChanged = ^{
+            [[BDSASDockController shared] refreshAppearance];
+        };
+        g_bdsASOnOpenParams = ^{
+            [[BDSUIController shared] openSwipeParamsFromNav:nil];
+        };
+        [[BDSASDockController shared] attachOrRefresh];
     });
 }
 
@@ -7220,17 +7237,56 @@ static void BDSCaptureScreen(void) {
     BDSShotTell(@"没有相册权限，没法保存。");
 }
 
+- (void)openSwipeParamsFromNav:(UINavigationController *)nav {
+    loadConfig();
+    BDSSwipeParamsPage *params = [[BDSSwipeParamsPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    params.moveOn   = BDSASMoveOn();
+    params.swipeMin = BDSASSwipeMin();
+    params.swipeMax = BDSASSwipeMax();
+    params.downOn   = BDSASDownOn();
+    params.downPct  = BDSASDownPct();
+    params.backOn   = BDSASBackOn();
+    params.backMin  = BDSASBackMin();
+    params.backMax  = BDSASBackMax();
+    params.popupOn  = BDSASPopupOn();
+    params.dockOn   = BDSASDockOn();
+    params.saveConfig = ^(NSDictionary *changes) {
+        if (!changes.count) return;
+        saveConfigValues(changes);
+        BDSAutoSwipeRescheduleTimers();
+        [[BDSASDockController shared] refreshAppearance];
+    };
+    params.testSwipeOnce = ^{ BDSAutoSwipeTestSwipeOnce(); };
+    params.testBackOnce  = ^{ BDSAutoSwipeTestBackOnce(); };
+    params.clearLogs     = ^{ BDSASResetLogs(); };
+    params.statusProvider = ^NSString *{ return BDSAutoSwipeStatusSummary(); };
+    params.logsProvider   = ^NSString *{ return BDSAutoSwipeRecentLogsText(); };
+
+    if (nav) {
+        params.presentedModally = NO;
+        [nav pushViewController:params animated:YES];
+        return;
+    }
+    UIViewController *presenter = BDSTopController();
+    if (!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
+    params.presentedModally = YES;
+    UINavigationController *modalNav = [[UINavigationController alloc] initWithRootViewController:params];
+    modalNav.modalPresentationStyle = UIModalPresentationPageSheet;
+    [presenter presentViewController:modalNav animated:YES completion:nil];
+}
+
 - (void)openPanel {
     // 卍解会直接更新当前容器的配置文件；打开面板前重新加载，避免显示旧机型。
     loadConfig();
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.13.01";
+    page.title=@"卐解 12.13.02";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.tierSummary=BDSTierSummaryLine(g_config);
     page.udidText=[NSString stringWithFormat:@"UDID：%@", bds_udid_value().length ? bds_udid_value() : @"尚未生成"];
+    page.swipeOn=BDSAutoSwipeIsRunning();
     __weak BDSActionPage *weakPage=page;
     __weak BDSUIController *weakSelf=self;
     page.configurationProvider=^NSDictionary *{
@@ -7243,6 +7299,18 @@ static void BDSCaptureScreen(void) {
         weakPage.summaryRest=BDSConfigRest();
         weakPage.tierSummary=BDSTierSummaryLine(g_config);
         weakPage.udidText=[NSString stringWithFormat:@"UDID：%@", bds_udid_value().length ? bds_udid_value() : @"尚未生成"];
+        weakPage.swipeOn=BDSAutoSwipeIsRunning();
+    };
+    page.toggleSwipe=^{
+        BDSAutoSwipeSetRunning(!BDSAutoSwipeIsRunning());
+        if (!weakPage) return;
+        weakPage.swipeOn=BDSAutoSwipeIsRunning();
+        [weakPage rebuildTableHeader];
+        [weakPage.tableView reloadData];
+    };
+    page.openSwipeParams=^{
+        if (!weakPage.navigationController) return;
+        [weakSelf openSwipeParamsFromNav:weakPage.navigationController];
     };
     page.captureScreen = ^{
         UIWindow *overlay = BDSFloatingOverlayWindow();
@@ -8876,6 +8944,16 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
             h > 0)];
     }
 
+    // ---- 七、辅助工具（全新视频页自动上滑）----
+    NSArray<NSDictionary *> *toolRows = @[
+        bds_st_row(
+            @"视频页自动上滑（独立引擎）",
+            [NSString stringWithFormat:@"%@\n最近：%@", BDSAutoSwipeStatusSummary(), BDSAutoSwipeRecentLogsText()],
+            BDSAutoSwipeIsRunning() ? @"运行中" : @"已停",
+            BDSAutoSwipeIsRunning() ? @"ok" : @"off",
+            BDSAutoSwipeIsRunning() || (g_bdsASStatUpGesture + g_bdsASStatUpFallback + g_bdsASStatDown + g_bdsASStatBack) > 0),
+    ];
+
     NSArray<NSDictionary *> *tiers = BDSTierDefinitions();
     NSArray<NSDictionary *> *sections = @[
         @{@"id": @"basic",     @"title": @"一、基础", @"badge": BDSTierBadgeText(g_config, tiers[0]), @"risk": @NO,  @"rows": basicRows},
@@ -8884,6 +8962,7 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
         @{@"id": @"king",      @"title": @"四、王级", @"badge": BDSTierBadgeText(g_config, tiers[3]), @"risk": @NO,  @"rows": kingRows},
         @{@"id": @"god",       @"title": @"五、神级", @"badge": BDSTierBadgeText(g_config, tiers[4]), @"risk": @NO,  @"rows": godRows},
         @{@"id": @"forbidden", @"title": @"六、禁区", @"badge": BDSTierBadgeText(g_config, tiers[5]), @"risk": @YES, @"rows": forbRows},
+        @{@"id": @"tools",     @"title": @"七、辅助工具", @"badge": BDSAutoSwipeIsRunning() ? @"上滑运行中" : @"待命", @"risk": @NO, @"rows": toolRows},
     ];
 
     NSUInteger warnCount = 0, hitRowCount = 0;
@@ -8903,7 +8982,7 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
 
     // 导出纯文本报告（复制 / 分享 TXT 共用，严格按六级顺序排版）
     NSMutableString *plain = [NSMutableString string];
-    [plain appendFormat:@"【卐解 12.13.01 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
+    [plain appendFormat:@"【卐解 12.13.02 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
         verdictTitle, verdictSub, BDSConfigRest()];
     for (NSDictionary *sec in sections) {
         [plain appendFormat:@"\n========== %@（%@）==========\n", sec[@"title"], sec[@"badge"]];

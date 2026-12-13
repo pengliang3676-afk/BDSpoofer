@@ -1,0 +1,1310 @@
+#import <UIKit/UIKit.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+#import <math.h>
+
+// ============================================================================
+//  BDSAutoSwipe.h —— 百度极速版视频播放页自动上滑引擎（仅插件 M 编译）
+//  --------------------------------------------------------------------------
+//  架构（单线程互斥状态机 + 4 级优先级，彻底解耦防关联伪装代码）：
+//    一、持久化参数读取与默认配置（重启总开关默认关，参数与子项自动记住）
+//    二、轻量页面识别（结合 7.30.0 脱壳包真实类：BBAFlowVideo / BBATabBar）
+//    三、拟人多帧微弧手势引擎（220–380ms 穿过 PreventCheat 观测层 + 兜底翻页）
+//    四、定时返回（仅二级播放页返回，底栏根页跳过；退回首页后停 2–4s 回视频）
+//    五、安全白名单弹窗关闭（播完广告 / 连续看视频立即领取 / 已解锁付费章节）
+//    六、单线程互斥主循环（空闲 / 滑动中 / 返回中 / 处理弹窗中 互不打架）
+//    七、左侧固定「开/停」悬浮球（红底白边「开」/ 绿底白边「停」，不缩边）
+// ============================================================================
+
+#if !BDS_MANAGER_BUILD
+
+#pragma mark - 一、状态机与持久化参数
+
+typedef NS_ENUM(NSInteger, BDSASPhase) {
+    BDSASPhaseIdle = 0,          // 空闲巡检
+    BDSASPhaseSwiping = 1,       // 正在多帧拟人滑动 + 0.45s 翻页核验
+    BDSASPhaseReturning = 2,     // 正在二级页返回 → 首页停 2–4s → 切回视频
+    BDSASPhaseClosingPopup = 3,  // 正在关弹窗 + 2.5s 画面冷却
+};
+
+static const NSInteger kBDSASDefaultSwipeMin = 125;
+static const NSInteger kBDSASDefaultSwipeMax = 185;
+static const NSInteger kBDSASDefaultBackMin  = 420;
+static const NSInteger kBDSASDefaultBackMax  = 720;
+
+static BOOL g_bdsASRunning = NO;         // 每次冷启动默认关，不持久化
+static BDSASPhase g_bdsASPhase = BDSASPhaseIdle;
+static uint64_t g_bdsASGen = 0;          // 每次启停递增，自动失效旧定时器
+static NSTimeInterval g_bdsASSwipeDue = 0;
+static NSTimeInterval g_bdsASBackDue = 0;
+static BOOL g_bdsASLastWasDown = NO;     // 避免连续两次偶发回滑
+static BOOL g_bdsASAdCountdownNoted = NO;
+static BOOL g_bdsASAdSeenPrevTick = NO;
+static NSTimeInterval g_bdsASPopupCoolUntil = 0;
+
+// 统计与日志
+static uint64_t g_bdsASStatUpGesture = 0;
+static uint64_t g_bdsASStatUpFallback = 0;
+static uint64_t g_bdsASStatDown = 0;
+static uint64_t g_bdsASStatBack = 0;
+static uint64_t g_bdsASStatPopupAd = 0;
+static uint64_t g_bdsASStatPopupClaim = 0;
+static uint64_t g_bdsASStatPopupUnlock = 0;
+static uint64_t g_bdsASStatSkip = 0;
+static NSMutableArray<NSString *> *g_bdsASLogs = nil;
+
+// 状态变更回调（供左侧悬浮球与主面板同步颜色/文字）
+static void (^g_bdsASOnStateChanged)(void) = nil;
+static void (^g_bdsASOnOpenParams)(void) = nil;
+
+// 持久化读写辅助
+static BOOL BDSASMoveOn(void)    { return cfgBool(@"autoSwipeMoveOn", YES); }
+static BOOL BDSASDownOn(void)    { return cfgBool(@"autoSwipeDownOn", YES); }
+static BOOL BDSASBackOn(void)    { return cfgBool(@"autoSwipeBackOn", YES); }
+static BOOL BDSASPopupOn(void)   { return cfgBool(@"autoSwipePopupOn", YES); }
+static BOOL BDSASDockOn(void)    { return cfgBool(@"autoSwipeDockOn", YES); }
+
+static NSInteger BDSASDownPct(void) {
+    NSInteger v = cfgInt(@"autoSwipeDownPct", 5);
+    return (v == 10) ? 10 : 5;
+}
+
+static NSInteger BDSASSwipeMin(void) {
+    NSInteger lo = cfgInt(@"autoSwipeMinSec", kBDSASDefaultSwipeMin);
+    NSInteger hi = cfgInt(@"autoSwipeMaxSec", kBDSASDefaultSwipeMax);
+    if (lo < 3 || lo > 3600 || hi < 3 || hi > 3600 || lo >= hi) return kBDSASDefaultSwipeMin;
+    return lo;
+}
+
+static NSInteger BDSASSwipeMax(void) {
+    NSInteger lo = cfgInt(@"autoSwipeMinSec", kBDSASDefaultSwipeMin);
+    NSInteger hi = cfgInt(@"autoSwipeMaxSec", kBDSASDefaultSwipeMax);
+    if (lo < 3 || lo > 3600 || hi < 3 || hi > 3600 || lo >= hi) return kBDSASDefaultSwipeMax;
+    return hi;
+}
+
+static NSInteger BDSASBackMin(void) {
+    NSInteger lo = cfgInt(@"autoSwipeBackMinSec", kBDSASDefaultBackMin);
+    NSInteger hi = cfgInt(@"autoSwipeBackMaxSec", kBDSASDefaultBackMax);
+    if (lo < 10 || lo > 7200 || hi < 10 || hi > 7200 || lo >= hi) return kBDSASDefaultBackMin;
+    return lo;
+}
+
+static NSInteger BDSASBackMax(void) {
+    NSInteger lo = cfgInt(@"autoSwipeBackMinSec", kBDSASDefaultBackMin);
+    NSInteger hi = cfgInt(@"autoSwipeBackMaxSec", kBDSASDefaultBackMax);
+    if (lo < 10 || lo > 7200 || hi < 10 || hi > 7200 || lo >= hi) return kBDSASDefaultBackMax;
+    return hi;
+}
+
+static NSTimeInterval BDSASRandDelay(double lo, double hi) {
+    if (hi <= lo) return lo;
+    uint32_t steps = (uint32_t)((hi - lo) * 10.0);
+    return lo + (double)arc4random_uniform(steps + 1) / 10.0;
+}
+
+static NSString *BDSASPhaseName(BDSASPhase phase) {
+    switch (phase) {
+        case BDSASPhaseIdle:         return g_bdsASRunning ? @"巡检运行中" : @"已停止";
+        case BDSASPhaseSwiping:      return @"拟人滑动中";
+        case BDSASPhaseReturning:    return @"返回并回视频中";
+        case BDSASPhaseClosingPopup: return @"关闭弹窗冷却中";
+    }
+    return @"未知";
+}
+
+static void BDSASLog(NSString *msg) {
+    if (!g_bdsASLogs) g_bdsASLogs = [NSMutableArray array];
+    NSDateComponents *c = [[NSCalendar currentCalendar]
+        components:(NSCalendarUnitHour | NSCalendarUnitMinute | NSCalendarUnitSecond)
+          fromDate:[NSDate date]];
+    NSString *line = [NSString stringWithFormat:@"%02ld:%02ld:%02ld %@",
+                      (long)c.hour, (long)c.minute, (long)c.second, msg ?: @""];
+    [g_bdsASLogs addObject:line];
+    while (g_bdsASLogs.count > 12) [g_bdsASLogs removeObjectAtIndex:0];
+}
+
+static void BDSASResetLogs(void) {
+    g_bdsASStatUpGesture = 0;
+    g_bdsASStatUpFallback = 0;
+    g_bdsASStatDown = 0;
+    g_bdsASStatBack = 0;
+    g_bdsASStatPopupAd = 0;
+    g_bdsASStatPopupClaim = 0;
+    g_bdsASStatPopupUnlock = 0;
+    g_bdsASStatSkip = 0;
+    [g_bdsASLogs removeAllObjects];
+}
+
+static void BDSASNotifyChanged(void) {
+    if (g_bdsASOnStateChanged) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (g_bdsASOnStateChanged) g_bdsASOnStateChanged();
+        });
+    }
+}
+
+#pragma mark - 二、轻量页面识别（视频页 / 导航栈 / 自定义 BBATabBar）
+
+static BOOL BDSASPanelOpen(void) {
+    UIWindow *overlay = BDSFloatingOverlayWindow();
+    return overlay && overlay.rootViewController.presentedViewController != nil;
+}
+
+static UIWindow *BDSASContentWindow(void) {
+    UIWindow *overlay = BDSFloatingOverlayWindow();
+    UIWindow *fallback = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        if (scene.activationState != UISceneActivationStateForegroundActive &&
+            scene.activationState != UISceneActivationStateForegroundInactive) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            if (w == overlay || w.hidden || w.alpha < 0.05) continue;
+            if (w.windowLevel > UIWindowLevelNormal) continue;
+            NSString *cn = NSStringFromClass(w.class);
+            if ([cn containsString:@"Keyboard"] || [cn containsString:@"TextEffects"]) continue;
+            if (w.rootViewController && w.isKeyWindow) return w;
+            if (!fallback && w.rootViewController) fallback = w;
+        }
+    }
+    return fallback;
+}
+
+static NSArray<UIWindow *> *BDSASVisibleWindows(void) {
+    UIWindow *overlay = BDSFloatingOverlayWindow();
+    NSMutableArray<UIWindow *> *list = [NSMutableArray array];
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            if (w == overlay || w.hidden || w.alpha < 0.05) continue;
+            NSString *cn = NSStringFromClass(w.class);
+            if ([cn containsString:@"Keyboard"] || [cn containsString:@"TextEffects"]) continue;
+            if (!w.rootViewController && w.subviews.count == 0) continue;
+            if (![list containsObject:w]) [list addObject:w];
+        }
+    }
+    return list;
+}
+
+static BOOL BDSASKeyboardVisible(void) {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            if (w.hidden || w.alpha < 0.05) continue;
+            NSString *cn = NSStringFromClass(w.class);
+            if ([cn containsString:@"RemoteKeyboardWindow"]) {
+                for (UIView *sub in w.subviews) {
+                    if (!sub.hidden && sub.alpha > 0.05 && sub.bounds.size.height > 80) {
+                        for (UIView *inner in sub.subviews) {
+                            if (!inner.hidden && inner.bounds.size.height > 80) return YES;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return NO;
+}
+
+static BOOL BDSASViewShown(UIView *view) {
+    if (!view || !view.window) return NO;
+    for (UIView *v = view; v; v = v.superview) {
+        if (v.hidden || v.alpha < 0.05) return NO;
+    }
+    return YES;
+}
+
+static BOOL BDSASOnScreen(UIView *view, UIWindow *win) {
+    if (!BDSASViewShown(view) || !win) return NO;
+    CGRect box = [view convertRect:view.bounds toView:win];
+    return box.size.width >= 4 && box.size.height >= 4 && CGRectIntersectsRect(box, win.bounds);
+}
+
+static NSString *BDSASViewText(UIView *view) {
+    if (!view) return nil;
+    NSString *text = nil;
+    if ([view isKindOfClass:UILabel.class]) {
+        UILabel *l = (UILabel *)view;
+        text = l.text.length ? l.text : l.attributedText.string;
+    } else if ([view isKindOfClass:UIButton.class]) {
+        UIButton *b = (UIButton *)view;
+        text = b.currentTitle.length ? b.currentTitle : b.currentAttributedTitle.string;
+    } else if ([view respondsToSelector:@selector(text)]) {
+        id v = ((id (*)(id, SEL))objc_msgSend)(view, @selector(text));
+        if ([v isKindOfClass:NSString.class]) text = v;
+    }
+    if (!text.length && [view respondsToSelector:@selector(attributedText)]) {
+        id v = ((id (*)(id, SEL))objc_msgSend)(view, @selector(attributedText));
+        if ([v isKindOfClass:NSAttributedString.class]) text = ((NSAttributedString *)v).string;
+    }
+    if (!text.length && view.accessibilityLabel.length > 0 && view.accessibilityLabel.length <= 24) {
+        text = view.accessibilityLabel;
+    }
+    return [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+}
+
+// 遍历当前可见控制器链（兼容系统 UITabBarController 和百度自定义 BBATabBarController）
+static void BDSASCollectVisibleVCs(UIViewController *vc, NSMutableArray<UIViewController *> *out, int depth) {
+    if (!vc || depth > 14 || [out containsObject:vc]) return;
+    [out addObject:vc];
+    if (vc.presentedViewController && !vc.presentedViewController.isBeingDismissed) {
+        BDSASCollectVisibleVCs(vc.presentedViewController, out, depth + 1);
+        return;
+    }
+    if ([vc isKindOfClass:UINavigationController.class]) {
+        UIViewController *top = ((UINavigationController *)vc).topViewController;
+        if (top) BDSASCollectVisibleVCs(top, out, depth + 1);
+        return;
+    }
+    if ([vc isKindOfClass:UITabBarController.class]) {
+        UIViewController *sel = ((UITabBarController *)vc).selectedViewController;
+        if (sel) BDSASCollectVisibleVCs(sel, out, depth + 1);
+        return;
+    }
+    // 百度自定义 BBATabBarController 往往也提供 selectedViewController
+    if ([vc respondsToSelector:@selector(selectedViewController)]) {
+        id sel = ((id (*)(id, SEL))objc_msgSend)(vc, @selector(selectedViewController));
+        if ([sel isKindOfClass:UIViewController.class] && sel != vc) {
+            BDSASCollectVisibleVCs((UIViewController *)sel, out, depth + 1);
+            return;
+        }
+    }
+    for (UIViewController *child in vc.childViewControllers) {
+        if (!child.isViewLoaded || !BDSASViewShown(child.view)) continue;
+        CGRect box = [child.view convertRect:child.view.bounds toView:child.view.window];
+        if (box.size.width > 120 && box.size.height > 180) {
+            BDSASCollectVisibleVCs(child, out, depth + 1);
+        }
+    }
+}
+
+static BOOL BDSASHasSystemAlert(UIWindow *content) {
+    if (!content.rootViewController) return NO;
+    NSMutableArray<UIViewController *> *vcs = [NSMutableArray array];
+    BDSASCollectVisibleVCs(content.rootViewController, vcs, 0);
+    for (UIViewController *vc in vcs) {
+        if ([vc isKindOfClass:UIAlertController.class]) return YES;
+    }
+    return NO;
+}
+
+static BOOL BDSASClassIsVideoPage(NSString *name) {
+    if (!name.length) return NO;
+    // 排除明显非播放流的辅助弹窗/评论/搜索控制器
+    if ([name containsString:@"Comment"] || [name containsString:@"Share"] ||
+        [name containsString:@"Search"] || [name containsString:@"Setting"] ||
+        [name containsString:@"Profile"] || [name containsString:@"Login"]) {
+        return NO;
+    }
+    return [name containsString:@"BBAFlowVideo"] ||
+           [name containsString:@"BDPFlowVideo"] ||
+           [name containsString:@"BBAVideoFeed"] ||
+           [name containsString:@"VideoFeedRoot"] ||
+           [name containsString:@"VideoPageViewController"] ||
+           [name containsString:@"FlowVideoLandingPage"];
+}
+
+// 查找最前层的全屏竖向分页列表（UICollectionView / UIScrollView）
+static BOOL BDSASInsideWebView(UIView *view) {
+    for (UIView *v = view; v; v = v.superview) {
+        if ([v isKindOfClass:WKWebView.class]) return YES;
+    }
+    return NO;
+}
+
+static UIScrollView *BDSASFindVideoFeed(UIView *view, UIWindow *win, UIScrollView *best, int depth) {
+    if (!view || !win || depth > 48 || view.hidden || view.alpha < 0.05) return best;
+    CGSize screen = win.bounds.size;
+    if ([view isKindOfClass:UIScrollView.class] &&
+        ![view isKindOfClass:UITextView.class] &&
+        !BDSASInsideWebView(view) &&
+        BDSASOnScreen(view, win)) {
+        UIScrollView *scroll = (UIScrollView *)view;
+        CGRect box = [scroll convertRect:scroll.bounds toView:win];
+        BOOL big = box.size.width >= screen.width * 0.72 && box.size.height >= screen.height * 0.58;
+        BOOL vertical = scroll.bounds.size.height >= scroll.bounds.size.width;
+        if (big && vertical && scroll.scrollEnabled) {
+            NSInteger score = (scroll.pagingEnabled ? 6 : 0) + ([scroll isKindOfClass:UICollectionView.class] ? 3 : 0);
+            if (scroll.contentSize.height > scroll.bounds.size.height + 20) score += 2;
+            NSInteger bestScore = -1;
+            if (best) {
+                bestScore = (best.pagingEnabled ? 6 : 0) + ([best isKindOfClass:UICollectionView.class] ? 3 : 0);
+                if (best.contentSize.height > best.bounds.size.height + 20) bestScore += 2;
+            }
+            if (!best || score > bestScore ||
+                (score == bestScore &&
+                 (scroll.bounds.size.width * scroll.bounds.size.height > best.bounds.size.width * best.bounds.size.height))) {
+                best = scroll;
+            }
+        }
+    }
+    for (UIView *sub in view.subviews) {
+        best = BDSASFindVideoFeed(sub, win, best, depth + 1);
+    }
+    return best;
+}
+
+// 查找底部栏上的文字按钮（兼容百度 BBATabBarButton 与系统 UITabBar）
+static UIView *BDSASFindBottomTabWithTitle(UIView *view, UIWindow *win, NSString *targetTitle, int depth) {
+    if (!view || !win || depth > 32 || view.hidden || view.alpha < 0.05) return nil;
+    if (BDSASOnScreen(view, win)) {
+        NSString *t = BDSASViewText(view);
+        if (t.length && [t isEqualToString:targetTitle]) {
+            CGRect box = [view convertRect:view.bounds toView:win];
+            CGSize scr = win.bounds.size;
+            if (CGRectGetMidY(box) > scr.height * 0.80 &&
+                box.size.width >= 8 && box.size.width <= 110 &&
+                box.size.height >= 8 && box.size.height <= 64) {
+                return view;
+            }
+        }
+    }
+    for (UIView *sub in view.subviews) {
+        UIView *found = BDSASFindBottomTabWithTitle(sub, win, targetTitle, depth + 1);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static NSString *BDSASCurrentTopVCName(UIWindow *content) {
+    if (!content.rootViewController) return @"无页面";
+    NSMutableArray<UIViewController *> *vcs = [NSMutableArray array];
+    BDSASCollectVisibleVCs(content.rootViewController, vcs, 0);
+    UIViewController *last = vcs.lastObject;
+    return last ? NSStringFromClass(last.class) : @"无页面";
+}
+
+// 判断当前是否处于视频播放页（控制器命中视频家族，且存在全屏竖向分页列表）
+static BOOL BDSASIsOnVideoPage(UIWindow *content, UIScrollView **feedOut, NSString **vcNameOut) {
+    if (!content.rootViewController) {
+        if (vcNameOut) *vcNameOut = @"无窗口";
+        return NO;
+    }
+    NSMutableArray<UIViewController *> *vcs = [NSMutableArray array];
+    BDSASCollectVisibleVCs(content.rootViewController, vcs, 0);
+    BOOL matchedVideoVC = NO;
+    NSString *leafName = vcs.lastObject ? NSStringFromClass(vcs.lastObject.class) : @"未知";
+    for (UIViewController *vc in vcs) {
+        NSString *cn = NSStringFromClass(vc.class);
+        if (BDSASClassIsVideoPage(cn)) {
+            matchedVideoVC = YES;
+            leafName = cn;
+        }
+    }
+    if (vcNameOut) *vcNameOut = leafName;
+    UIScrollView *feed = BDSASFindVideoFeed(content, content, nil, 0);
+    if (feedOut) *feedOut = feed;
+    if (!feed) return NO;
+    if (matchedVideoVC) return YES;
+    // 兜底：若底栏选中「视频」且分页列表开启 pagingEnabled
+    if (feed.pagingEnabled) {
+        for (UIViewController *vc in vcs) {
+            if ([vc isKindOfClass:UITabBarController.class]) {
+                UITabBarController *tb = (UITabBarController *)vc;
+                NSString *t = [tb.tabBar.selectedItem.title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                if ([t isEqualToString:@"视频"]) return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+// 查找最深可见导航控制器（仅用于判断是否处于二级播放页）
+static void BDSASCollectNavs(UIViewController *vc, NSMutableArray<UINavigationController *> *navs, int depth) {
+    if (!vc || depth > 12 || [vc isKindOfClass:UIAlertController.class]) return;
+    if ([vc isKindOfClass:UINavigationController.class]) {
+        [navs addObject:(UINavigationController *)vc];
+    }
+    for (UIViewController *child in vc.childViewControllers) BDSASCollectNavs(child, navs, depth + 1);
+    if (vc.presentedViewController) BDSASCollectNavs(vc.presentedViewController, navs, depth + 1);
+}
+
+static UINavigationController *BDSASActiveSecondaryNav(UIWindow *content) {
+    if (!content.rootViewController) return nil;
+    NSMutableArray<UINavigationController *> *navs = [NSMutableArray array];
+    BDSASCollectNavs(content.rootViewController, navs, 0);
+    UINavigationController *best = nil;
+    for (UINavigationController *nav in navs) {
+        if (nav.viewControllers.count < 2) continue;
+        UIView *v = nav.viewIfLoaded;
+        if (!BDSASViewShown(v)) continue;
+        CGRect box = [v convertRect:v.bounds toView:v.window];
+        if (box.size.width < content.bounds.size.width * 0.70 ||
+            box.size.height < content.bounds.size.height * 0.55) continue;
+        if (!best || nav.viewControllers.count >= best.viewControllers.count) best = nav;
+    }
+    return best;
+}
+
+#pragma mark - 三、拟人多帧微弧触控与兜底翻页引擎
+
+static BOOL BDSASSendTouch(UITouch *touch, UIView *view, CGPoint winPoint, NSInteger phase, NSTimeInterval ts, BOOL resetPrev) {
+    if (!touch || !view || !view.window) return NO;
+    SEL setTs   = NSSelectorFromString(@"setTimestamp:");
+    SEL setPh   = NSSelectorFromString(@"setPhase:");
+    SEL setCnt  = NSSelectorFromString(@"setTapCount:");
+    SEL setWin  = NSSelectorFromString(@"setWindow:");
+    SEL setView = NSSelectorFromString(@"setView:");
+    SEL setLoc  = NSSelectorFromString(@"_setLocationInWindow:resetPrevious:");
+    SEL getEv   = NSSelectorFromString(@"_touchesEvent");
+    SEL clrEv   = NSSelectorFromString(@"_clearTouches");
+    SEL addEv   = NSSelectorFromString(@"_addTouch:forDelayedDelivery:");
+    UIApplication *app = UIApplication.sharedApplication;
+    if (![touch respondsToSelector:setLoc] || ![app respondsToSelector:getEv]) return NO;
+    @try {
+        ((void (*)(id, SEL, NSTimeInterval))objc_msgSend)(touch, setTs, ts);
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(touch, setPh, phase);
+        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(touch, setCnt, 1);
+        ((void (*)(id, SEL, id))objc_msgSend)(touch, setWin, view.window);
+        ((void (*)(id, SEL, id))objc_msgSend)(touch, setView, view);
+        NSMethodSignature *sig = [touch methodSignatureForSelector:setLoc];
+        if (!sig) return NO;
+        NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+        [inv setSelector:setLoc];
+        [inv setArgument:&winPoint atIndex:2];
+        BOOL r = resetPrev;
+        [inv setArgument:&r atIndex:3];
+        [inv invokeWithTarget:touch];
+
+        UIEvent *ev = ((id (*)(id, SEL))objc_msgSend)(app, getEv);
+        if ([ev respondsToSelector:clrEv]) ((void (*)(id, SEL))objc_msgSend)(ev, clrEv);
+        if ([ev respondsToSelector:addEv]) {
+            NSMethodSignature *asig = [ev methodSignatureForSelector:addEv];
+            if (!asig) return NO;
+            NSInvocation *ainv = [NSInvocation invocationWithMethodSignature:asig];
+            [ainv setSelector:addEv];
+            [ainv setArgument:&touch atIndex:2];
+            BOOL delayed = NO;
+            [ainv setArgument:&delayed atIndex:3];
+            [ainv invokeWithTarget:ev];
+        }
+        [app sendEvent:ev];
+        return YES;
+    } @catch (NSException *e) {
+        (void)e;
+        return NO;
+    }
+}
+
+// 单次安全点击（优先 UIControl sendActions，否则走单次触控，避免双发连点）
+static BOOL BDSASSafeSingleTap(UIView *target, UIWindow *host) {
+    if (!target || !host || !BDSASOnScreen(target, host)) return NO;
+    CGRect box = [target convertRect:target.bounds toView:host];
+    CGPoint pt = CGPointMake(CGRectGetMidX(box), CGRectGetMidY(box));
+    UIView *ctrl = target;
+    for (UIView *v = target; v && v != host; v = v.superview) {
+        if ([v isKindOfClass:UIControl.class]) { ctrl = v; break; }
+    }
+    if ([ctrl isKindOfClass:UIControl.class]) {
+        UIControl *c = (UIControl *)ctrl;
+        if (c.enabled && c.allTargets.count > 0) {
+            [c sendActionsForControlEvents:UIControlEventTouchUpInside];
+            return YES;
+        }
+    }
+    UIView *hit = [host hitTest:pt withEvent:nil] ?: target;
+    if (hit.window != host) hit = target;
+    UITouch *touch = [UITouch new];
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (!BDSASSendTouch(touch, hit, pt, 0, now, YES)) return NO;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.045 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        BDSASSendTouch(touch, hit, pt, 3, NSProcessInfo.processInfo.systemUptime, NO);
+    });
+    return YES;
+}
+
+static NSIndexPath *BDSASCurrentIndexPath(UICollectionView *col) {
+    NSArray<NSIndexPath *> *vis = col.indexPathsForVisibleItems;
+    if (!vis.count) return nil;
+    CGPoint mid = CGPointMake(CGRectGetMidX(col.bounds), CGRectGetMidY(col.bounds));
+    NSIndexPath *best = nil;
+    CGFloat bestD = CGFLOAT_MAX;
+    for (NSIndexPath *ip in vis) {
+        UICollectionViewLayoutAttributes *a = [col layoutAttributesForItemAtIndexPath:ip];
+        if (!a) continue;
+        CGFloat dx = CGRectGetMidX(a.frame) - mid.x;
+        CGFloat dy = CGRectGetMidY(a.frame) - mid.y;
+        CGFloat d = dx * dx + dy * dy;
+        if (d < bestD) { bestD = d; best = ip; }
+    }
+    return best ?: vis.firstObject;
+}
+
+static BOOL BDSASFeedMoved(UIScrollView *feed, CGFloat beforeY, NSIndexPath *beforeIP) {
+    if (!feed || !feed.window) return NO;
+    if (fabs(feed.contentOffset.y - beforeY) > 28.0) return YES;
+    if (beforeIP && [feed isKindOfClass:UICollectionView.class]) {
+        NSIndexPath *nowIP = BDSASCurrentIndexPath((UICollectionView *)feed);
+        if (nowIP && ![nowIP isEqual:beforeIP]) return YES;
+    }
+    return NO;
+}
+
+// 兜底翻页：仅当拟人手势松手 0.45 秒后列表确实未翻页时执行一次平滑翻页
+static BOOL BDSASFallbackStepFeed(UIScrollView *feed, BOOL down) {
+    if (!feed || !feed.window) return NO;
+    if ([feed isKindOfClass:UICollectionView.class]) {
+        UICollectionView *col = (UICollectionView *)feed;
+        NSIndexPath *cur = BDSASCurrentIndexPath(col);
+        if (cur) {
+            NSInteger sec = cur.section;
+            NSInteger item = cur.item + (down ? -1 : 1);
+            NSInteger secs = col.numberOfSections;
+            if (item < 0 && sec > 0) {
+                sec -= 1;
+                item = [col numberOfItemsInSection:sec] - 1;
+            } else if (sec >= 0 && sec < secs && item >= [col numberOfItemsInSection:sec] && sec + 1 < secs) {
+                sec += 1;
+                item = 0;
+            }
+            if (sec >= 0 && sec < secs && item >= 0 && item < [col numberOfItemsInSection:sec]) {
+                NSIndexPath *nxt = [NSIndexPath indexPathForItem:item inSection:sec];
+                if (![nxt isEqual:cur]) {
+                    [col scrollToItemAtIndexPath:nxt atScrollPosition:UICollectionViewScrollPositionCenteredVertically animated:YES];
+                    return YES;
+                }
+            }
+        }
+    }
+    CGFloat pageH = feed.bounds.size.height;
+    if (pageH < 40) return NO;
+    CGFloat minY = -feed.adjustedContentInset.top;
+    CGFloat maxY = MAX(minY, feed.contentSize.height - pageH + feed.adjustedContentInset.bottom);
+    CGFloat curY = feed.contentOffset.y;
+    CGFloat targetY = down ? (curY - pageH) : (curY + pageH);
+    targetY = MIN(MAX(targetY, minY), maxY);
+    if (fabs(targetY - curY) < 16.0) return NO;
+    [feed setContentOffset:CGPointMake(feed.contentOffset.x, targetY) animated:YES];
+    return YES;
+}
+
+// 拟人多帧微弧拖拽（220–380ms、14–22 帧、穿过 PreventCheat 观测层，松手后自动核验 + 兜底）
+static void BDSASExecuteSwipe(BOOL down, BOOL isManualTest, uint64_t gen, void (^completion)(void)) {
+    UIWindow *content = BDSASContentWindow();
+    UIScrollView *feed = nil;
+    NSString *vcName = nil;
+    if (!content || (!isManualTest && !BDSASIsOnVideoPage(content, &feed, &vcName))) {
+        g_bdsASStatSkip++;
+        BDSASLog([NSString stringWithFormat:@"跳过上滑：不在视频页 [%@]", vcName ?: @"无窗口"]);
+        if (completion) completion();
+        return;
+    }
+    if (!feed) feed = BDSASFindVideoFeed(content, content, nil, 0);
+    if (!feed) {
+        g_bdsASStatSkip++;
+        BDSASLog([NSString stringWithFormat:@"跳过上滑：无分页列表 [%@]", vcName ?: BDSASCurrentTopVCName(content)]);
+        if (completion) completion();
+        return;
+    }
+
+    // 在第 1 条视频时不做回滑，改为正常上滑
+    if (down && feed.contentOffset.y <= (-feed.adjustedContentInset.top + 12.0)) {
+        down = NO;
+    }
+
+    g_bdsASPhase = BDSASPhaseSwiping;
+    CGFloat beforeY = feed.contentOffset.y;
+    NSIndexPath *beforeIP = [feed isKindOfClass:UICollectionView.class] ? BDSASCurrentIndexPath((UICollectionView *)feed) : nil;
+
+    CGSize scr = content.bounds.size;
+    CGFloat startX = scr.width * (0.42 + (CGFloat)arc4random_uniform(180) / 1000.0);
+    CGFloat startY = scr.height * (down ? (0.26 + (CGFloat)arc4random_uniform(80) / 1000.0)
+                                        : (0.68 + (CGFloat)arc4random_uniform(90) / 1000.0));
+    CGFloat endY   = scr.height * (down ? (0.70 + (CGFloat)arc4random_uniform(80) / 1000.0)
+                                        : (0.22 + (CGFloat)arc4random_uniform(90) / 1000.0));
+    CGFloat bowDir = (arc4random_uniform(2) == 0) ? 1.0 : -1.0;
+    CGFloat bowAmp = 10.0 + (CGFloat)arc4random_uniform(15); // 10–24pt 轻微拇指弧线
+
+    NSInteger steps = 14 + (NSInteger)arc4random_uniform(9); // 14–22 帧
+    double totalDur = 0.22 + (double)arc4random_uniform(160) / 1000.0; // 220–380ms
+    double stepInterval = totalDur / (double)steps;
+
+    CGPoint startPt = CGPointMake(startX, startY);
+    UIView *hitView = [content hitTest:startPt withEvent:nil] ?: content;
+    if (hitView.window != content) hitView = content;
+    UITouch *touch = [UITouch new];
+    BOOL beganOk = BDSASSendTouch(touch, hitView, startPt, 0, NSProcessInfo.processInfo.systemUptime, YES);
+
+    if (!beganOk) {
+        BOOL fb = BDSASFallbackStepFeed(feed, down);
+        g_bdsASPhase = BDSASPhaseIdle;
+        if (fb) {
+            if (down) { g_bdsASStatDown++; g_bdsASLastWasDown = YES; BDSASLog(@"回滑成功（兜底）"); }
+            else      { g_bdsASStatUpFallback++; g_bdsASLastWasDown = NO; BDSASLog(@"上滑成功（兜底）"); }
+        } else {
+            g_bdsASStatSkip++;
+            BDSASLog(@"跳过上滑：手势与兜底均未移动");
+        }
+        if (completion) completion();
+        return;
+    }
+
+    for (NSInteger i = 1; i <= steps; i++) {
+        double delay = stepInterval * (double)i;
+        BOOL isLast = (i == steps);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (!isManualTest && (gen != g_bdsASGen || !g_bdsASRunning)) {
+                BDSASSendTouch(touch, hitView, startPt, 4 /* Cancelled */, NSProcessInfo.processInfo.systemUptime, NO);
+                return;
+            }
+            double t = (double)i / (double)steps;
+            double eased = t * t * (3.0 - 2.0 * t); // smoothstep 缓入缓出
+            CGFloat arcX = bowDir * bowAmp * (CGFloat)sin(M_PI * t);
+            CGFloat jitterX = isLast ? 0 : ((CGFloat)arc4random_uniform(24) / 10.0 - 1.2);
+            CGPoint pt = CGPointMake(startX + arcX + jitterX, startY + (endY - startY) * (CGFloat)eased);
+            NSInteger phase = isLast ? 3 /* Ended */ : 1 /* Moved */;
+            BDSASSendTouch(touch, hitView, pt, phase, NSProcessInfo.processInfo.systemUptime, NO);
+        });
+    }
+
+    // 松手 0.45 秒后核验是否翻页；若未动则补一次平滑兜底翻页
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((totalDur + 0.45) * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (!isManualTest && (gen != g_bdsASGen || !g_bdsASRunning)) {
+            g_bdsASPhase = BDSASPhaseIdle;
+            return;
+        }
+        if (BDSASFeedMoved(feed, beforeY, beforeIP)) {
+            g_bdsASPhase = BDSASPhaseIdle;
+            if (down) { g_bdsASStatDown++; g_bdsASLastWasDown = YES; BDSASLog(isManualTest ? @"试滑：回滑成功（手势）" : @"回滑成功（手势）"); }
+            else      { g_bdsASStatUpGesture++; g_bdsASLastWasDown = NO; BDSASLog(isManualTest ? @"试滑：上滑成功（手势）" : @"上滑成功（手势）"); }
+            if (completion) completion();
+            return;
+        }
+        BOOL fb = BDSASFallbackStepFeed(feed, down);
+        if (!fb) {
+            g_bdsASPhase = BDSASPhaseIdle;
+            g_bdsASStatSkip++;
+            BDSASLog([NSString stringWithFormat:@"%@列表未响应 [%@]", isManualTest ? @"试滑失败：" : @"跳过上滑：", vcName ?: @"?"]);
+            if (completion) completion();
+            return;
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            g_bdsASPhase = BDSASPhaseIdle;
+            if (BDSASFeedMoved(feed, beforeY, beforeIP)) {
+                if (down) { g_bdsASStatDown++; g_bdsASLastWasDown = YES; BDSASLog(isManualTest ? @"试滑：回滑成功（兜底）" : @"回滑成功（兜底）"); }
+                else      { g_bdsASStatUpFallback++; g_bdsASLastWasDown = NO; BDSASLog(isManualTest ? @"试滑：上滑成功（兜底）" : @"上滑成功（兜底）"); }
+            } else {
+                g_bdsASStatSkip++;
+                BDSASLog([NSString stringWithFormat:@"%@兜底未翻页 [%@]", isManualTest ? @"试滑失败：" : @"跳过上滑：", vcName ?: @"?"]);
+            }
+            if (completion) completion();
+        });
+    });
+}
+
+#pragma mark - 四、定时返回（仅二级播放页，返回期间冻结上滑）
+
+static BOOL BDSASTapVideoTab(UIWindow *content) {
+    if (!content) return NO;
+    // 1. 优先找底栏可见「视频」标签（兼容百度 BBATabBarButton 与系统 UITabBar）
+    UIView *videoLabel = BDSASFindBottomTabWithTitle(content, content, @"视频", 0);
+    if (videoLabel) {
+        // 检查是否属于百度 BBATabBarButton 或 UIControl
+        for (UIView *v = videoLabel; v && v != content; v = v.superview) {
+            NSString *cn = NSStringFromClass(v.class);
+            if ([cn containsString:@"BBATabBarButton"] || [v isKindOfClass:UIControl.class]) {
+                if (BDSASSafeSingleTap(v, content)) return YES;
+                break;
+            }
+        }
+        if (BDSASSafeSingleTap(videoLabel, content)) return YES;
+    }
+    // 2. 兜底：查根控制器是否为 TabBarController 且含「视频」Tab
+    NSMutableArray<UIViewController *> *vcs = [NSMutableArray array];
+    BDSASCollectVisibleVCs(content.rootViewController, vcs, 0);
+    for (UIViewController *vc in vcs) {
+        if ([vc isKindOfClass:UITabBarController.class]) {
+            UITabBarController *tb = (UITabBarController *)vc;
+            NSArray<UITabBarItem *> *items = tb.tabBar.items;
+            for (NSUInteger i = 0; i < items.count; i++) {
+                NSString *t = [items[i].title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                if ([t isEqualToString:@"视频"] && i < tb.viewControllers.count) {
+                    tb.selectedIndex = i;
+                    return YES;
+                }
+            }
+        }
+    }
+    return NO;
+}
+
+static void BDSASExecuteTimedBack(BOOL isManualTest, uint64_t gen, void (^completion)(void)) {
+    UIWindow *content = BDSASContentWindow();
+    if (!content) {
+        g_bdsASStatSkip++;
+        BDSASLog(@"跳过返回：无主窗口");
+        if (completion) completion();
+        return;
+    }
+    // 严格只在二级播放页返回；已在底栏根页时直接跳过不退
+    UINavigationController *nav = BDSASActiveSecondaryNav(content);
+    if (!nav) {
+        g_bdsASStatSkip++;
+        BDSASLog(isManualTest ? @"试返回：已在底栏根页（按规则跳过）" : @"跳过返回：已在底栏根页");
+        if (completion) completion();
+        return;
+    }
+
+    // 进入返回互斥态：冻结上滑计时
+    g_bdsASPhase = BDSASPhaseReturning;
+    g_bdsASSwipeDue = 0;
+
+    UIViewController *beforeTop = nav.topViewController;
+    [nav popViewControllerAnimated:YES];
+    BOOL popped = (nav.topViewController != beforeTop);
+    if (!popped) {
+        g_bdsASPhase = BDSASPhaseIdle;
+        g_bdsASStatSkip++;
+        BDSASLog(@"跳过返回：pop 未生效");
+        if (completion) completion();
+        return;
+    }
+
+    g_bdsASStatBack++;
+    BDSASLog(isManualTest ? @"试返回：已退回上一页" : @"定时返回：已退回上一页");
+
+    // 退回后停随机 2.0–4.0 秒；若落在首页（「百度」栏），自动点回「视频」
+    NSTimeInterval stayHome = BDSASRandDelay(2.0, 4.0);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(stayHome * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (!isManualTest && (gen != g_bdsASGen || !g_bdsASRunning)) {
+            g_bdsASPhase = BDSASPhaseIdle;
+            return;
+        }
+        UIWindow *win = BDSASContentWindow();
+        UIScrollView *dummyFeed = nil;
+        NSString *dummyVC = nil;
+        if (win && !BDSASIsOnVideoPage(win, &dummyFeed, &dummyVC)) {
+            if (BDSASTapVideoTab(win)) {
+                BDSASLog(@"返回后已点回「视频」栏");
+            }
+        }
+        // 等 2 秒画面稳定后再恢复空闲与新一轮上滑倒计时
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            g_bdsASPhase = BDSASPhaseIdle;
+            if (!isManualTest && gen == g_bdsASGen && g_bdsASRunning && BDSASMoveOn()) {
+                g_bdsASSwipeDue = NSDate.date.timeIntervalSince1970 + BDSASRandDelay((double)BDSASSwipeMin(), (double)BDSASSwipeMax());
+            }
+            if (completion) completion();
+        });
+    });
+}
+
+#pragma mark - 五、安全白名单弹窗关闭（3 类确认弹窗 + 严格排除词）
+
+static BOOL BDSASHasExcludedWord(NSString *text) {
+    if (!text.length) return NO;
+    static NSArray<NSString *> *badWords;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        badWords = @[@"下载", @"详情", @"查看", @"重播", @"购买", @"支付", @"了解",
+                     @"关注", @"点赞", @"选集", @"分享", @"收藏", @"金币", @"安装",
+                     @"立即体验", @"去看看", @"免费领", @"看广告", @"打开", @"顾问", @"服务"];
+    });
+    for (NSString *w in badWords) {
+        if ([text containsString:w]) return YES;
+    }
+    return NO;
+}
+
+static BOOL BDSASWalkFindText(UIView *v, UIWindow *w, BOOL (^match)(NSString *text, CGRect box), UIView **outView, int depth) {
+    if (!v || !w || depth > 64 || v.hidden || v.alpha < 0.05) return NO;
+    if (BDSASOnScreen(v, w)) {
+        NSString *t = BDSASViewText(v);
+        if (t.length) {
+            CGRect box = [v convertRect:v.bounds toView:w];
+            if (match(t, box)) {
+                if (outView) *outView = v;
+                return YES;
+            }
+        }
+    }
+    for (UIView *sub in v.subviews) {
+        if (BDSASWalkFindText(sub, w, match, outView, depth + 1)) return YES;
+    }
+    return NO;
+}
+
+// 检测是否处于广告倒计时播放中（保护暂停：播放中绝不乱点、绝不滑）
+static BOOL BDSASIsAdCountdownActive(void) {
+    for (UIWindow *w in BDSASVisibleWindows()) {
+        BOOL hasCountdown = BDSASWalkFindText(w, w, ^BOOL(NSString *t, CGRect box) {
+            (void)box;
+            if (t.length > 60) return NO;
+            return [t containsString:@"完成解锁"] || [t containsString:@"秒后可"] || [t containsString:@"秒后获得"];
+        }, NULL, 0);
+        if (hasCountdown) {
+            BOOL hasFinished = BDSASWalkFindText(w, w, ^BOOL(NSString *t, CGRect box) {
+                (void)box;
+                return t.length <= 24 && ([t containsString:@"点击重播"] || [t containsString:@"已解锁付费章节"]);
+            }, NULL, 0);
+            if (!hasFinished) return YES;
+        }
+    }
+    return NO;
+}
+
+// 规则 B：「连续看视频奖励」+「立即领取」（不靠颜色，只认双文字同时在屏）
+static BOOL BDSASTryClaimContinuousVideoReward(void) {
+    for (UIWindow *w in BDSASVisibleWindows()) {
+        BOOL hasTitle = BDSASWalkFindText(w, w, ^BOOL(NSString *t, CGRect box) {
+            (void)box;
+            return t.length <= 24 && [t containsString:@"连续看视频奖励"];
+        }, NULL, 0);
+        if (!hasTitle) continue;
+        UIView *claimBtn = nil;
+        BOOL hasBtn = BDSASWalkFindText(w, w, ^BOOL(NSString *t, CGRect box) {
+            (void)box;
+            return [t isEqualToString:@"立即领取"];
+        }, &claimBtn, 0);
+        if (hasBtn && claimBtn && BDSASSafeSingleTap(claimBtn, w)) {
+            g_bdsASStatPopupClaim++;
+            BDSASLog(@"关闭弹窗：点击「连续看视频奖励·立即领取」");
+            return YES;
+        }
+    }
+    return NO;
+}
+
+// 规则 A 辅助：找明确的广告关闭按钮（白名单类名/文字 + 严格排除词）
+static void BDSASFindAdCloseInView(UIView *v, UIWindow *w, UIView **best, int depth) {
+    if (!v || !w || depth > 64 || v.hidden || v.alpha < 0.05) return;
+    if (BDSASOnScreen(v, w)) {
+        NSString *t = BDSASViewText(v) ?: @"";
+        NSString *cn = NSStringFromClass(v.class);
+        if (!BDSASHasExcludedWord(t)) {
+            BOOL byClass = [cn containsString:@"AdCloseButton"] || [cn containsString:@"CommonAdClose"];
+            BOOL byWord = ([t isEqualToString:@"关闭"] || [t isEqualToString:@"×"] ||
+                           [t isEqualToString:@"✕"] || [t isEqualToString:@"✖"] ||
+                           [t caseInsensitiveCompare:@"x"] == NSOrderedSame);
+            if (byClass || byWord) {
+                CGRect box = [v convertRect:v.bounds toView:w];
+                CGFloat maxSide = byClass ? 100.0 : 68.0;
+                if (box.size.width >= 12 && box.size.width <= maxSide &&
+                    box.size.height >= 12 && box.size.height <= maxSide) {
+                    if (!*best) {
+                        *best = v;
+                    } else {
+                        CGRect ob = [*best convertRect:(*best).bounds toView:w];
+                        if (box.size.width * box.size.height < ob.size.width * ob.size.height) *best = v;
+                    }
+                }
+            }
+        }
+    }
+    for (UIView *sub in v.subviews) BDSASFindAdCloseInView(sub, w, best, depth + 1);
+}
+
+// 规则 A：播完的广告弹窗
+static BOOL BDSASTryCloseFinishedAd(void) {
+    BOOL adPresent = NO;
+    BOOL adFinished = NO;
+    UIView *closeTarget = nil;
+    UIWindow *closeWin = nil;
+
+    for (UIWindow *w in BDSASVisibleWindows()) {
+        CGSize scr = w.bounds.size;
+        if (!adPresent) {
+            adPresent = BDSASWalkFindText(w, w, ^BOOL(NSString *t, CGRect box) {
+                if (t.length > 14) return NO;
+                if ([t isEqualToString:@"广告"] && CGRectGetMinY(box) < scr.height * 0.28) return YES;
+                return [t containsString:@"点击重播"] || [t containsString:@"立即下载"] || [t containsString:@"查看详情"];
+            }, NULL, 0);
+        }
+        if (!adFinished) {
+            adFinished = BDSASWalkFindText(w, w, ^BOOL(NSString *t, CGRect box) {
+                (void)box;
+                return t.length <= 24 && ([t containsString:@"点击重播"] || [t containsString:@"已解锁付费章节"]);
+            }, NULL, 0);
+        }
+        if (!closeTarget) {
+            UIView *cand = nil;
+            BDSASFindAdCloseInView(w, w, &cand, 0);
+            if (cand) { closeTarget = cand; closeWin = w; }
+        }
+    }
+
+    if (!adPresent) {
+        g_bdsASAdSeenPrevTick = NO;
+        return NO;
+    }
+    BOOL wasSeen = g_bdsASAdSeenPrevTick;
+    g_bdsASAdSeenPrevTick = YES;
+    // 未明确看到结束态时，至少确认稳定存在 2 秒再关，防止误关闪现条幅
+    if (!adFinished && !wasSeen) return NO;
+    if (!closeTarget || !closeWin) return NO;
+
+    // 最终点击前再校验落点文字不含高危排除词
+    CGRect box = [closeTarget convertRect:closeTarget.bounds toView:closeWin];
+    UIView *hit = [closeWin hitTest:CGPointMake(CGRectGetMidX(box), CGRectGetMidY(box)) withEvent:nil] ?: closeTarget;
+    if (BDSASHasExcludedWord(BDSASViewText(hit) ?: @"")) return NO;
+
+    if (BDSASSafeSingleTap(closeTarget, closeWin)) {
+        g_bdsASStatPopupAd++;
+        g_bdsASAdSeenPrevTick = NO;
+        BDSASLog(@"关闭弹窗：关闭播完广告");
+        return YES;
+    }
+    return NO;
+}
+
+// 规则 C：「已解锁付费章节」无 × 时依次点右上角倒三角 / 左下角返回 / 系统 pop
+static BOOL BDSASTryCloseUnlockedChapter(void) {
+    UIView *titleView = nil;
+    UIWindow *host = nil;
+    for (UIWindow *w in BDSASVisibleWindows()) {
+        if (BDSASWalkFindText(w, w, ^BOOL(NSString *t, CGRect box) {
+            (void)box;
+            return t.length <= 36 && [t containsString:@"已解锁付费章节"];
+        }, &titleView, 0)) {
+            host = w;
+            break;
+        }
+    }
+    if (!titleView || !host) return NO;
+    UIView *existingClose = nil;
+    BDSASFindAdCloseInView(host, host, &existingClose, 0);
+    if (existingClose) return NO; // 有 × 时优先走规则 A
+
+    CGRect tBox = [titleView convertRect:titleView.bounds toView:host];
+    // 1) 同行右侧顶部小倒三角
+    __block UIView *chevron = nil;
+    __block CGFloat bestX = -1;
+    UIView *parent = titleView.superview;
+    for (int lvl = 0; lvl < 5 && parent && !chevron; lvl++, parent = parent.superview) {
+        for (UIView *sub in parent.subviews) {
+            if (sub == titleView || !BDSASOnScreen(sub, host)) continue;
+            NSString *t = BDSASViewText(sub) ?: @"";
+            if (BDSASHasExcludedWord(t) || [t containsString:@"已解锁"]) continue;
+            CGRect b = [sub convertRect:sub.bounds toView:host];
+            if (b.size.width >= 12 && b.size.width <= 56 &&
+                b.size.height >= 12 && b.size.height <= 56 &&
+                fabs(CGRectGetMidY(b) - CGRectGetMidY(tBox)) <= 28 &&
+                CGRectGetMidX(b) > CGRectGetMaxX(tBox) + 6 &&
+                CGRectGetMidY(b) < host.bounds.size.height * 0.22 &&
+                CGRectGetMidX(b) > bestX) {
+                bestX = CGRectGetMidX(b);
+                chevron = sub;
+            }
+        }
+    }
+    if (chevron && BDSASSafeSingleTap(chevron, host)) {
+        g_bdsASStatPopupUnlock++;
+        BDSASLog(@"关闭弹窗：已解锁付费章节（倒三角）");
+        return YES;
+    }
+
+    // 2) 左下角返回按钮
+    UIView *backBtn = nil;
+    BDSASWalkFindText(host, host, ^BOOL(NSString *t, CGRect box) {
+        if (BDSASHasExcludedWord(t)) return NO;
+        BOOL isBackWord = [t isEqualToString:@"返回"] || [t isEqualToString:@"<"] || [t isEqualToString:@"‹"];
+        return isBackWord && CGRectGetMidX(box) < host.bounds.size.width * 0.25 &&
+               CGRectGetMidY(box) > host.bounds.size.height * 0.65 &&
+               box.size.width <= 64 && box.size.height <= 64;
+    }, &backBtn, 0);
+    if (backBtn && BDSASSafeSingleTap(backBtn, host)) {
+        g_bdsASStatPopupUnlock++;
+        BDSASLog(@"关闭弹窗：已解锁付费章节（左下返回）");
+        return YES;
+    }
+
+    // 3) 系统 pop 兜底
+    UINavigationController *nav = BDSASActiveSecondaryNav(host);
+    if (nav) {
+        [nav popViewControllerAnimated:YES];
+        g_bdsASStatPopupUnlock++;
+        BDSASLog(@"关闭弹窗：已解锁付费章节（系统返回）");
+        return YES;
+    }
+    return NO;
+}
+
+#pragma mark - 六、单线程互斥主调度循环（4 级优先级）
+
+static void BDSASScheduleTick(uint64_t gen);
+
+static void BDSASTickOnce(uint64_t gen) {
+    if (gen != g_bdsASGen || !g_bdsASRunning) return;
+
+    // 正在执行滑动 / 返回 / 关弹窗时严格互斥，直接等下次巡检
+    if (g_bdsASPhase != BDSASPhaseIdle) {
+        BDSASScheduleTick(gen);
+        return;
+    }
+
+    // ① 保护暂停（最高优先级）
+    UIWindow *content = BDSASContentWindow();
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive ||
+        BDSASPanelOpen() || BDSASKeyboardVisible() || !content || BDSASHasSystemAlert(content)) {
+        BDSASScheduleTick(gen);
+        return;
+    }
+
+    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+
+    // 广告倒计时播放中：全面暂停滑动与返回，绝不乱点
+    if (BDSASIsAdCountdownActive()) {
+        if (!g_bdsASAdCountdownNoted) {
+            g_bdsASAdCountdownNoted = YES;
+            BDSASLog(@"广告倒计时中，暂停滑动与返回");
+        }
+        BDSASScheduleTick(gen);
+        return;
+    }
+    g_bdsASAdCountdownNoted = NO;
+
+    // ② 关闭弹窗（第二优先级，带 2.5s 画面冷却）
+    if (BDSASPopupOn() && now >= g_bdsASPopupCoolUntil) {
+        BOOL closed = BDSASTryClaimContinuousVideoReward() ||
+                      BDSASTryCloseFinishedAd() ||
+                      BDSASTryCloseUnlockedChapter();
+        if (closed) {
+            g_bdsASPhase = BDSASPhaseClosingPopup;
+            g_bdsASPopupCoolUntil = now + 3.0;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                if (gen == g_bdsASGen) g_bdsASPhase = BDSASPhaseIdle;
+            });
+            BDSASScheduleTick(gen);
+            return;
+        }
+    }
+
+    // ③ 定时返回（第三优先级：仅二级播放页，期间冻结滑动）
+    if (BDSASBackOn() && g_bdsASBackDue > 0 && now >= g_bdsASBackDue) {
+        g_bdsASBackDue = now + BDSASRandDelay((double)BDSASBackMin(), (double)BDSASBackMax());
+        BDSASExecuteTimedBack(NO, gen, nil);
+        BDSASScheduleTick(gen);
+        return;
+    }
+
+    // ④ 定时上下滑（第四优先级：仅视频播放页）
+    if (BDSASMoveOn() && g_bdsASSwipeDue > 0 && now >= g_bdsASSwipeDue) {
+        BOOL wantDown = BDSASDownOn() && !g_bdsASLastWasDown &&
+                        ((NSInteger)arc4random_uniform(100) < BDSASDownPct());
+        g_bdsASSwipeDue = now + BDSASRandDelay((double)BDSASSwipeMin(), (double)BDSASSwipeMax());
+        BDSASExecuteSwipe(wantDown, NO, gen, nil);
+        BDSASScheduleTick(gen);
+        return;
+    }
+
+    BDSASScheduleTick(gen);
+}
+
+static void BDSASScheduleTick(uint64_t gen) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        BDSASTickOnce(gen);
+    });
+}
+
+// 公共启停与参数刷新 API
+static BOOL BDSAutoSwipeIsRunning(void) { return g_bdsASRunning; }
+
+static void BDSAutoSwipeRescheduleTimers(void) {
+    if (!g_bdsASRunning) return;
+    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+    g_bdsASSwipeDue = BDSASMoveOn() ? (now + BDSASRandDelay((double)BDSASSwipeMin(), (double)BDSASSwipeMax())) : 0;
+    g_bdsASBackDue  = BDSASBackOn() ? (now + BDSASRandDelay((double)BDSASBackMin(),  (double)BDSASBackMax()))  : 0;
+}
+
+static void BDSAutoSwipeSetRunning(BOOL running) {
+    g_bdsASRunning = running;
+    g_bdsASGen++;
+    g_bdsASPhase = BDSASPhaseIdle;
+    g_bdsASAdCountdownNoted = NO;
+    g_bdsASAdSeenPrevTick = NO;
+    if (!running) {
+        g_bdsASSwipeDue = 0;
+        g_bdsASBackDue = 0;
+        BDSASLog(@"已停止自动上滑");
+        BDSASNotifyChanged();
+        return;
+    }
+    BDSASLog([NSString stringWithFormat:@"已启动（滑:%@ %ld–%lds · 退:%@ %ld–%lds · 弹窗:%@）",
+              BDSASMoveOn() ? @"开" : @"关", (long)BDSASSwipeMin(), (long)BDSASSwipeMax(),
+              BDSASBackOn() ? @"开" : @"关", (long)BDSASBackMin(),  (long)BDSASBackMax(),
+              BDSASPopupOn() ? @"开" : @"关"]);
+    BDSAutoSwipeRescheduleTimers();
+    BDSASScheduleTick(g_bdsASGen);
+    BDSASNotifyChanged();
+}
+
+static void BDSAutoSwipeTestSwipeOnce(void) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (g_bdsASPhase != BDSASPhaseIdle) return;
+        BDSASExecuteSwipe(NO, YES, g_bdsASGen, nil);
+    });
+}
+
+static void BDSAutoSwipeTestBackOnce(void) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (g_bdsASPhase != BDSASPhaseIdle) return;
+        BDSASExecuteTimedBack(YES, g_bdsASGen, nil);
+    });
+}
+
+static NSString *BDSAutoSwipeStatusSummary(void) {
+    UIWindow *content = BDSASContentWindow();
+    UIScrollView *feed = nil;
+    NSString *vcName = @"无页面";
+    BOOL onVideo = content ? BDSASIsOnVideoPage(content, &feed, &vcName) : NO;
+    BOOL hasSecondary = content && (BDSASActiveSecondaryNav(content) != nil);
+    return [NSString stringWithFormat:
+        @"状态：%@ · 当前页：%@（%@｜%@）\n"
+         "上滑：手势 %llu / 兜底 %llu · 回滑 %llu · 返回 %llu\n"
+         "关弹窗：广告 %llu / 领取 %llu / 解锁 %llu · 跳过 %llu",
+        BDSASPhaseName(g_bdsASPhase),
+        vcName ?: @"未知",
+        onVideo ? @"视频页✓" : @"非视频页",
+        hasSecondary ? @"二级页可退" : @"底栏根页",
+        (unsigned long long)g_bdsASStatUpGesture,
+        (unsigned long long)g_bdsASStatUpFallback,
+        (unsigned long long)g_bdsASStatDown,
+        (unsigned long long)g_bdsASStatBack,
+        (unsigned long long)g_bdsASStatPopupAd,
+        (unsigned long long)g_bdsASStatPopupClaim,
+        (unsigned long long)g_bdsASStatPopupUnlock,
+        (unsigned long long)g_bdsASStatSkip];
+}
+
+static NSString *BDSAutoSwipeRecentLogsText(void) {
+    if (!g_bdsASLogs.count) return @"暂无运行记录";
+    NSUInteger start = g_bdsASLogs.count > 8 ? (g_bdsASLogs.count - 8) : 0;
+    NSArray<NSString *> *tail = [g_bdsASLogs subarrayWithRange:NSMakeRange(start, g_bdsASLogs.count - start)];
+    return [tail componentsJoinedByString:@"\n"];
+}
+
+#pragma mark - 七、左侧固定「开/停」悬浮球（红底白边「开」/ 绿底白边「停」，永不缩边）
+
+static const void *BDSASDockButtonKey = &BDSASDockButtonKey;
+static const CGFloat kBDSASDockSize = 42.0;
+
+@interface BDSASDockController : NSObject
++ (instancetype)shared;
+- (void)attachOrRefresh;
+- (void)refreshAppearance;
+@end
+
+@implementation BDSASDockController
+
++ (instancetype)shared {
+    static BDSASDockController *inst;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ inst = [BDSASDockController new]; });
+    return inst;
+}
+
+- (void)applyStyleToButton:(UIButton *)btn {
+    if (!btn) return;
+    BOOL running = BDSAutoSwipeIsRunning();
+    // 未运行：红底白边「开」；运行中：绿底白边「停」（与用户截图一致）
+    btn.backgroundColor = running
+        ? [UIColor colorWithRed:0.14 green:0.82 blue:0.33 alpha:0.95]
+        : [UIColor colorWithRed:0.80 green:0.08 blue:0.16 alpha:0.95];
+    [btn setTitle:(running ? @"停" : @"开") forState:UIControlStateNormal];
+    btn.hidden = !BDSASDockOn();
+}
+
+- (void)refreshAppearance {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIWindow *overlay = BDSFloatingOverlayWindow();
+        if (!overlay) return;
+        UIButton *btn = objc_getAssociatedObject(overlay, BDSASDockButtonKey);
+        if (btn) [self applyStyleToButton:btn];
+    });
+}
+
+- (void)attachOrRefresh {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIWindow *overlay = BDSFloatingOverlayWindow();
+        if (!overlay) return;
+        UIView *container = overlay.rootViewController.view;
+        UIButton *btn = objc_getAssociatedObject(overlay, BDSASDockButtonKey);
+        if (!btn) {
+            CGFloat ch = CGRectGetHeight(overlay.bounds);
+            CGFloat cy = ch * ((CGFloat)cfgInt(@"autoSwipeDockYPermille", 600) / 1000.0);
+            cy = MIN(MAX(cy, kBDSASDockSize / 2.0 + 54.0), ch - kBDSASDockSize / 2.0 - 74.0);
+            btn = [UIButton buttonWithType:UIButtonTypeSystem];
+            btn.frame = CGRectMake(6.0, cy - kBDSASDockSize / 2.0, kBDSASDockSize, kBDSASDockSize);
+            btn.autoresizingMask = UIViewAutoresizingFlexibleRightMargin |
+                                   UIViewAutoresizingFlexibleTopMargin |
+                                   UIViewAutoresizingFlexibleBottomMargin;
+            btn.layer.cornerRadius = kBDSASDockSize / 2.0;
+            btn.layer.borderWidth = 2.0;
+            btn.layer.borderColor = UIColor.whiteColor.CGColor;
+            btn.layer.shadowColor = UIColor.blackColor.CGColor;
+            btn.layer.shadowOpacity = 0.25;
+            btn.layer.shadowRadius = 4.0;
+            btn.layer.shadowOffset = CGSizeMake(0, 2);
+            btn.accessibilityLabel = @"自动上滑开关";
+            [btn setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+            btn.titleLabel.font = [UIFont boldSystemFontOfSize:17.0];
+            [btn addTarget:self action:@selector(dockTapped:) forControlEvents:UIControlEventTouchUpInside];
+
+            UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(dockPanned:)];
+            [btn addGestureRecognizer:pan];
+
+            UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(dockLongPressed:)];
+            lp.minimumPressDuration = 0.45;
+            [btn addGestureRecognizer:lp];
+
+            [container addSubview:btn];
+            objc_setAssociatedObject(overlay, BDSASDockButtonKey, btn, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        [self applyStyleToButton:btn];
+        [container bringSubviewToFront:btn];
+    });
+}
+
+- (void)dockTapped:(UIButton *)btn {
+    BDSAutoSwipeSetRunning(!BDSAutoSwipeIsRunning());
+    [self applyStyleToButton:btn];
+    [UIView animateWithDuration:0.10 animations:^{
+        btn.transform = CGAffineTransformMakeScale(0.90, 0.90);
+    } completion:^(BOOL finished) {
+        (void)finished;
+        [UIView animateWithDuration:0.12 animations:^{
+            btn.transform = CGAffineTransformIdentity;
+        }];
+    }];
+}
+
+- (void)dockLongPressed:(UILongPressGestureRecognizer *)lp {
+    if (lp.state != UIGestureRecognizerStateBegan) return;
+    if (g_bdsASOnOpenParams) g_bdsASOnOpenParams();
+}
+
+- (void)dockPanned:(UIPanGestureRecognizer *)pan {
+    UIButton *btn = (UIButton *)pan.view;
+    UIView *container = btn.superview;
+    if (!btn || !container) return;
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        [pan setTranslation:CGPointZero inView:container];
+        return;
+    }
+    CGPoint tr = [pan translationInView:container];
+    CGFloat half = kBDSASDockSize / 2.0;
+    CGFloat ch = CGRectGetHeight(container.bounds);
+    CGFloat ny = MIN(MAX(btn.center.y + tr.y, half + 54.0), ch - half - 74.0);
+    btn.center = CGPointMake(6.0 + half, ny);
+    [pan setTranslation:CGPointZero inView:container];
+    if (pan.state == UIGestureRecognizerStateEnded ||
+        pan.state == UIGestureRecognizerStateCancelled ||
+        pan.state == UIGestureRecognizerStateFailed) {
+        NSInteger permille = (NSInteger)(((ny / MAX(ch, 1.0)) * 1000.0) + 0.5);
+        saveConfigValues(@{@"autoSwipeDockYPermille": @(permille)});
+    }
+}
+
+@end
+
+#endif

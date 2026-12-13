@@ -13,6 +13,7 @@
 //    五、王级定向选择页（BDSTargetedPage）
 //    六、神级 CUID 子项页（BDSCuidPage）
 //    七、六级可视化诊断自检页（BDSSelfTestPage，仅插件 M）
+//    八、辅助工具：视频页自动上滑参数页（BDSSwipeParamsPage，仅插件 M）
 // ============================================================================
 
 #pragma mark - 一、公共配色与六级徽章样式
@@ -122,6 +123,7 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
 @property(nonatomic,copy) NSString *summaryRest;
 @property(nonatomic,copy) NSString *tierSummary;
 @property(nonatomic,copy) NSString *udidText;
+@property(nonatomic,assign) BOOL swipeOn;
 @property(nonatomic,copy) NSDictionary *(^configurationProvider)(void);
 @property(nonatomic,copy) void (^refreshHeaderData)(void);
 @property(nonatomic,copy) void (^runAllRandom)(void);
@@ -129,6 +131,8 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
 @property(nonatomic,copy) void (^openSelfTest)(void);
 @property(nonatomic,copy) void (^restoreSafe)(void);
 @property(nonatomic,copy) void (^captureScreen)(void);
+@property(nonatomic,copy) void (^toggleSwipe)(void);
+@property(nonatomic,copy) void (^openSwipeParams)(void);
 - (void)rebuildTableHeader;
 @end
 
@@ -181,7 +185,9 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
     if (width < 200) width = 360;
     CGFloat cardInset = 16.0;
     CGFloat cardWidth = MAX(200, width - cardInset * 2.0);
-    CGFloat rightAreaW = self.captureScreen ? 68.0 : 0.0;
+    CGFloat btnW = 54.0, btnGap = 6.0;
+    BOOL hasSwipeControls = (self.toggleSwipe != nil || self.openSwipeParams != nil);
+    CGFloat rightAreaW = hasSwipeControls ? (btnW * 2.0 + btnGap) : (self.captureScreen ? 68.0 : 0.0);
     CGFloat textWidth = MAX(100, cardWidth - 28.0 - (rightAreaW > 0 ? rightAreaW + 10.0 : 0.0));
 
     UIFont *leadFont = [UIFont boldSystemFontOfSize:15];
@@ -190,7 +196,8 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
 
     CGFloat leadH = [self bdsTextHeight:self.summaryLead width:textWidth font:leadFont];
     CGFloat restH = [self bdsTextHeight:self.summaryRest width:textWidth font:restFont];
-    CGFloat topBlockH = MAX(leadH + 4 + restH, 44.0);
+    CGFloat minRightH = hasSwipeControls ? (self.captureScreen ? 74.0 : 38.0) : 44.0;
+    CGFloat topBlockH = MAX(leadH + 4 + restH, minRightH);
     CGFloat tierH = [self bdsTextHeight:self.tierSummary width:cardWidth - 28.0 font:tierFont];
     CGFloat cardH = 14 + topBlockH + 10 + 1 + 8 + tierH + 12;
 
@@ -214,8 +221,46 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
     rest.text = self.summaryRest;
     [card addSubview:rest];
 
-    if (self.captureScreen) {
-        CGFloat rightX = cardWidth - 14 - rightAreaW;
+    CGFloat rightX = cardWidth - 14 - rightAreaW;
+    if (hasSwipeControls) {
+        // 右上角按钮：左「参数」、右「上滑」，下方「截屏」（按用户指定顺序）
+        UIButton *params = [UIButton buttonWithType:UIButtonTypeSystem];
+        params.frame = CGRectMake(rightX, 12, btnW, 34);
+        params.backgroundColor = [UIColor colorWithRed:0.08 green:0.38 blue:0.84 alpha:1];
+        params.layer.cornerRadius = 8;
+        params.layer.masksToBounds = YES;
+        params.titleLabel.font = [UIFont boldSystemFontOfSize:14];
+        [params setTitle:@"参数" forState:UIControlStateNormal];
+        [params setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        [params addTarget:self action:@selector(paramsTapped) forControlEvents:UIControlEventTouchUpInside];
+        [card addSubview:params];
+
+        UIButton *swipe = [UIButton buttonWithType:UIButtonTypeSystem];
+        swipe.frame = CGRectMake(rightX + btnW + btnGap, 12, btnW, 34);
+        swipe.backgroundColor = self.swipeOn
+            ? [UIColor colorWithRed:0.14 green:0.75 blue:0.34 alpha:1]
+            : [UIColor colorWithWhite:0.58 alpha:1];
+        swipe.layer.cornerRadius = 8;
+        swipe.layer.masksToBounds = YES;
+        swipe.titleLabel.font = [UIFont boldSystemFontOfSize:14];
+        [swipe setTitle:@"上滑" forState:UIControlStateNormal];
+        [swipe setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        [swipe addTarget:self action:@selector(swipeTapped) forControlEvents:UIControlEventTouchUpInside];
+        [card addSubview:swipe];
+
+        if (self.captureScreen) {
+            UIButton *shot = [UIButton buttonWithType:UIButtonTypeSystem];
+            shot.frame = CGRectMake(rightX, 12 + 34 + 6, rightAreaW, 32);
+            shot.backgroundColor = [UIColor colorWithRed:0.08 green:0.38 blue:0.84 alpha:1];
+            shot.layer.cornerRadius = 8;
+            shot.layer.masksToBounds = YES;
+            shot.titleLabel.font = [UIFont boldSystemFontOfSize:14];
+            [shot setTitle:@"截屏" forState:UIControlStateNormal];
+            [shot setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+            [shot addTarget:self action:@selector(captureScreenTapped) forControlEvents:UIControlEventTouchUpInside];
+            [card addSubview:shot];
+        }
+    } else if (self.captureScreen) {
         UIButton *shot = [UIButton buttonWithType:UIButtonTypeSystem];
         shot.frame = CGRectMake(rightX, 14 + (topBlockH - 34.0) / 2.0, rightAreaW, 34);
         shot.backgroundColor = [UIColor colorWithRed:0.08 green:0.38 blue:0.84 alpha:1];
@@ -299,6 +344,8 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
 }
 
 - (void)captureScreenTapped { if (self.captureScreen) self.captureScreen(); }
+- (void)paramsTapped { if (self.openSwipeParams) self.openSwipeParams(); }
+- (void)swipeTapped { if (self.toggleSwipe) self.toggleSwipe(); }
 - (void)selfTestTapped { if (self.openSelfTest) self.openSelfTest(); }
 - (void)restoreSafeTapped { if (self.restoreSafe) self.restoreSafe(); }
 - (void)allRandomTapped { if (self.runAllRandom) self.runAllRandom(); }
@@ -931,5 +978,316 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
     ]];
     return cell;
 }
+@end
+
+#pragma mark - 八、辅助工具：视频页自动上滑参数页（BDSSwipeParamsPage，仅插件 M）
+
+@interface BDSSwipeParamsPage : UITableViewController <UITextFieldDelegate>
+@property(nonatomic,assign) BOOL moveOn;
+@property(nonatomic,assign) NSInteger swipeMin;
+@property(nonatomic,assign) NSInteger swipeMax;
+@property(nonatomic,assign) BOOL downOn;
+@property(nonatomic,assign) NSInteger downPct;
+@property(nonatomic,assign) BOOL backOn;
+@property(nonatomic,assign) NSInteger backMin;
+@property(nonatomic,assign) NSInteger backMax;
+@property(nonatomic,assign) BOOL popupOn;
+@property(nonatomic,assign) BOOL dockOn;
+@property(nonatomic,copy) void (^saveConfig)(NSDictionary *changes);
+@property(nonatomic,copy) void (^testSwipeOnce)(void);
+@property(nonatomic,copy) void (^testBackOnce)(void);
+@property(nonatomic,copy) void (^clearLogs)(void);
+@property(nonatomic,copy) NSString *(^statusProvider)(void);
+@property(nonatomic,copy) NSString *(^logsProvider)(void);
+@property(nonatomic,assign) BOOL presentedModally;
+@end
+
+@implementation BDSSwipeParamsPage
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"自动上滑参数";
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 52;
+    self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    if (self.presentedModally) {
+        self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"完成"
+                                                                                  style:UIBarButtonItemStyleDone
+                                                                                 target:self
+                                                                                 action:@selector(closeModal)];
+    }
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self.tableView reloadData];
+}
+
+- (void)closeModal {
+    [self.view endEditing:YES];
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)doneKeyboard {
+    [self.view endEditing:YES];
+}
+
+- (UIToolbar *)bdsKeyboardToolbar {
+    UIToolbar *bar = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, 320, 40)];
+    UIBarButtonItem *flex = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
+    UIBarButtonItem *done = [[UIBarButtonItem alloc] initWithTitle:@"完成并保存" style:UIBarButtonItemStyleDone target:self action:@selector(doneKeyboard)];
+    bar.items = @[flex, done];
+    return bar;
+}
+
+- (UITextField *)bdsSecField:(NSInteger)val tag:(NSInteger)tag {
+    UITextField *f = [[UITextField alloc] initWithFrame:CGRectMake(0, 0, 58, 30)];
+    f.text = [NSString stringWithFormat:@"%ld", (long)val];
+    f.tag = tag;
+    f.delegate = self;
+    f.keyboardType = UIKeyboardTypeNumberPad;
+    f.textAlignment = NSTextAlignmentCenter;
+    f.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightMedium];
+    f.backgroundColor = UIColor.tertiarySystemFillColor;
+    f.layer.cornerRadius = 7;
+    f.clipsToBounds = YES;
+    f.inputAccessoryView = [self bdsKeyboardToolbar];
+    return f;
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if (section == 0) return 4; // 上下滑开关 / 间隔 / 偶发回滑 / 回滑概率
+    if (section == 1) return 2; // 定时返回开关 / 间隔
+    if (section == 2) return 2; // 关闭弹窗开关 / 左侧悬浮球开关
+    return 3;                   // 试滑试返回 / 实时状态 / 最近日志+清空
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    if (section == 0) return @"一、视频页上下滑（拟人手势）";
+    if (section == 1) return @"二、定时返回（仅二级播放页）";
+    if (section == 2) return @"三、关闭弹窗与悬浮球";
+    return @"四、当场验收与运行日志";
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (section == 0) return @"冷重启极速后总开关默认关，但此处全部参数自动记住；点一次「上滑」或左侧红球「开」立刻按配置开跑。";
+    if (section == 1) return @"只在二级播放页执行返回（已在底栏「视频」根页时直接跳过）；退回首页停 2–4 秒后自动点回「视频」，返回期间自动暂停滑动。";
+    if (section == 2) return @"仅处理播完的广告、连续看视频「立即领取」与已解锁付费章节；广告倒计时播放中自动暂停，严格避开下载/详情/购买类按钮。长按左侧「开/停」球可直接打开本页。";
+    return nil;
+}
+
+- (UITableViewCell *)bdsSwitchCellWithTitle:(NSString *)title on:(BOOL)on tag:(NSInteger)tag {
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    cell.textLabel.text = title;
+    cell.textLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+    UISwitch *sw = [[UISwitch alloc] init];
+    sw.on = on;
+    sw.tag = tag;
+    [sw addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
+    cell.accessoryView = sw;
+    return cell;
+}
+
+- (UITableViewCell *)bdsRangeCellWithTitle:(NSString *)title lo:(NSInteger)lo hi:(NSInteger)hi loTag:(NSInteger)loTag hiTag:(NSInteger)hiTag {
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    UILabel *lbl = [[UILabel alloc] init];
+    lbl.translatesAutoresizingMaskIntoConstraints = NO;
+    lbl.text = title;
+    lbl.font = [UIFont systemFontOfSize:15];
+
+    UITextField *fLo = [self bdsSecField:lo tag:loTag];
+    UITextField *fHi = [self bdsSecField:hi tag:hiTag];
+    UILabel *dash = [[UILabel alloc] init];
+    dash.text = @"–";
+    dash.textColor = UIColor.secondaryLabelColor;
+    UILabel *unit = [[UILabel alloc] init];
+    unit.text = @"秒";
+    unit.font = [UIFont systemFontOfSize:14];
+    unit.textColor = UIColor.secondaryLabelColor;
+
+    for (UIView *v in @[lbl, fLo, dash, fHi, unit]) {
+        v.translatesAutoresizingMaskIntoConstraints = NO;
+        [cell.contentView addSubview:v];
+    }
+    [NSLayoutConstraint activateConstraints:@[
+        [lbl.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
+        [lbl.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+        [unit.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
+        [unit.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+        [fHi.trailingAnchor constraintEqualToAnchor:unit.leadingAnchor constant:-6],
+        [fHi.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+        [fHi.widthAnchor constraintEqualToConstant:60],
+        [fHi.heightAnchor constraintEqualToConstant:30],
+        [dash.trailingAnchor constraintEqualToAnchor:fHi.leadingAnchor constant:-6],
+        [dash.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+        [fLo.trailingAnchor constraintEqualToAnchor:dash.leadingAnchor constant:-6],
+        [fLo.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+        [fLo.widthAnchor constraintEqualToConstant:60],
+        [fLo.heightAnchor constraintEqualToConstant:30],
+        [fLo.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:9],
+        [fLo.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-9],
+    ]];
+    return cell;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section == 0) {
+        if (indexPath.row == 0) return [self bdsSwitchCellWithTitle:@"自动上下滑" on:self.moveOn tag:10];
+        if (indexPath.row == 1) return [self bdsRangeCellWithTitle:@"上滑间隔" lo:self.swipeMin hi:self.swipeMax loTag:1 hiTag:2];
+        if (indexPath.row == 2) return [self bdsSwitchCellWithTitle:@"偶发回滑（看上一条）" on:self.downOn tag:11];
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.textLabel.text = @"回滑概率";
+        cell.textLabel.font = [UIFont systemFontOfSize:15];
+        UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[@"5%", @"10%"]];
+        seg.selectedSegmentIndex = (self.downPct == 10) ? 1 : 0;
+        [seg addTarget:self action:@selector(downPctChanged:) forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = seg;
+        return cell;
+    }
+    if (indexPath.section == 1) {
+        if (indexPath.row == 0) return [self bdsSwitchCellWithTitle:@"定时返回" on:self.backOn tag:12];
+        return [self bdsRangeCellWithTitle:@"返回间隔" lo:self.backMin hi:self.backMax loTag:3 hiTag:4];
+    }
+    if (indexPath.section == 2) {
+        if (indexPath.row == 0) return [self bdsSwitchCellWithTitle:@"自动关闭弹窗" on:self.popupOn tag:13];
+        return [self bdsSwitchCellWithTitle:@"显示左侧固定「开/停」球" on:self.dockOn tag:14];
+    }
+    // Section 3：验收与日志
+    if (indexPath.row == 0) {
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        UIButton *b1 = [UIButton buttonWithType:UIButtonTypeSystem];
+        b1.translatesAutoresizingMaskIntoConstraints = NO;
+        b1.backgroundColor = [UIColor colorWithRed:0.08 green:0.46 blue:0.90 alpha:1];
+        b1.layer.cornerRadius = 9;
+        b1.titleLabel.font = [UIFont boldSystemFontOfSize:14];
+        [b1 setTitle:@"立即试滑 1 次" forState:UIControlStateNormal];
+        [b1 setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        [b1 addTarget:self action:@selector(testSwipeTapped) forControlEvents:UIControlEventTouchUpInside];
+
+        UIButton *b2 = [UIButton buttonWithType:UIButtonTypeSystem];
+        b2.translatesAutoresizingMaskIntoConstraints = NO;
+        b2.backgroundColor = [UIColor colorWithRed:0.90 green:0.46 blue:0.06 alpha:1];
+        b2.layer.cornerRadius = 9;
+        b2.titleLabel.font = [UIFont boldSystemFontOfSize:14];
+        [b2 setTitle:@"立即试返回 1 次" forState:UIControlStateNormal];
+        [b2 setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        [b2 addTarget:self action:@selector(testBackTapped) forControlEvents:UIControlEventTouchUpInside];
+
+        [cell.contentView addSubview:b1];
+        [cell.contentView addSubview:b2];
+        [NSLayoutConstraint activateConstraints:@[
+            [b1.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:12],
+            [b1.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:10],
+            [b1.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-10],
+            [b1.heightAnchor constraintEqualToConstant:38],
+            [b2.leadingAnchor constraintEqualToAnchor:b1.trailingAnchor constant:10],
+            [b2.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-12],
+            [b2.topAnchor constraintEqualToAnchor:b1.topAnchor],
+            [b2.bottomAnchor constraintEqualToAnchor:b1.bottomAnchor],
+            [b2.widthAnchor constraintEqualToAnchor:b1.widthAnchor],
+        ]];
+        return cell;
+    }
+    if (indexPath.row == 1) {
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.textLabel.numberOfLines = 0;
+        cell.textLabel.font = [UIFont systemFontOfSize:12];
+        cell.textLabel.textColor = UIColor.secondaryLabelColor;
+        cell.textLabel.text = self.statusProvider ? self.statusProvider() : @"";
+        return cell;
+    }
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+    cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+    cell.textLabel.text = @"最近运行日志（点此刷新 / 长按清空）";
+    cell.textLabel.font = [UIFont boldSystemFontOfSize:13];
+    cell.detailTextLabel.numberOfLines = 0;
+    cell.detailTextLabel.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightRegular];
+    cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+    cell.detailTextLabel.text = self.logsProvider ? self.logsProvider() : @"暂无运行记录";
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 3 && indexPath.row == 2) {
+        UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"运行日志"
+                                                                       message:nil
+                                                                preferredStyle:UIAlertControllerStyleActionSheet];
+        [sheet addAction:[UIAlertAction actionWithTitle:@"刷新状态与日志" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            (void)a;
+            [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:3] withRowAnimation:UITableViewRowAnimationNone];
+        }]];
+        [sheet addAction:[UIAlertAction actionWithTitle:@"清空日志与计数" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+            (void)a;
+            if (self.clearLogs) self.clearLogs();
+            [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:3] withRowAnimation:UITableViewRowAnimationNone];
+        }]];
+        [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        if (sheet.popoverPresentationController) {
+            sheet.popoverPresentationController.sourceView = self.view;
+            sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
+        }
+        [self presentViewController:sheet animated:YES completion:nil];
+    }
+}
+
+- (void)switchChanged:(UISwitch *)sw {
+    NSDictionary *chg = nil;
+    if (sw.tag == 10)      { self.moveOn  = sw.on; chg = @{@"autoSwipeMoveOn": @(sw.on)}; }
+    else if (sw.tag == 11) { self.downOn  = sw.on; chg = @{@"autoSwipeDownOn": @(sw.on)}; }
+    else if (sw.tag == 12) { self.backOn  = sw.on; chg = @{@"autoSwipeBackOn": @(sw.on)}; }
+    else if (sw.tag == 13) { self.popupOn = sw.on; chg = @{@"autoSwipePopupOn": @(sw.on)}; }
+    else if (sw.tag == 14) { self.dockOn  = sw.on; chg = @{@"autoSwipeDockOn": @(sw.on)}; }
+    if (chg && self.saveConfig) self.saveConfig(chg);
+}
+
+- (void)downPctChanged:(UISegmentedControl *)seg {
+    self.downPct = (seg.selectedSegmentIndex == 1) ? 10 : 5;
+    if (self.saveConfig) self.saveConfig(@{@"autoSwipeDownPct": @(self.downPct)});
+}
+
+- (void)testSwipeTapped {
+    [self.view endEditing:YES];
+    void (^fn)(void) = self.testSwipeOnce;
+    [self dismissViewControllerAnimated:YES completion:^{
+        if (fn) fn();
+    }];
+}
+
+- (void)testBackTapped {
+    [self.view endEditing:YES];
+    void (^fn)(void) = self.testBackOnce;
+    [self dismissViewControllerAnimated:YES completion:^{
+        if (fn) fn();
+    }];
+}
+
+- (void)textFieldDidEndEditing:(UITextField *)field {
+    NSInteger n = field.text.integerValue;
+    NSString *key = nil;
+    NSInteger *slot = NULL;
+    NSInteger other = 0, minBound = 3, maxBound = 3600;
+    BOOL isMin = YES;
+    if (field.tag == 1)      { key = @"autoSwipeMinSec";     slot = &_swipeMin; other = self.swipeMax; }
+    else if (field.tag == 2) { key = @"autoSwipeMaxSec";     slot = &_swipeMax; other = self.swipeMin; isMin = NO; }
+    else if (field.tag == 3) { key = @"autoSwipeBackMinSec"; slot = &_backMin;  other = self.backMax;  minBound = 10; maxBound = 7200; }
+    else if (field.tag == 4) { key = @"autoSwipeBackMaxSec"; slot = &_backMax;  other = self.backMin;  minBound = 10; maxBound = 7200; isMin = NO; }
+    if (!key || !slot) return;
+    BOOL ok = (n >= minBound && n <= maxBound && ((isMin && n < other) || (!isMin && n > other)));
+    if (!ok) {
+        field.text = [NSString stringWithFormat:@"%ld", (long)*slot];
+        return;
+    }
+    *slot = n;
+    if (self.saveConfig) self.saveConfig(@{key: @(n)});
+}
+
 @end
 #endif
