@@ -313,7 +313,7 @@ static BOOL BDSASInsideWebView(UIView *view) {
 }
 
 static UIScrollView *BDSASFindVideoFeed(UIView *view, UIWindow *win, UIScrollView *best, int depth) {
-    if (!view || !win || depth > 48 || view.hidden || view.alpha < 0.05) return best;
+    if (!view || !win || depth > 128 || view.hidden || view.alpha < 0.05) return best;
     CGSize screen = win.bounds.size;
     if ([view isKindOfClass:UIScrollView.class] &&
         ![view isKindOfClass:UITextView.class] &&
@@ -321,15 +321,41 @@ static UIScrollView *BDSASFindVideoFeed(UIView *view, UIWindow *win, UIScrollVie
         BDSASOnScreen(view, win)) {
         UIScrollView *scroll = (UIScrollView *)view;
         CGRect box = [scroll convertRect:scroll.bounds toView:win];
-        BOOL big = box.size.width >= screen.width * 0.72 && box.size.height >= screen.height * 0.58;
-        BOOL vertical = scroll.bounds.size.height >= scroll.bounds.size.width;
-        if (big && vertical && scroll.scrollEnabled) {
-            NSInteger score = (scroll.pagingEnabled ? 6 : 0) + ([scroll isKindOfClass:UICollectionView.class] ? 3 : 0);
-            if (scroll.contentSize.height > scroll.bounds.size.height + 20) score += 2;
+        BOOL big = box.size.width >= screen.width * 0.65 && box.size.height >= screen.height * 0.45;
+        NSInteger colItems = 0;
+        if ([scroll isKindOfClass:UICollectionView.class]) {
+            UICollectionView *col = (UICollectionView *)scroll;
+            NSInteger secs = MIN(col.numberOfSections, 6);
+            for (NSInteger s = 0; s < secs; s++) colItems += [col numberOfItemsInSection:s];
+        }
+        BOOL canScrollV = (scroll.contentSize.height > scroll.bounds.size.height + 20.0);
+        BOOL isHorizontalOnly = (!canScrollV && scroll.contentSize.width > scroll.bounds.size.width + 20.0);
+        // 严格排除横向切栏容器（如顶部/底栏横向分页 UIScrollView），避免抢占真正视频列表
+        if (big && !isHorizontalOnly && (canScrollV || colItems > 1 || scroll.pagingEnabled)) {
+            NSInteger score = 0;
+            if (canScrollV) score += 12;
+            if (scroll.pagingEnabled) score += 6;
+            if ([scroll isKindOfClass:UICollectionView.class]) score += 4;
+            if (colItems > 1) score += 4;
+            if (scroll.scrollEnabled) score += 3;
+            if (box.size.height >= screen.height * 0.72) score += 3;
+            // 排除仅有 1 项且高度不足的伪容器
             NSInteger bestScore = -1;
             if (best) {
-                bestScore = (best.pagingEnabled ? 6 : 0) + ([best isKindOfClass:UICollectionView.class] ? 3 : 0);
-                if (best.contentSize.height > best.bounds.size.height + 20) bestScore += 2;
+                NSInteger bItems = 0;
+                if ([best isKindOfClass:UICollectionView.class]) {
+                    UICollectionView *bc = (UICollectionView *)best;
+                    NSInteger bsecs = MIN(bc.numberOfSections, 6);
+                    for (NSInteger s = 0; s < bsecs; s++) bItems += [bc numberOfItemsInSection:s];
+                }
+                CGRect bbox = [best convertRect:best.bounds toView:win];
+                bestScore = 0;
+                if (best.contentSize.height > best.bounds.size.height + 20.0) bestScore += 12;
+                if (best.pagingEnabled) bestScore += 6;
+                if ([best isKindOfClass:UICollectionView.class]) bestScore += 4;
+                if (bItems > 1) bestScore += 4;
+                if (best.scrollEnabled) bestScore += 3;
+                if (bbox.size.height >= screen.height * 0.72) bestScore += 3;
             }
             if (!best || score > bestScore ||
                 (score == bestScore &&
@@ -394,8 +420,8 @@ static BOOL BDSASIsOnVideoPage(UIWindow *content, UIScrollView **feedOut, NSStri
     if (vcNameOut) *vcNameOut = leafName;
     UIScrollView *feed = BDSASFindVideoFeed(content, content, nil, 0);
     if (feedOut) *feedOut = feed;
-    if (!feed) return NO;
     if (matchedVideoVC) return YES;
+    if (!feed) return NO;
     // 兜底：若底栏选中「视频」且分页列表开启 pagingEnabled
     if (feed.pagingEnabled) {
         for (UIViewController *vc in vcs) {
@@ -541,9 +567,53 @@ static BOOL BDSASFeedMoved(UIScrollView *feed, CGFloat beforeY, NSIndexPath *bef
     return NO;
 }
 
-// 兜底翻页：仅当拟人手势松手 0.45 秒后列表确实未翻页时执行一次平滑翻页
-static BOOL BDSASFallbackStepFeed(UIScrollView *feed, BOOL down) {
-    if (!feed || !feed.window) return NO;
+// 查找所有可见窗口里的视频分页列表（兼容视频页在非 keyWindow 的情况）
+static UIScrollView *BDSASFindVideoFeedAcrossWindows(UIWindow *primary, UIWindow **hostWinOut) {
+    UIScrollView *feed = primary ? BDSASFindVideoFeed(primary, primary, nil, 0) : nil;
+    if (feed) {
+        if (hostWinOut) *hostWinOut = primary;
+        return feed;
+    }
+    for (UIWindow *w in BDSASVisibleWindows()) {
+        if (w == primary) continue;
+        feed = BDSASFindVideoFeed(w, w, nil, 0);
+        if (feed) {
+            if (hostWinOut) *hostWinOut = w;
+            return feed;
+        }
+    }
+    return nil;
+}
+
+// 尝试调用百度视频流自带翻页方法（仅在无可用 scrollView 时兜底）
+static BOOL BDSASTryBaiduNextSelector(UIWindow *content, BOOL down) {
+    if (!content.rootViewController || down) return NO;
+    NSMutableArray<UIViewController *> *vcs = [NSMutableArray array];
+    BDSASCollectVisibleVCs(content.rootViewController, vcs, 0);
+    NSArray<NSString *> *sels = @[@"scrollToNextVideo", @"scrollToNextPage", @"scrollToNextItem", @"scrollToNext"];
+    for (UIViewController *vc in [vcs reverseObjectEnumerator]) {
+        for (NSString *sn in sels) {
+            SEL s = NSSelectorFromString(sn);
+            if ([vc respondsToSelector:s]) {
+                @try {
+                    ((void (*)(id, SEL))objc_msgSend)(vc, s);
+                    return YES;
+                } @catch (NSException *e) { (void)e; }
+            }
+        }
+    }
+    return NO;
+}
+
+// 计算下/上一条视频的目标偏移量
+static BOOL BDSASComputeTargetY(UIScrollView *feed, BOOL down, CGFloat *targetYOut, NSIndexPath **nextIPOut) {
+    if (!feed || !targetYOut) return NO;
+    CGFloat pageH = feed.bounds.size.height;
+    if (pageH < 40.0) return NO;
+    CGFloat curY = feed.contentOffset.y;
+    CGFloat minY = -feed.adjustedContentInset.top;
+    CGFloat maxY = MAX(minY, feed.contentSize.height - pageH + feed.adjustedContentInset.bottom);
+
     if ([feed isKindOfClass:UICollectionView.class]) {
         UICollectionView *col = (UICollectionView *)feed;
         NSIndexPath *cur = BDSASCurrentIndexPath(col);
@@ -560,40 +630,56 @@ static BOOL BDSASFallbackStepFeed(UIScrollView *feed, BOOL down) {
             }
             if (sec >= 0 && sec < secs && item >= 0 && item < [col numberOfItemsInSection:sec]) {
                 NSIndexPath *nxt = [NSIndexPath indexPathForItem:item inSection:sec];
-                if (![nxt isEqual:cur]) {
-                    [col scrollToItemAtIndexPath:nxt atScrollPosition:UICollectionViewScrollPositionCenteredVertically animated:YES];
+                UICollectionViewLayoutAttributes *attr = [col layoutAttributesForItemAtIndexPath:nxt];
+                if (attr && fabs(attr.frame.origin.y - curY) >= 16.0) {
+                    *targetYOut = MIN(MAX(attr.frame.origin.y, minY), maxY);
+                    if (nextIPOut) *nextIPOut = nxt;
                     return YES;
                 }
             }
         }
     }
-    CGFloat pageH = feed.bounds.size.height;
-    if (pageH < 40) return NO;
-    CGFloat minY = -feed.adjustedContentInset.top;
-    CGFloat maxY = MAX(minY, feed.contentSize.height - pageH + feed.adjustedContentInset.bottom);
-    CGFloat curY = feed.contentOffset.y;
-    CGFloat targetY = down ? (curY - pageH) : (curY + pageH);
+
+    CGFloat step = feed.pagingEnabled ? pageH : (pageH * 0.78);
+    CGFloat targetY = down ? (curY - step) : (curY + step);
     targetY = MIN(MAX(targetY, minY), maxY);
     if (fabs(targetY - curY) < 16.0) return NO;
-    [feed setContentOffset:CGPointMake(feed.contentOffset.x, targetY) animated:YES];
+    *targetYOut = targetY;
     return YES;
 }
 
-// 拟人多帧微弧拖拽（220–380ms、14–22 帧、穿过 PreventCheat 观测层，松手后自动核验 + 兜底）
+// 260ms 16 帧平滑跟手拖动 + 完整 UIScrollViewDelegate 生命周期 + 同步 PreventCheat 触控信号
 static void BDSASExecuteSwipe(BOOL down, BOOL isManualTest, uint64_t gen, void (^completion)(void)) {
     UIWindow *content = BDSASContentWindow();
     UIScrollView *feed = nil;
     NSString *vcName = nil;
-    if (!content || (!isManualTest && !BDSASIsOnVideoPage(content, &feed, &vcName))) {
+    BOOL onVideo = content ? BDSASIsOnVideoPage(content, &feed, &vcName) : NO;
+    UIWindow *hostWin = content;
+    if (!feed && content) {
+        feed = BDSASFindVideoFeedAcrossWindows(content, &hostWin);
+    }
+    if (!content || (!isManualTest && !onVideo && !feed)) {
         g_bdsASStatSkip++;
         BDSASLog([NSString stringWithFormat:@"跳过上滑：不在视频页 [%@]", vcName ?: @"无窗口"]);
         if (completion) completion();
         return;
     }
-    if (!feed) feed = BDSASFindVideoFeed(content, content, nil, 0);
-    if (!feed) {
+    if (!isManualTest && !onVideo) {
         g_bdsASStatSkip++;
-        BDSASLog([NSString stringWithFormat:@"跳过上滑：无分页列表 [%@]", vcName ?: BDSASCurrentTopVCName(content)]);
+        BDSASLog([NSString stringWithFormat:@"跳过上滑：不在视频页 [%@]", vcName ?: @"未知"]);
+        if (completion) completion();
+        return;
+    }
+    if (!feed) {
+        // 无可见 scrollView 时，尝试百度视频控制器自带翻页方法
+        if (BDSASTryBaiduNextSelector(content, down)) {
+            g_bdsASStatUpFallback++;
+            g_bdsASLastWasDown = NO;
+            BDSASLog(isManualTest ? @"试滑：控制器翻页成功" : @"上滑成功（控制器翻页）");
+        } else {
+            g_bdsASStatSkip++;
+            BDSASLog([NSString stringWithFormat:@"跳过上滑：无分页列表 [%@]", vcName ?: BDSASCurrentTopVCName(content)]);
+        }
         if (completion) completion();
         return;
     }
@@ -603,97 +689,134 @@ static void BDSASExecuteSwipe(BOOL down, BOOL isManualTest, uint64_t gen, void (
         down = NO;
     }
 
-    g_bdsASPhase = BDSASPhaseSwiping;
-    CGFloat beforeY = feed.contentOffset.y;
-    NSIndexPath *beforeIP = [feed isKindOfClass:UICollectionView.class] ? BDSASCurrentIndexPath((UICollectionView *)feed) : nil;
-
-    CGSize scr = content.bounds.size;
-    CGFloat startX = scr.width * (0.42 + (CGFloat)arc4random_uniform(180) / 1000.0);
-    CGFloat startY = scr.height * (down ? (0.26 + (CGFloat)arc4random_uniform(80) / 1000.0)
-                                        : (0.68 + (CGFloat)arc4random_uniform(90) / 1000.0));
-    CGFloat endY   = scr.height * (down ? (0.70 + (CGFloat)arc4random_uniform(80) / 1000.0)
-                                        : (0.22 + (CGFloat)arc4random_uniform(90) / 1000.0));
-    CGFloat bowDir = (arc4random_uniform(2) == 0) ? 1.0 : -1.0;
-    CGFloat bowAmp = 10.0 + (CGFloat)arc4random_uniform(15); // 10–24pt 轻微拇指弧线
-
-    NSInteger steps = 14 + (NSInteger)arc4random_uniform(9); // 14–22 帧
-    double totalDur = 0.22 + (double)arc4random_uniform(160) / 1000.0; // 220–380ms
-    double stepInterval = totalDur / (double)steps;
-
-    CGPoint startPt = CGPointMake(startX, startY);
-    UIView *hitView = [content hitTest:startPt withEvent:nil] ?: content;
-    if (hitView.window != content) hitView = content;
-    UITouch *touch = [UITouch new];
-    BOOL beganOk = BDSASSendTouch(touch, hitView, startPt, 0, NSProcessInfo.processInfo.systemUptime, YES);
-
-    if (!beganOk) {
-        BOOL fb = BDSASFallbackStepFeed(feed, down);
-        g_bdsASPhase = BDSASPhaseIdle;
-        if (fb) {
-            if (down) { g_bdsASStatDown++; g_bdsASLastWasDown = YES; BDSASLog(@"回滑成功（兜底）"); }
-            else      { g_bdsASStatUpFallback++; g_bdsASLastWasDown = NO; BDSASLog(@"上滑成功（兜底）"); }
+    CGFloat targetY = 0;
+    NSIndexPath *nextIP = nil;
+    if (!BDSASComputeTargetY(feed, down, &targetY, &nextIP)) {
+        if (BDSASTryBaiduNextSelector(content, down)) {
+            g_bdsASStatUpFallback++;
+            g_bdsASLastWasDown = NO;
+            BDSASLog(isManualTest ? @"试滑：控制器翻页成功" : @"上滑成功（控制器翻页）");
         } else {
             g_bdsASStatSkip++;
-            BDSASLog(@"跳过上滑：手势与兜底均未移动");
+            BDSASLog([NSString stringWithFormat:@"%@已到底或无法滚动 [%.0f/%.0f]",
+                      isManualTest ? @"试滑跳过：" : @"跳过上滑：",
+                      feed.contentOffset.y, feed.contentSize.height]);
         }
         if (completion) completion();
         return;
     }
+
+    g_bdsASPhase = BDSASPhaseSwiping;
+    CGFloat startY = feed.contentOffset.y;
+    CGFloat curX = feed.contentOffset.x;
+    NSIndexPath *beforeIP = [feed isKindOfClass:UICollectionView.class] ? BDSASCurrentIndexPath((UICollectionView *)feed) : nil;
+    id<UIScrollViewDelegate> del = feed.delegate;
+
+    // 同步向 PreventCheatUserActionObserveView 所在窗口发自然微弧触摸信号
+    UIWindow *touchWin = hostWin ?: content;
+    CGSize scr = touchWin.bounds.size;
+    CGFloat startX = scr.width * (0.42 + (CGFloat)arc4random_uniform(180) / 1000.0);
+    CGFloat touchStartY = scr.height * (down ? (0.28 + (CGFloat)arc4random_uniform(70) / 1000.0)
+                                             : (0.70 + (CGFloat)arc4random_uniform(80) / 1000.0));
+    CGFloat touchEndY   = scr.height * (down ? (0.70 + (CGFloat)arc4random_uniform(70) / 1000.0)
+                                             : (0.24 + (CGFloat)arc4random_uniform(80) / 1000.0));
+    CGFloat bowDir = (arc4random_uniform(2) == 0) ? 1.0 : -1.0;
+    CGFloat bowAmp = 10.0 + (CGFloat)arc4random_uniform(14);
+    CGPoint startPt = CGPointMake(startX, touchStartY);
+    UIView *hitView = [touchWin hitTest:startPt withEvent:nil] ?: touchWin;
+    if (hitView.window != touchWin) hitView = touchWin;
+    UITouch *touch = [UITouch new];
+    BDSASSendTouch(touch, hitView, startPt, 0, NSProcessInfo.processInfo.systemUptime, YES);
+
+    // 触发标准拖动开始回调（百度播放器借此暂停当前视频、准备切换）
+    @try {
+        if ([del respondsToSelector:@selector(scrollViewWillBeginDragging:)]) {
+            [del scrollViewWillBeginDragging:feed];
+        }
+    } @catch (NSException *e) { (void)e; }
+
+    NSInteger steps = 15 + (NSInteger)arc4random_uniform(5); // 15–19 帧
+    double totalDur = 0.24 + (double)arc4random_uniform(100) / 1000.0; // 240–340ms
+    double stepInterval = totalDur / (double)steps;
 
     for (NSInteger i = 1; i <= steps; i++) {
         double delay = stepInterval * (double)i;
         BOOL isLast = (i == steps);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
-            if (!isManualTest && (gen != g_bdsASGen || !g_bdsASRunning)) {
-                BDSASSendTouch(touch, hitView, startPt, 4 /* Cancelled */, NSProcessInfo.processInfo.systemUptime, NO);
+            if (!feed.window || (!isManualTest && (gen != g_bdsASGen || !g_bdsASRunning))) {
+                if (isLast) g_bdsASPhase = BDSASPhaseIdle;
                 return;
             }
             double t = (double)i / (double)steps;
             double eased = t * t * (3.0 - 2.0 * t); // smoothstep 缓入缓出
+
+            // 同步更新触控轨迹
             CGFloat arcX = bowDir * bowAmp * (CGFloat)sin(M_PI * t);
-            CGFloat jitterX = isLast ? 0 : ((CGFloat)arc4random_uniform(24) / 10.0 - 1.2);
-            CGPoint pt = CGPointMake(startX + arcX + jitterX, startY + (endY - startY) * (CGFloat)eased);
-            NSInteger phase = isLast ? 3 /* Ended */ : 1 /* Moved */;
-            BDSASSendTouch(touch, hitView, pt, phase, NSProcessInfo.processInfo.systemUptime, NO);
+            CGPoint pt = CGPointMake(startX + arcX, touchStartY + (touchEndY - touchStartY) * (CGFloat)eased);
+            BDSASSendTouch(touch, hitView, pt, isLast ? 3 : 1, NSProcessInfo.processInfo.systemUptime, NO);
+
+            if (!isLast) {
+                CGFloat y = startY + (targetY - startY) * (CGFloat)eased;
+                [feed setContentOffset:CGPointMake(curX, y) animated:NO];
+                @try {
+                    if ([del respondsToSelector:@selector(scrollViewDidScroll:)]) {
+                        [del scrollViewDidScroll:feed];
+                    }
+                } @catch (NSException *e) { (void)e; }
+            } else {
+                // 末帧：完整触发 WillEndDragging → 精准落位 → DidScroll → DidEndDragging → DidEndDecelerating
+                CGPoint finalPt = CGPointMake(curX, targetY);
+                @try {
+                    SEL willEnd = @selector(scrollViewWillEndDragging:withVelocity:targetContentOffset:);
+                    if ([del respondsToSelector:willEnd]) {
+                        CGPoint vel = CGPointMake(0, down ? -1.8 : 1.8);
+                        [del scrollViewWillEndDragging:feed withVelocity:vel targetContentOffset:&finalPt];
+                    }
+                    CGFloat minY = -feed.adjustedContentInset.top;
+                    CGFloat maxY = MAX(minY, feed.contentSize.height - feed.bounds.size.height + feed.adjustedContentInset.bottom);
+                    finalPt.y = MIN(MAX(finalPt.y, minY), maxY);
+                    [feed setContentOffset:finalPt animated:NO];
+                    if ([del respondsToSelector:@selector(scrollViewDidScroll:)]) {
+                        [del scrollViewDidScroll:feed];
+                    }
+                    if ([del respondsToSelector:@selector(scrollViewDidEndDragging:willDecelerate:)]) {
+                        [del scrollViewDidEndDragging:feed willDecelerate:YES];
+                    }
+                } @catch (NSException *e) { (void)e; }
+
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    @try {
+                        if (feed.window && [del respondsToSelector:@selector(scrollViewDidEndDecelerating:)]) {
+                            [del scrollViewDidEndDecelerating:feed];
+                        }
+                    } @catch (NSException *e) { (void)e; }
+
+                    // 核验是否已真正翻页；若被内部拦住则再补一次 scrollToItem
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)),
+                                   dispatch_get_main_queue(), ^{
+                        BOOL moved = BDSASFeedMoved(feed, startY, beforeIP);
+                        if (!moved && nextIP && [feed isKindOfClass:UICollectionView.class]) {
+                            [(UICollectionView *)feed scrollToItemAtIndexPath:nextIP
+                                                             atScrollPosition:UICollectionViewScrollPositionCenteredVertically
+                                                                     animated:YES];
+                            moved = YES;
+                        }
+                        g_bdsASPhase = BDSASPhaseIdle;
+                        if (moved) {
+                            if (down) { g_bdsASStatDown++; g_bdsASLastWasDown = YES; BDSASLog(isManualTest ? @"试滑：回滑成功" : @"回滑成功"); }
+                            else      { g_bdsASStatUpGesture++; g_bdsASLastWasDown = NO; BDSASLog(isManualTest ? @"试滑：上滑成功" : @"上滑成功"); }
+                        } else {
+                            g_bdsASStatSkip++;
+                            BDSASLog([NSString stringWithFormat:@"%@列表未响应 [%@]", isManualTest ? @"试滑失败：" : @"跳过上滑：", vcName ?: @"?"]);
+                        }
+                        if (completion) completion();
+                    });
+                });
+            }
         });
     }
-
-    // 松手 0.45 秒后核验是否翻页；若未动则补一次平滑兜底翻页
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((totalDur + 0.45) * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        if (!isManualTest && (gen != g_bdsASGen || !g_bdsASRunning)) {
-            g_bdsASPhase = BDSASPhaseIdle;
-            return;
-        }
-        if (BDSASFeedMoved(feed, beforeY, beforeIP)) {
-            g_bdsASPhase = BDSASPhaseIdle;
-            if (down) { g_bdsASStatDown++; g_bdsASLastWasDown = YES; BDSASLog(isManualTest ? @"试滑：回滑成功（手势）" : @"回滑成功（手势）"); }
-            else      { g_bdsASStatUpGesture++; g_bdsASLastWasDown = NO; BDSASLog(isManualTest ? @"试滑：上滑成功（手势）" : @"上滑成功（手势）"); }
-            if (completion) completion();
-            return;
-        }
-        BOOL fb = BDSASFallbackStepFeed(feed, down);
-        if (!fb) {
-            g_bdsASPhase = BDSASPhaseIdle;
-            g_bdsASStatSkip++;
-            BDSASLog([NSString stringWithFormat:@"%@列表未响应 [%@]", isManualTest ? @"试滑失败：" : @"跳过上滑：", vcName ?: @"?"]);
-            if (completion) completion();
-            return;
-        }
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            g_bdsASPhase = BDSASPhaseIdle;
-            if (BDSASFeedMoved(feed, beforeY, beforeIP)) {
-                if (down) { g_bdsASStatDown++; g_bdsASLastWasDown = YES; BDSASLog(isManualTest ? @"试滑：回滑成功（兜底）" : @"回滑成功（兜底）"); }
-                else      { g_bdsASStatUpFallback++; g_bdsASLastWasDown = NO; BDSASLog(isManualTest ? @"试滑：上滑成功（兜底）" : @"上滑成功（兜底）"); }
-            } else {
-                g_bdsASStatSkip++;
-                BDSASLog([NSString stringWithFormat:@"%@兜底未翻页 [%@]", isManualTest ? @"试滑失败：" : @"跳过上滑：", vcName ?: @"?"]);
-            }
-            if (completion) completion();
-        });
-    });
 }
 
 #pragma mark - 四、定时返回（仅二级播放页，返回期间冻结上滑）
@@ -783,11 +906,11 @@ static void BDSASExecuteTimedBack(BOOL isManualTest, uint64_t gen, void (^comple
                 BDSASLog(@"返回后已点回「视频」栏");
             }
         }
-        // 等 2 秒画面稳定后再恢复空闲与新一轮上滑倒计时
+        // 等 2 秒画面稳定后再恢复空闲；只要总开关开着，无论自动还是手动试返回都续上下一轮上滑倒计时
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             g_bdsASPhase = BDSASPhaseIdle;
-            if (!isManualTest && gen == g_bdsASGen && g_bdsASRunning && BDSASMoveOn()) {
+            if (gen == g_bdsASGen && g_bdsASRunning && BDSASMoveOn()) {
                 g_bdsASSwipeDue = NSDate.date.timeIntervalSince1970 + BDSASRandDelay((double)BDSASSwipeMin(), (double)BDSASSwipeMax());
             }
             if (completion) completion();
@@ -1076,6 +1199,14 @@ static void BDSASTickOnce(uint64_t gen) {
         }
     }
 
+    // 计时自愈：防止外部操作或状态切换后计时器意外为 0
+    if (BDSASMoveOn() && g_bdsASSwipeDue <= 0) {
+        g_bdsASSwipeDue = now + BDSASRandDelay((double)BDSASSwipeMin(), (double)BDSASSwipeMax());
+    }
+    if (BDSASBackOn() && g_bdsASBackDue <= 0) {
+        g_bdsASBackDue = now + BDSASRandDelay((double)BDSASBackMin(), (double)BDSASBackMax());
+    }
+
     // ③ 定时返回（第三优先级：仅二级播放页，期间冻结滑动）
     if (BDSASBackOn() && g_bdsASBackDue > 0 && now >= g_bdsASBackDue) {
         g_bdsASBackDue = now + BDSASRandDelay((double)BDSASBackMin(), (double)BDSASBackMax());
@@ -1157,15 +1288,23 @@ static NSString *BDSAutoSwipeStatusSummary(void) {
     UIScrollView *feed = nil;
     NSString *vcName = @"无页面";
     BOOL onVideo = content ? BDSASIsOnVideoPage(content, &feed, &vcName) : NO;
+    if (!feed && content) feed = BDSASFindVideoFeedAcrossWindows(content, NULL);
     BOOL hasSecondary = content && (BDSASActiveSecondaryNav(content) != nil);
+    NSString *feedInfo = feed
+        ? [NSString stringWithFormat:@"%@ %.0f×%.0f (H=%.0f, P=%d)",
+           NSStringFromClass(feed.class), feed.bounds.size.width, feed.bounds.size.height,
+           feed.contentSize.height, feed.pagingEnabled ? 1 : 0]
+        : @"未找到竖向列表";
     return [NSString stringWithFormat:
         @"状态：%@ · 当前页：%@（%@｜%@）\n"
-         "上滑：手势 %llu / 兜底 %llu · 回滑 %llu · 返回 %llu\n"
+         "列表：%@\n"
+         "上滑：%llu（兜底 %llu） · 回滑 %llu · 返回 %llu\n"
          "关弹窗：广告 %llu / 领取 %llu / 解锁 %llu · 跳过 %llu",
         BDSASPhaseName(g_bdsASPhase),
         vcName ?: @"未知",
         onVideo ? @"视频页✓" : @"非视频页",
         hasSecondary ? @"二级页可退" : @"底栏根页",
+        feedInfo,
         (unsigned long long)g_bdsASStatUpGesture,
         (unsigned long long)g_bdsASStatUpFallback,
         (unsigned long long)g_bdsASStatDown,
