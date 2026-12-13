@@ -1072,8 +1072,8 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) return @"冷重启极速后总开关默认停（绿球「停」），但此处全部参数自动记住；点一次变红球「开」立刻按配置开跑。";
-    if (section == 1) return @"只在二级播放页执行返回（已在底栏「视频」根页时直接跳过）；退回首页停 2–4 秒后自动点回「视频」，返回期间自动暂停滑动。";
+    if (section == 0) return @"App 启动默认自动开启（红球「开」），全部参数自动记住；在登录/验证码/提现等敏感页或非视频页会自动静默暂停，点红球可随时变绿「停」。";
+    if (section == 1) return @"只在二级/多层播放页逐层连续返回，直到回到带底栏根页为止（已在底栏根页时跳过）；退回首页停 2–4 秒后自动点回「视频」，返回期间自动暂停滑动。";
     if (section == 2) return @"仅处理播完的广告、连续看视频「立即领取」与已解锁付费章节；广告倒计时播放中自动暂停，严格避开下载/详情/购买类按钮。长按左侧「开/停」球可直接打开本页。";
     return nil;
 }

@@ -27,10 +27,11 @@ typedef NS_ENUM(NSInteger, BDSASPhase) {
     BDSASPhaseClosingPopup = 3,  // 正在关弹窗 + 2.5s 画面冷却
 };
 
-static const NSInteger kBDSASDefaultSwipeMin = 125;
-static const NSInteger kBDSASDefaultSwipeMax = 185;
-static const NSInteger kBDSASDefaultBackMin  = 420;
-static const NSInteger kBDSASDefaultBackMax  = 720;
+static const NSInteger kBDSASDefaultSwipeMin = 90;
+static const NSInteger kBDSASDefaultSwipeMax = 150;
+static const NSInteger kBDSASDefaultBackMin  = 120;
+static const NSInteger kBDSASDefaultBackMax  = 240;
+static const NSInteger kBDSASMaxBackSteps    = 8;
 
 static BOOL g_bdsASRunning = NO;         // 每次冷启动默认关，不持久化
 static BDSASPhase g_bdsASPhase = BDSASPhaseIdle;
@@ -40,6 +41,7 @@ static NSTimeInterval g_bdsASBackDue = 0;
 static BOOL g_bdsASLastWasDown = NO;     // 避免连续两次偶发回滑
 static BOOL g_bdsASAdCountdownNoted = NO;
 static BOOL g_bdsASAdSeenPrevTick = NO;
+static BOOL g_bdsASSensitiveNoted = NO;
 static NSTimeInterval g_bdsASPopupCoolUntil = 0;
 
 // 统计与日志
@@ -276,6 +278,57 @@ static void BDSASCollectVisibleVCs(UIViewController *vc, NSMutableArray<UIViewCo
             BDSASCollectVisibleVCs(child, out, depth + 1);
         }
     }
+}
+
+// 敏感页面安全盾（登录 / 短信验证码 / 账号 / 实名 / 提现 / 设置）：命中时彻底静默暂停，绝不误退或点 ×
+static BOOL BDSASWalkFindText(UIView *v, UIWindow *w, BOOL (^match)(NSString *text, CGRect box), UIView **outView, int depth);
+
+static BOOL BDSASClassIsSensitivePage(NSString *name) {
+    if (!name.length) return NO;
+    static NSArray<NSString *> *sensitiveTokens;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        sensitiveTokens = @[@"Login", @"Passport", @"SAPI", @"SMS", @"Verify",
+                            @"Auth", @"Captcha", @"Register", @"Withdraw",
+                            @"Setting", @"BindPhone", @"RealName", @"CashOut"];
+    });
+    for (NSString *tok in sensitiveTokens) {
+        if ([name localizedCaseInsensitiveContainsString:tok]) return YES;
+    }
+    return NO;
+}
+
+static BOOL BDSASIsSensitivePage(UIWindow *content, NSString **reasonOut) {
+    if (!content.rootViewController) return NO;
+    NSMutableArray<UIViewController *> *vcs = [NSMutableArray array];
+    BDSASCollectVisibleVCs(content.rootViewController, vcs, 0);
+    for (UIViewController *vc in [vcs reverseObjectEnumerator]) {
+        NSString *cn = NSStringFromClass(vc.class);
+        if (BDSASClassIsSensitivePage(cn)) {
+            if (reasonOut) *reasonOut = cn;
+            return YES;
+        }
+    }
+    for (UIWindow *w in BDSASVisibleWindows()) {
+        __block NSString *hitWord = nil;
+        BOOL matched = BDSASWalkFindText(w, w, ^BOOL(NSString *t, CGRect box) {
+            (void)box;
+            if (t.length > 30) return NO;
+            if ([t containsString:@"短信验证码"] || [t containsString:@"输入验证码"] ||
+                [t containsString:@"手机号登录"] || [t containsString:@"一键登录"] ||
+                [t containsString:@"账号密码登录"] || [t containsString:@"实名认证"] ||
+                [t containsString:@"立即提现"] || [t containsString:@"绑定银行卡"]) {
+                hitWord = t;
+                return YES;
+            }
+            return NO;
+        }, NULL, 0);
+        if (matched) {
+            if (reasonOut) *reasonOut = hitWord ?: @"敏感页";
+            return YES;
+        }
+    }
+    return NO;
 }
 
 static BOOL BDSASHasSystemAlert(UIWindow *content) {
@@ -855,42 +908,8 @@ static BOOL BDSASTapVideoTab(UIWindow *content) {
     return NO;
 }
 
-static void BDSASExecuteTimedBack(BOOL isManualTest, uint64_t gen, void (^completion)(void)) {
-    UIWindow *content = BDSASContentWindow();
-    if (!content) {
-        g_bdsASStatSkip++;
-        BDSASLog(@"跳过返回：无主窗口");
-        if (completion) completion();
-        return;
-    }
-    // 严格只在二级播放页返回；已在底栏根页时直接跳过不退
-    UINavigationController *nav = BDSASActiveSecondaryNav(content);
-    if (!nav) {
-        g_bdsASStatSkip++;
-        BDSASLog(isManualTest ? @"试返回：已在底栏根页（按规则跳过）" : @"跳过返回：已在底栏根页");
-        if (completion) completion();
-        return;
-    }
-
-    // 进入返回互斥态：冻结上滑计时
-    g_bdsASPhase = BDSASPhaseReturning;
-    g_bdsASSwipeDue = 0;
-
-    UIViewController *beforeTop = nav.topViewController;
-    [nav popViewControllerAnimated:YES];
-    BOOL popped = (nav.topViewController != beforeTop);
-    if (!popped) {
-        g_bdsASPhase = BDSASPhaseIdle;
-        g_bdsASStatSkip++;
-        BDSASLog(@"跳过返回：pop 未生效");
-        if (completion) completion();
-        return;
-    }
-
-    g_bdsASStatBack++;
-    BDSASLog(isManualTest ? @"试返回：已退回上一页" : @"定时返回：已退回上一页");
-
-    // 退回后停随机 2.0–4.0 秒；若落在首页（「百度」栏），自动点回「视频」
+static void BDSASFinishTimedBack(BOOL isManualTest, uint64_t gen, NSInteger stepsDone, void (^completion)(void)) {
+    // 退回根页后停随机 2.0–4.0 秒；若落在首页（「百度」栏），自动点回「视频」
     NSTimeInterval stayHome = BDSASRandDelay(2.0, 4.0);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(stayHome * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
@@ -899,11 +918,16 @@ static void BDSASExecuteTimedBack(BOOL isManualTest, uint64_t gen, void (^comple
             return;
         }
         UIWindow *win = BDSASContentWindow();
-        UIScrollView *dummyFeed = nil;
-        NSString *dummyVC = nil;
-        if (win && !BDSASIsOnVideoPage(win, &dummyFeed, &dummyVC)) {
-            if (BDSASTapVideoTab(win)) {
-                BDSASLog(@"返回后已点回「视频」栏");
+        NSString *sens = nil;
+        if (win && !BDSASIsSensitivePage(win, &sens)) {
+            UIScrollView *dummyFeed = nil;
+            NSString *dummyVC = nil;
+            if (!BDSASIsOnVideoPage(win, &dummyFeed, &dummyVC)) {
+                if (BDSASTapVideoTab(win)) {
+                    BDSASLog([NSString stringWithFormat:@"返回完成（共 %ld 层），已点回「视频」栏", (long)stepsDone]);
+                }
+            } else {
+                BDSASLog([NSString stringWithFormat:@"返回完成（共 %ld 层），已回到视频页", (long)stepsDone]);
             }
         }
         // 等 2 秒画面稳定后再恢复空闲；只要总开关开着，无论自动还是手动试返回都续上下一轮上滑倒计时
@@ -916,6 +940,101 @@ static void BDSASExecuteTimedBack(BOOL isManualTest, uint64_t gen, void (^comple
             if (completion) completion();
         });
     });
+}
+
+// 逐层连续返回：每退 1 层停 1.2–2.0s，若仍在二级/三级页继续退，直到回到带底栏的根页（上限 8 层）
+static void BDSASRunBackStep(BOOL isManualTest, uint64_t gen, NSInteger stepsDone, void (^completion)(void)) {
+    if (!isManualTest && (gen != g_bdsASGen || !g_bdsASRunning)) {
+        g_bdsASPhase = BDSASPhaseIdle;
+        return;
+    }
+    UIWindow *content = BDSASContentWindow();
+    if (!content) {
+        g_bdsASPhase = BDSASPhaseIdle;
+        if (completion) completion();
+        return;
+    }
+    // 每一步都做敏感页安全盾检查（防止误退登录/验证码页）
+    NSString *sens = nil;
+    if (BDSASIsSensitivePage(content, &sens)) {
+        g_bdsASPhase = BDSASPhaseIdle;
+        BDSASLog([NSString stringWithFormat:@"中止返回：检测到敏感页 [%@]", sens ?: @"登录"]);
+        if (completion) completion();
+        return;
+    }
+
+    UINavigationController *nav = BDSASActiveSecondaryNav(content);
+    if (!nav) {
+        if (stepsDone == 0) {
+            g_bdsASPhase = BDSASPhaseIdle;
+            g_bdsASStatSkip++;
+            BDSASLog(isManualTest ? @"试返回：已在底栏根页（按规则跳过）" : @"跳过返回：已在底栏根页");
+            if (completion) completion();
+        } else {
+            BDSASFinishTimedBack(isManualTest, gen, stepsDone, completion);
+        }
+        return;
+    }
+
+    if (stepsDone >= kBDSASMaxBackSteps) {
+        BDSASLog([NSString stringWithFormat:@"返回达上限（%ld 层），停止继续返回", (long)stepsDone]);
+        BDSASFinishTimedBack(isManualTest, gen, stepsDone, completion);
+        return;
+    }
+
+    UIViewController *beforeTop = nav.topViewController;
+    [nav popViewControllerAnimated:YES];
+    BOOL popped = (nav.topViewController != beforeTop);
+    if (!popped) {
+        if (stepsDone == 0) {
+            g_bdsASPhase = BDSASPhaseIdle;
+            g_bdsASStatSkip++;
+            BDSASLog(@"跳过返回：pop 未生效");
+            if (completion) completion();
+        } else {
+            BDSASFinishTimedBack(isManualTest, gen, stepsDone, completion);
+        }
+        return;
+    }
+
+    NSInteger nextDone = stepsDone + 1;
+    if (nextDone == 1) g_bdsASStatBack++;
+    BDSASLog([NSString stringWithFormat:@"%@第 %ld 层已返回",
+              isManualTest ? @"试返回：" : @"定时返回：", (long)nextDone]);
+
+    // 停 1.2–2.0 秒再检查是否还有上一层，有则继续退，没有则收尾回视频页
+    NSTimeInterval stepDelay = BDSASRandDelay(1.2, 2.0);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(stepDelay * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        BDSASRunBackStep(isManualTest, gen, nextDone, completion);
+    });
+}
+
+static void BDSASExecuteTimedBack(BOOL isManualTest, uint64_t gen, void (^completion)(void)) {
+    UIWindow *content = BDSASContentWindow();
+    if (!content) {
+        g_bdsASStatSkip++;
+        BDSASLog(@"跳过返回：无主窗口");
+        if (completion) completion();
+        return;
+    }
+    NSString *sens = nil;
+    if (BDSASIsSensitivePage(content, &sens)) {
+        g_bdsASStatSkip++;
+        BDSASLog([NSString stringWithFormat:@"跳过返回：敏感页保护 [%@]", sens ?: @"登录"]);
+        if (completion) completion();
+        return;
+    }
+    if (!BDSASActiveSecondaryNav(content)) {
+        g_bdsASStatSkip++;
+        BDSASLog(isManualTest ? @"试返回：已在底栏根页（按规则跳过）" : @"跳过返回：已在底栏根页");
+        if (completion) completion();
+        return;
+    }
+    // 进入返回互斥态：全程冻结上滑计时
+    g_bdsASPhase = BDSASPhaseReturning;
+    g_bdsASSwipeDue = 0;
+    BDSASRunBackStep(isManualTest, gen, 0, completion);
 }
 
 #pragma mark - 五、安全白名单弹窗关闭（3 类确认弹窗 + 严格排除词）
@@ -1161,13 +1280,24 @@ static void BDSASTickOnce(uint64_t gen) {
         return;
     }
 
-    // ① 保护暂停（最高优先级）
+    // ① 保护暂停（最高优先级）：后台 / 面板 / 键盘 / 系统弹窗 / 登录验证码等敏感页
     UIWindow *content = BDSASContentWindow();
     if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive ||
         BDSASPanelOpen() || BDSASKeyboardVisible() || !content || BDSASHasSystemAlert(content)) {
         BDSASScheduleTick(gen);
         return;
     }
+
+    NSString *sensReason = nil;
+    if (BDSASIsSensitivePage(content, &sensReason)) {
+        if (!g_bdsASSensitiveNoted) {
+            g_bdsASSensitiveNoted = YES;
+            BDSASLog([NSString stringWithFormat:@"保护暂停：敏感页 [%@]", sensReason ?: @"登录"]);
+        }
+        BDSASScheduleTick(gen);
+        return;
+    }
+    g_bdsASSensitiveNoted = NO;
 
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
 
@@ -1251,6 +1381,7 @@ static void BDSAutoSwipeSetRunning(BOOL running) {
     g_bdsASPhase = BDSASPhaseIdle;
     g_bdsASAdCountdownNoted = NO;
     g_bdsASAdSeenPrevTick = NO;
+    g_bdsASSensitiveNoted = NO;
     if (!running) {
         g_bdsASSwipeDue = 0;
         g_bdsASBackDue = 0;
@@ -1265,6 +1396,20 @@ static void BDSAutoSwipeSetRunning(BOOL running) {
     BDSAutoSwipeRescheduleTimers();
     BDSASScheduleTick(g_bdsASGen);
     BDSASNotifyChanged();
+}
+
+static BOOL g_bdsASUserToggled = NO;
+
+static void BDSAutoSwipeStartOnLaunch(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (!g_bdsASUserToggled && !g_bdsASRunning) {
+                BDSAutoSwipeSetRunning(YES);
+            }
+        });
+    });
 }
 
 static void BDSAutoSwipeTestSwipeOnce(void) {
@@ -1327,7 +1472,7 @@ static NSString *BDSAutoSwipeRecentLogsText(void) {
 static const void *BDSASDockButtonKey = &BDSASDockButtonKey;
 static const CGFloat kBDSASDockSize = 54.0;
 static const CGFloat kBDSASDockLeading = 5.0;
-static const CGFloat kBDSASDockCenterOffset = 68.5;
+static const CGFloat kBDSASDockCenterOffset = 28.0; // 上移 40.5pt，避开左下系统小白点触控球
 
 @interface BDSASDockController : NSObject
 + (instancetype)shared;
@@ -1374,7 +1519,7 @@ static const CGFloat kBDSASDockCenterOffset = 68.5;
             UIEdgeInsets safe = overlay.safeAreaInsets;
             CGFloat ch = CGRectGetHeight(overlay.bounds);
             CGFloat safeMidY = safe.top + (ch - safe.top - safe.bottom) / 2.0;
-            NSInteger savedPermille = cfgInt(@"autoSwipeDockYPermille", 0);
+            NSInteger savedPermille = cfgInt(@"autoSwipeDockYPermilleV2", 0);
             CGFloat cy = (savedPermille > 0)
                 ? (ch * ((CGFloat)savedPermille / 1000.0))
                 : (safeMidY + kBDSASDockCenterOffset);
@@ -1418,6 +1563,7 @@ static const CGFloat kBDSASDockCenterOffset = 68.5;
 }
 
 - (void)dockTapped:(UIButton *)btn {
+    g_bdsASUserToggled = YES;
     BDSAutoSwipeSetRunning(!BDSAutoSwipeIsRunning());
     [self applyStyleToButton:btn];
     [UIView animateWithDuration:0.10 animations:^{
@@ -1456,7 +1602,7 @@ static const CGFloat kBDSASDockCenterOffset = 68.5;
         pan.state == UIGestureRecognizerStateCancelled ||
         pan.state == UIGestureRecognizerStateFailed) {
         NSInteger permille = (NSInteger)(((ny / MAX(ch, 1.0)) * 1000.0) + 0.5);
-        saveConfigValues(@{@"autoSwipeDockYPermille": @(permille)});
+        saveConfigValues(@{@"autoSwipeDockYPermilleV2": @(permille)});
     }
 }
 
