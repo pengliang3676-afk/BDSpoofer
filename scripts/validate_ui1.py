@@ -42,8 +42,8 @@ settings_ui=(root/'Shared/BDSSettingsUI.h').read_text(encoding='utf-8')
 assert 'BDSTierDetailPage' in settings_ui and 'BDSSelfTestPage' in settings_ui
 assert 'BDSCuidPage' in settings_ui and 'BDSCuidChildEnabled' in settings_ui, 'X 必须有 CUID 子开关页面'
 assert 'i==5 ? UIColor.systemRedColor' not in settings_ui
-# 插件顶部右上角按钮顺序：左「参数」、右「上滑」
-assert settings_ui.index('setTitle:@"参数"') < settings_ui.index('setTitle:@"上滑"'), '右上角按钮必须左参数右上滑'
+# 旧版自动上滑引擎与参数页已彻底移除
+assert 'BDSSwipeParamsPage' not in settings_ui and 'BDSSwipeTick' not in plugin and 'BDSSwipeSetEnabled' not in plugin
 assert 'CGRectMake(0, 0, width, 8)' in manager and 'CGRectMake(0,0,width,100)' not in manager
 assert 'layoutFooterButtons' in manager and 'BDSOrangeTotalColor()' in manager
 assert '总一键随机' in manager and 'BDSBuildTierEntryCell' in manager
@@ -55,8 +55,8 @@ assert 'closeApp' not in manager and 'NSSelectorFromString(@"suspend")' not in m
 assert 'config[@"deviceProfileName"] ?: config[@"hwMachine"]' in manager
 assert 'config[@"targetedDeviceProfileName"] ?: config[@"targetedHwMachine"]' in manager
 assert 'NSString *currentSuffix = @"（当前）"' in manager and 'UIColor.systemRedColor' in manager
-assert 'page.title=@"卐解 12.08.02"' in plugin
-# 并入自 inapp-shot 的屏幕网址改写 + 12.08.02 自检对照行
+assert 'page.title=@"卐解 12.13.01"' in plugin
+# 并入自 inapp-shot 的屏幕网址改写 + 12.13.01 自检对照行
 assert 'bds_rewrite_screen_tokens' in plugin and 'bds_install_screen_outer' in plugin
 assert '[0-9]{3,4}_[0-9]{3,4}_iphone_' in plugin
 assert '屏幕网址 ua/cua 像素改写' in plugin
@@ -74,14 +74,7 @@ assert 'page.openTier =' in plugin and '[weakSelf showTierDetail:tier];' in plug
 assert 'page.openSelfTest =' in plugin and '[weakSelf showSelfTest];' in plugin
 assert 'page.restoreSafe =' in plugin and 'BDSSafeSwitchValues()' in plugin
 assert '[weakSelf showCuidSettings];' in plugin, '极速自己的面板必须能打开设备标识'
-assert 'setTitle:@"上滑"' in settings_ui and 'setTitle:@"参数"' in settings_ui
-assert 'toggleSwipe' in plugin and 'BDSSwipeSetEnabled' in plugin and 'openSwipeParams' in plugin
-assert 'kBDSSwipeMinSeconds = 125' in plugin and 'kBDSBackMinSeconds = 420' in plugin
-assert 'arc4random_uniform(100) < 5' in plugin
-assert '返回发现在主页就点击视频标签' in settings_ui
 assert '-DBDS_MANAGER_BUILD=1' in build and '#if !BDS_MANAGER_BUILD' in settings_ui
-assert 'g_bdsMoveOn' in plugin and 'g_bdsBackOn' in plugin and 'g_bdsTapOn' in plugin
-assert 'cfgBool(@"autoSwipe", NO)' in plugin
 assert 'setTitle:@"恢复安全"' in settings_ui and 'setTitle:@"诊断自检  ›"' in settings_ui
 assert 'values[@"autoSwipe"]=@NO' not in policy
 assert 'didRandomize%@%@' in policy
@@ -105,8 +98,8 @@ assert 'y_mission_withdraw' in blocker and 'c_pv_withdraw' in blocker
 assert 'BDSInstallCashTelemetryBlocking();' in plugin
 assert plugin.count('loadConfig();') >= 3
 assert '0.50' not in release and '触发风控' not in release
-assert 'BDSpoofer_1.8.1_UI1.3_12.08.02.dylib' in build and 'UI1.1.dylib' not in build
-assert 'BDSpooferCraneManager_1.0.3-ui1_12.08.02_RootHide.deb' in build
+assert 'BDSpoofer_1.8.1_UI1.3_12.13.01.dylib' in build and 'UI1.1.dylib' not in build
+assert 'BDSpooferCraneManager_1.0.3-ui1_12.13.01_RootHide.deb' in build
 assert build.count('-Wl,-no_fixup_chains') >= 2
 assert 'cp build-ui1/BDSCraneManager_arm64 "$BDS_APP/BDSCraneManager"' in build
 assert 'lipo -create build-ui1/BDSCraneManager_arm64 build-ui1/BDSCraneManager_arm64e' not in build
@@ -126,7 +119,7 @@ assert 'cfgBool(@"cuidIsolation", NO) || !bds_cuidSlotChildActive(slot) || !orig
 assert 'BDSLoginDeviceDict' in plugin and 'ssologin' in plugin
 assert 'BDSPassEncryptedDi' in plugin and 'deviceInfoForLogin' in plugin
 assert 'BDSPassEnsureDVIF' in plugin and 'bds_my_uname' in plugin and '{"uname"' in plugin
-assert 'self.title = @"卍解 12.08.02"' in manager
+assert 'self.title = @"卍解 12.13.01"' in manager
 assert 'BDS_CRANE_PROBE' in manager and 'BDSCraneChildSurvived' in manager
 assert '[verified isEqualToDictionary:config]' in manager
 assert 'targetedScreenHwMachine' in plugin and 'targetedScreenHwMachine' in manager
@@ -201,7 +194,7 @@ for name in ['bds_my_stat','bds_my_lstat','bds_my_access','bds_my_fopen','bds_my
     assert strip_guards(plugin,name)==strip_guards(base,name),name
 for path in ['bdspoofer_config.plist','CraneManager/Info.plist','CraneManager/BDSCraneManager.entitlements','CraneManager/BDSCraneManager.libSandy.plist']:plistlib.loads((root/path).read_bytes())
 manager_info=plistlib.loads((root/'CraneManager/Info.plist').read_bytes())
-assert manager_info['CFBundleVersion']=='12.08.02' and manager_info['CFBundleShortVersionString']=='1.0.3-12.08.02'
+assert manager_info['CFBundleVersion']=='12.13.01' and manager_info['CFBundleShortVersionString']=='1.0.3-12.13.01'
 assert 'byg.iosios.net.crane-rootless' not in (root/'CraneManager/control').read_text(encoding='utf-8')
 assert 'CPU iPhone OS ' in plugin and 'setCustomUserAgent:' in plugin
 assert 'if (hw.length && f.count > 3) f[3] = hw;' in plugin
@@ -469,4 +462,4 @@ sync=function(plugin,'BDSBaiduScreenSyncValues')
 for bad in ['spoofBaiduTargetedModel','spoofBaiduTargetedSystem',
             'spoofBaiduTargetedPush','spoofBaiduTargeted"']:
     assert bad not in sync, bad
-print('PASS UI1.3 12.08.02: orange total random keeps the three separate random buttons, four rare actions are two rows, runtime switch honored by the cash blocker, X/M advanced-random parity, SE2 out of the random pool, boundary-matched dlopen paths, measured C-hook self-check, 9 baseline jailbreak functions unchanged')
+print('PASS UI1.3 12.13.01: orange total random keeps the three separate random buttons, four rare actions are two rows, runtime switch honored by the cash blocker, X/M advanced-random parity, SE2 out of the random pool, boundary-matched dlopen paths, measured C-hook self-check, 9 baseline jailbreak functions unchanged')
