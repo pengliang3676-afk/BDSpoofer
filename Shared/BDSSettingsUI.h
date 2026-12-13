@@ -238,8 +238,8 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
         UIButton *swipe = [UIButton buttonWithType:UIButtonTypeSystem];
         swipe.frame = CGRectMake(rightX + btnW + btnGap, 12, btnW, 34);
         swipe.backgroundColor = self.swipeOn
-            ? [UIColor colorWithRed:0.14 green:0.75 blue:0.34 alpha:1]
-            : [UIColor colorWithWhite:0.58 alpha:1];
+            ? [UIColor colorWithRed:0.90 green:0.12 blue:0.16 alpha:1]
+            : [UIColor colorWithRed:0.20 green:0.84 blue:0.38 alpha:1];
         swipe.layer.cornerRadius = 8;
         swipe.layer.masksToBounds = YES;
         swipe.titleLabel.font = [UIFont boldSystemFontOfSize:14];
@@ -1072,7 +1072,7 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) return @"冷重启极速后总开关默认关，但此处全部参数自动记住；点一次「上滑」或左侧红球「开」立刻按配置开跑。";
+    if (section == 0) return @"冷重启极速后总开关默认停（绿球「停」），但此处全部参数自动记住；点一次变红球「开」立刻按配置开跑。";
     if (section == 1) return @"只在二级播放页执行返回（已在底栏「视频」根页时直接跳过）；退回首页停 2–4 秒后自动点回「视频」，返回期间自动暂停滑动。";
     if (section == 2) return @"仅处理播完的广告、连续看视频「立即领取」与已解锁付费章节；广告倒计时播放中自动暂停，严格避开下载/详情/购买类按钮。长按左侧「开/停」球可直接打开本页。";
     return nil;

@@ -1322,10 +1322,12 @@ static NSString *BDSAutoSwipeRecentLogsText(void) {
     return [tail componentsJoinedByString:@"\n"];
 }
 
-#pragma mark - 七、左侧固定「开/停」悬浮球（红底白边「开」/ 绿底白边「停」，永不缩边）
+#pragma mark - 七、左侧固定「开/停」悬浮球（1:1 对齐 XingLanSwipe：54pt、左5/中+68.5、红开执行/绿停暂停）
 
 static const void *BDSASDockButtonKey = &BDSASDockButtonKey;
-static const CGFloat kBDSASDockSize = 42.0;
+static const CGFloat kBDSASDockSize = 54.0;
+static const CGFloat kBDSASDockLeading = 5.0;
+static const CGFloat kBDSASDockCenterOffset = 68.5;
 
 @interface BDSASDockController : NSObject
 + (instancetype)shared;
@@ -1345,11 +1347,11 @@ static const CGFloat kBDSASDockSize = 42.0;
 - (void)applyStyleToButton:(UIButton *)btn {
     if (!btn) return;
     BOOL running = BDSAutoSwipeIsRunning();
-    // 未运行：红底白边「开」；运行中：绿底白边「停」（与用户截图一致）
+    // 严格对齐 XingLanSwipe：红色「开」= 正在执行指令；绿色「停」= 已暂停/未运行
     btn.backgroundColor = running
-        ? [UIColor colorWithRed:0.14 green:0.82 blue:0.33 alpha:0.95]
-        : [UIColor colorWithRed:0.80 green:0.08 blue:0.16 alpha:0.95];
-    [btn setTitle:(running ? @"停" : @"开") forState:UIControlStateNormal];
+        ? [UIColor colorWithRed:0.90 green:0.12 blue:0.16 alpha:0.90]
+        : [UIColor colorWithRed:0.20 green:0.84 blue:0.38 alpha:0.94];
+    [btn setTitle:(running ? @"开" : @"停") forState:UIControlStateNormal];
     btn.hidden = !BDSASDockOn();
 }
 
@@ -1369,31 +1371,42 @@ static const CGFloat kBDSASDockSize = 42.0;
         UIView *container = overlay.rootViewController.view;
         UIButton *btn = objc_getAssociatedObject(overlay, BDSASDockButtonKey);
         if (!btn) {
+            UIEdgeInsets safe = overlay.safeAreaInsets;
             CGFloat ch = CGRectGetHeight(overlay.bounds);
-            CGFloat cy = ch * ((CGFloat)cfgInt(@"autoSwipeDockYPermille", 600) / 1000.0);
-            cy = MIN(MAX(cy, kBDSASDockSize / 2.0 + 54.0), ch - kBDSASDockSize / 2.0 - 74.0);
-            btn = [UIButton buttonWithType:UIButtonTypeSystem];
-            btn.frame = CGRectMake(6.0, cy - kBDSASDockSize / 2.0, kBDSASDockSize, kBDSASDockSize);
+            CGFloat safeMidY = safe.top + (ch - safe.top - safe.bottom) / 2.0;
+            NSInteger savedPermille = cfgInt(@"autoSwipeDockYPermille", 0);
+            CGFloat cy = (savedPermille > 0)
+                ? (ch * ((CGFloat)savedPermille / 1000.0))
+                : (safeMidY + kBDSASDockCenterOffset);
+            cy = MIN(MAX(cy, safe.top + kBDSASDockSize / 2.0 + 10.0),
+                     ch - safe.bottom - kBDSASDockSize / 2.0 - 10.0);
+            CGFloat x = safe.left + kBDSASDockLeading;
+
+            btn = [UIButton buttonWithType:UIButtonTypeCustom];
+            btn.frame = CGRectMake(x, cy - kBDSASDockSize / 2.0, kBDSASDockSize, kBDSASDockSize);
             btn.autoresizingMask = UIViewAutoresizingFlexibleRightMargin |
                                    UIViewAutoresizingFlexibleTopMargin |
                                    UIViewAutoresizingFlexibleBottomMargin;
             btn.layer.cornerRadius = kBDSASDockSize / 2.0;
-            btn.layer.borderWidth = 2.0;
-            btn.layer.borderColor = UIColor.whiteColor.CGColor;
+            btn.layer.borderWidth = 1.5;
+            btn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.80].CGColor;
             btn.layer.shadowColor = UIColor.blackColor.CGColor;
-            btn.layer.shadowOpacity = 0.25;
+            btn.layer.shadowOpacity = 0.35;
             btn.layer.shadowRadius = 4.0;
-            btn.layer.shadowOffset = CGSizeMake(0, 2);
+            btn.layer.shadowOffset = CGSizeZero;
             btn.accessibilityLabel = @"自动上滑开关";
             [btn setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-            btn.titleLabel.font = [UIFont boldSystemFontOfSize:17.0];
+            btn.titleLabel.font = [UIFont boldSystemFontOfSize:22.0];
+            btn.titleLabel.adjustsFontSizeToFitWidth = YES;
+            btn.titleLabel.minimumScaleFactor = 0.72;
             [btn addTarget:self action:@selector(dockTapped:) forControlEvents:UIControlEventTouchUpInside];
 
             UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(dockPanned:)];
             [btn addGestureRecognizer:pan];
 
             UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(dockLongPressed:)];
-            lp.minimumPressDuration = 0.45;
+            lp.minimumPressDuration = 0.35;
+            lp.cancelsTouchesInView = YES;
             [btn addGestureRecognizer:lp];
 
             [container addSubview:btn];
@@ -1408,7 +1421,7 @@ static const CGFloat kBDSASDockSize = 42.0;
     BDSAutoSwipeSetRunning(!BDSAutoSwipeIsRunning());
     [self applyStyleToButton:btn];
     [UIView animateWithDuration:0.10 animations:^{
-        btn.transform = CGAffineTransformMakeScale(0.90, 0.90);
+        btn.transform = CGAffineTransformMakeScale(0.92, 0.92);
     } completion:^(BOOL finished) {
         (void)finished;
         [UIView animateWithDuration:0.12 animations:^{
@@ -1419,6 +1432,8 @@ static const CGFloat kBDSASDockSize = 42.0;
 
 - (void)dockLongPressed:(UILongPressGestureRecognizer *)lp {
     if (lp.state != UIGestureRecognizerStateBegan) return;
+    UIImpactFeedbackGenerator *fb = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+    [fb impactOccurred];
     if (g_bdsASOnOpenParams) g_bdsASOnOpenParams();
 }
 
@@ -1432,9 +1447,10 @@ static const CGFloat kBDSASDockSize = 42.0;
     }
     CGPoint tr = [pan translationInView:container];
     CGFloat half = kBDSASDockSize / 2.0;
+    UIEdgeInsets safe = container.window.safeAreaInsets;
     CGFloat ch = CGRectGetHeight(container.bounds);
-    CGFloat ny = MIN(MAX(btn.center.y + tr.y, half + 54.0), ch - half - 74.0);
-    btn.center = CGPointMake(6.0 + half, ny);
+    CGFloat ny = MIN(MAX(btn.center.y + tr.y, safe.top + half + 10.0), ch - safe.bottom - half - 10.0);
+    btn.center = CGPointMake(safe.left + kBDSASDockLeading + half, ny);
     [pan setTranslation:CGPointZero inView:container];
     if (pan.state == UIGestureRecognizerStateEnded ||
         pan.state == UIGestureRecognizerStateCancelled ||
