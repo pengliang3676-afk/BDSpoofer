@@ -988,6 +988,9 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
 @property(nonatomic,assign) NSInteger swipeMax;
 @property(nonatomic,assign) BOOL downOn;
 @property(nonatomic,assign) NSInteger downPct;
+@property(nonatomic,assign) BOOL novelOn;
+@property(nonatomic,assign) NSInteger novelMin;
+@property(nonatomic,assign) NSInteger novelMax;
 @property(nonatomic,assign) BOOL backOn;
 @property(nonatomic,assign) NSInteger backMin;
 @property(nonatomic,assign) NSInteger backMax;
@@ -995,6 +998,7 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
 @property(nonatomic,assign) BOOL dockOn;
 @property(nonatomic,copy) void (^saveConfig)(NSDictionary *changes);
 @property(nonatomic,copy) void (^testSwipeOnce)(void);
+@property(nonatomic,copy) void (^testNovelOnce)(void);
 @property(nonatomic,copy) void (^testBackOnce)(void);
 @property(nonatomic,copy) void (^clearLogs)(void);
 @property(nonatomic,copy) NSString *(^statusProvider)(void);
@@ -1055,26 +1059,29 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
     return f;
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 5; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return 4; // 上下滑开关 / 间隔 / 偶发回滑 / 回滑概率
-    if (section == 1) return 2; // 定时返回开关 / 间隔
-    if (section == 2) return 2; // 关闭弹窗开关 / 左侧悬浮球开关
-    return 3;                   // 试滑试返回 / 实时状态 / 最近日志+清空
+    if (section == 1) return 2; // 小说翻页开关 / 间隔
+    if (section == 2) return 2; // 定时返回开关 / 间隔
+    if (section == 3) return 2; // 关闭弹窗开关 / 左侧悬浮球开关
+    return 3;                   // 试滑试翻试返回 / 实时状态 / 最近日志+清空
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     if (section == 0) return @"一、视频页上下滑（拟人手势）";
-    if (section == 1) return @"二、定时返回（仅二级播放页）";
-    if (section == 2) return @"三、关闭弹窗与悬浮球";
-    return @"四、当场验收与运行日志";
+    if (section == 1) return @"二、小说页自动翻页（自动识别）";
+    if (section == 2) return @"三、定时返回（仅二级视频页）";
+    if (section == 3) return @"四、关闭弹窗与悬浮球";
+    return @"五、当场验收与运行日志";
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) return @"App 启动默认自动开启（红球「开」），全部参数自动记住；在登录/验证码/提现等敏感页或非视频页会自动静默暂停，点红球可随时变绿「停」。";
-    if (section == 1) return @"只在二级/多层播放页逐层连续返回，直到回到带底栏根页为止（已在底栏根页时跳过）；退回首页停 2–4 秒后自动点回「视频」，返回期间自动暂停滑动。";
-    if (section == 2) return @"仅处理播完的广告、连续看视频「立即领取」与已解锁付费章节；广告倒计时播放中自动暂停，严格避开下载/详情/购买类按钮。长按左侧「开/停」球可直接打开本页。";
+    if (section == 0) return @"App 启动默认自动开启（红球「开」），全部参数自动记住；在登录/验证码/提现等敏感页会自动静默暂停，点红球可随时变绿「停」。";
+    if (section == 1) return @"进入小说阅读页自动切到本模式（无需手切，不触发视频定时返回）；兼容左右平移、仿真与上下滚屏，手势严格锁在正文带（16%–66%），绝不点底部广告栏。";
+    if (section == 2) return @"只在二级/多层视频页逐层连续返回，直到回到带底栏根页为止（已在底栏根页或小说页时跳过）；退回首页停 2–4 秒后自动点回「视频」，返回期间自动暂停滑动。";
+    if (section == 3) return @"自动关闭播完的广告、连续看视频「立即领取」、已解锁付费章节及小说充值/买断/VIP弹窗；广告倒计时播放中自动暂停，严格避开充值/购买/下载/详情类高危按钮。长按左侧「开/停」球可直接打开本页。";
     return nil;
 }
 
@@ -1150,14 +1157,18 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
         return cell;
     }
     if (indexPath.section == 1) {
+        if (indexPath.row == 0) return [self bdsSwitchCellWithTitle:@"小说自动翻页" on:self.novelOn tag:15];
+        return [self bdsRangeCellWithTitle:@"翻页间隔" lo:self.novelMin hi:self.novelMax loTag:5 hiTag:6];
+    }
+    if (indexPath.section == 2) {
         if (indexPath.row == 0) return [self bdsSwitchCellWithTitle:@"定时返回" on:self.backOn tag:12];
         return [self bdsRangeCellWithTitle:@"返回间隔" lo:self.backMin hi:self.backMax loTag:3 hiTag:4];
     }
-    if (indexPath.section == 2) {
+    if (indexPath.section == 3) {
         if (indexPath.row == 0) return [self bdsSwitchCellWithTitle:@"自动关闭弹窗" on:self.popupOn tag:13];
         return [self bdsSwitchCellWithTitle:@"显示左侧固定「开/停」球" on:self.dockOn tag:14];
     }
-    // Section 3：验收与日志
+    // Section 4：验收与日志
     if (indexPath.row == 0) {
         UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
@@ -1165,28 +1176,48 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
         b1.translatesAutoresizingMaskIntoConstraints = NO;
         b1.backgroundColor = [UIColor colorWithRed:0.08 green:0.46 blue:0.90 alpha:1];
         b1.layer.cornerRadius = 9;
-        b1.titleLabel.font = [UIFont boldSystemFontOfSize:14];
+        b1.titleLabel.font = [UIFont boldSystemFontOfSize:13];
+        b1.titleLabel.adjustsFontSizeToFitWidth = YES;
+        b1.titleLabel.minimumScaleFactor = 0.78;
         [b1 setTitle:@"立即试滑 1 次" forState:UIControlStateNormal];
         [b1 setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
         [b1 addTarget:self action:@selector(testSwipeTapped) forControlEvents:UIControlEventTouchUpInside];
+
+        UIButton *bNovel = [UIButton buttonWithType:UIButtonTypeSystem];
+        bNovel.translatesAutoresizingMaskIntoConstraints = NO;
+        bNovel.backgroundColor = [UIColor colorWithRed:0.46 green:0.24 blue:0.86 alpha:1];
+        bNovel.layer.cornerRadius = 9;
+        bNovel.titleLabel.font = [UIFont boldSystemFontOfSize:13];
+        bNovel.titleLabel.adjustsFontSizeToFitWidth = YES;
+        bNovel.titleLabel.minimumScaleFactor = 0.78;
+        [bNovel setTitle:@"立即试翻 1 页" forState:UIControlStateNormal];
+        [bNovel setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        [bNovel addTarget:self action:@selector(testNovelTapped) forControlEvents:UIControlEventTouchUpInside];
 
         UIButton *b2 = [UIButton buttonWithType:UIButtonTypeSystem];
         b2.translatesAutoresizingMaskIntoConstraints = NO;
         b2.backgroundColor = [UIColor colorWithRed:0.90 green:0.46 blue:0.06 alpha:1];
         b2.layer.cornerRadius = 9;
-        b2.titleLabel.font = [UIFont boldSystemFontOfSize:14];
+        b2.titleLabel.font = [UIFont boldSystemFontOfSize:13];
+        b2.titleLabel.adjustsFontSizeToFitWidth = YES;
+        b2.titleLabel.minimumScaleFactor = 0.78;
         [b2 setTitle:@"立即试返回 1 次" forState:UIControlStateNormal];
         [b2 setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
         [b2 addTarget:self action:@selector(testBackTapped) forControlEvents:UIControlEventTouchUpInside];
 
         [cell.contentView addSubview:b1];
+        [cell.contentView addSubview:bNovel];
         [cell.contentView addSubview:b2];
         [NSLayoutConstraint activateConstraints:@[
             [b1.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:12],
             [b1.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:10],
             [b1.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-10],
             [b1.heightAnchor constraintEqualToConstant:38],
-            [b2.leadingAnchor constraintEqualToAnchor:b1.trailingAnchor constant:10],
+            [bNovel.leadingAnchor constraintEqualToAnchor:b1.trailingAnchor constant:8],
+            [bNovel.topAnchor constraintEqualToAnchor:b1.topAnchor],
+            [bNovel.bottomAnchor constraintEqualToAnchor:b1.bottomAnchor],
+            [bNovel.widthAnchor constraintEqualToAnchor:b1.widthAnchor],
+            [b2.leadingAnchor constraintEqualToAnchor:bNovel.trailingAnchor constant:8],
             [b2.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-12],
             [b2.topAnchor constraintEqualToAnchor:b1.topAnchor],
             [b2.bottomAnchor constraintEqualToAnchor:b1.bottomAnchor],
@@ -1216,18 +1247,18 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.section == 3 && indexPath.row == 2) {
+    if (indexPath.section == 4 && indexPath.row == 2) {
         UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"运行日志"
                                                                        message:nil
                                                                 preferredStyle:UIAlertControllerStyleActionSheet];
         [sheet addAction:[UIAlertAction actionWithTitle:@"刷新状态与日志" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
             (void)a;
-            [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:3] withRowAnimation:UITableViewRowAnimationNone];
+            [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:4] withRowAnimation:UITableViewRowAnimationNone];
         }]];
         [sheet addAction:[UIAlertAction actionWithTitle:@"清空日志与计数" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
             (void)a;
             if (self.clearLogs) self.clearLogs();
-            [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:3] withRowAnimation:UITableViewRowAnimationNone];
+            [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:4] withRowAnimation:UITableViewRowAnimationNone];
         }]];
         [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
         if (sheet.popoverPresentationController) {
@@ -1245,6 +1276,7 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
     else if (sw.tag == 12) { self.backOn  = sw.on; chg = @{@"autoSwipeBackOn": @(sw.on)}; }
     else if (sw.tag == 13) { self.popupOn = sw.on; chg = @{@"autoSwipePopupOn": @(sw.on)}; }
     else if (sw.tag == 14) { self.dockOn  = sw.on; chg = @{@"autoSwipeDockOn": @(sw.on)}; }
+    else if (sw.tag == 15) { self.novelOn = sw.on; chg = @{@"autoSwipeNovelOn": @(sw.on)}; }
     if (chg && self.saveConfig) self.saveConfig(chg);
 }
 
@@ -1256,6 +1288,14 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
 - (void)testSwipeTapped {
     [self.view endEditing:YES];
     void (^fn)(void) = self.testSwipeOnce;
+    [self dismissViewControllerAnimated:YES completion:^{
+        if (fn) fn();
+    }];
+}
+
+- (void)testNovelTapped {
+    [self.view endEditing:YES];
+    void (^fn)(void) = self.testNovelOnce;
     [self dismissViewControllerAnimated:YES completion:^{
         if (fn) fn();
     }];
@@ -1275,10 +1315,12 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
     NSInteger *slot = NULL;
     NSInteger other = 0, minBound = 3, maxBound = 3600;
     BOOL isMin = YES;
-    if (field.tag == 1)      { key = @"autoSwipeMinSec";     slot = &_swipeMin; other = self.swipeMax; }
-    else if (field.tag == 2) { key = @"autoSwipeMaxSec";     slot = &_swipeMax; other = self.swipeMin; isMin = NO; }
-    else if (field.tag == 3) { key = @"autoSwipeBackMinSec"; slot = &_backMin;  other = self.backMax;  minBound = 10; maxBound = 7200; }
-    else if (field.tag == 4) { key = @"autoSwipeBackMaxSec"; slot = &_backMax;  other = self.backMin;  minBound = 10; maxBound = 7200; isMin = NO; }
+    if (field.tag == 1)      { key = @"autoSwipeMinSec";      slot = &_swipeMin; other = self.swipeMax; }
+    else if (field.tag == 2) { key = @"autoSwipeMaxSec";      slot = &_swipeMax; other = self.swipeMin; isMin = NO; }
+    else if (field.tag == 3) { key = @"autoSwipeBackMinSec";  slot = &_backMin;  other = self.backMax;  minBound = 10; maxBound = 7200; }
+    else if (field.tag == 4) { key = @"autoSwipeBackMaxSec";  slot = &_backMax;  other = self.backMin;  minBound = 10; maxBound = 7200; isMin = NO; }
+    else if (field.tag == 5) { key = @"autoSwipeNovelMinSec"; slot = &_novelMin; other = self.novelMax; minBound = 2;  maxBound = 3600; }
+    else if (field.tag == 6) { key = @"autoSwipeNovelMaxSec"; slot = &_novelMax; other = self.novelMin; minBound = 2;  maxBound = 3600; isMin = NO; }
     if (!key || !slot) return;
     BOOL ok = (n >= minBound && n <= maxBound && ((isMin && n < other) || (!isMin && n > other)));
     if (!ok) {

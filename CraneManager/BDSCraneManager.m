@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.13.07：插件 M 新增小说自动翻页（自动识别阅读页/严避底部广告）+ 安全自动关闭小说充值/买断弹窗；管理器仅同步版本号。
 //  12.13.06：插件 M 左侧悬浮球默认位置精准对齐 XingLanSwipe 原版（+68.5pt / 61.8%）；管理器仅同步版本号。
 //  12.13.05：插件 M 自动上滑启动即默认开启、上移悬浮球、逐层连续返回、敏感页安全盾及默认 90-150s/120-240s；管理器仅同步版本号。
 //  12.13.04：插件 M 左侧固定悬浮球 1:1 对齐 XingLanSwipe（54pt/左5中+68.5/红开绿停）；管理器无功能改动，同步版本号。
@@ -746,7 +747,7 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.13.06";
+    self.title = @"卍解 12.13.07";
     self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.selectedContainerIDs = [NSMutableSet set];
     self.targetedSelectionKeys = [NSMutableSet set];

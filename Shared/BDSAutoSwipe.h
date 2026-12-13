@@ -25,12 +25,15 @@ typedef NS_ENUM(NSInteger, BDSASPhase) {
     BDSASPhaseSwiping = 1,       // 正在多帧拟人滑动 + 0.45s 翻页核验
     BDSASPhaseReturning = 2,     // 正在二级页返回 → 首页停 2–4s → 切回视频
     BDSASPhaseClosingPopup = 3,  // 正在关弹窗 + 2.5s 画面冷却
+    BDSASPhaseTurningPage = 4,   // 正在小说页翻页（严守正文区，避开底部广告）
 };
 
 static const NSInteger kBDSASDefaultSwipeMin = 90;
 static const NSInteger kBDSASDefaultSwipeMax = 150;
 static const NSInteger kBDSASDefaultBackMin  = 120;
 static const NSInteger kBDSASDefaultBackMax  = 240;
+static const NSInteger kBDSASDefaultNovelMin = 5;
+static const NSInteger kBDSASDefaultNovelMax = 10;
 static const NSInteger kBDSASMaxBackSteps    = 8;
 
 static BOOL g_bdsASRunning = NO;         // 每次冷启动默认关，不持久化
@@ -38,6 +41,7 @@ static BDSASPhase g_bdsASPhase = BDSASPhaseIdle;
 static uint64_t g_bdsASGen = 0;          // 每次启停递增，自动失效旧定时器
 static NSTimeInterval g_bdsASSwipeDue = 0;
 static NSTimeInterval g_bdsASBackDue = 0;
+static NSTimeInterval g_bdsASNovelDue = 0;
 static BOOL g_bdsASLastWasDown = NO;     // 避免连续两次偶发回滑
 static BOOL g_bdsASAdCountdownNoted = NO;
 static BOOL g_bdsASAdSeenPrevTick = NO;
@@ -49,9 +53,11 @@ static uint64_t g_bdsASStatUpGesture = 0;
 static uint64_t g_bdsASStatUpFallback = 0;
 static uint64_t g_bdsASStatDown = 0;
 static uint64_t g_bdsASStatBack = 0;
+static uint64_t g_bdsASStatNovelPage = 0;
 static uint64_t g_bdsASStatPopupAd = 0;
 static uint64_t g_bdsASStatPopupClaim = 0;
 static uint64_t g_bdsASStatPopupUnlock = 0;
+static uint64_t g_bdsASStatPopupPay = 0;
 static uint64_t g_bdsASStatSkip = 0;
 static NSMutableArray<NSString *> *g_bdsASLogs = nil;
 
@@ -62,6 +68,7 @@ static void (^g_bdsASOnOpenParams)(void) = nil;
 // 持久化读写辅助
 static BOOL BDSASMoveOn(void)    { return cfgBool(@"autoSwipeMoveOn", YES); }
 static BOOL BDSASDownOn(void)    { return cfgBool(@"autoSwipeDownOn", YES); }
+static BOOL BDSASNovelOn(void)   { return cfgBool(@"autoSwipeNovelOn", YES); }
 static BOOL BDSASBackOn(void)    { return cfgBool(@"autoSwipeBackOn", YES); }
 static BOOL BDSASPopupOn(void)   { return cfgBool(@"autoSwipePopupOn", YES); }
 static BOOL BDSASDockOn(void)    { return cfgBool(@"autoSwipeDockOn", YES); }
@@ -99,6 +106,20 @@ static NSInteger BDSASBackMax(void) {
     return hi;
 }
 
+static NSInteger BDSASNovelMin(void) {
+    NSInteger lo = cfgInt(@"autoSwipeNovelMinSec", kBDSASDefaultNovelMin);
+    NSInteger hi = cfgInt(@"autoSwipeNovelMaxSec", kBDSASDefaultNovelMax);
+    if (lo < 2 || lo > 3600 || hi < 2 || hi > 3600 || lo >= hi) return kBDSASDefaultNovelMin;
+    return lo;
+}
+
+static NSInteger BDSASNovelMax(void) {
+    NSInteger lo = cfgInt(@"autoSwipeNovelMinSec", kBDSASDefaultNovelMin);
+    NSInteger hi = cfgInt(@"autoSwipeNovelMaxSec", kBDSASDefaultNovelMax);
+    if (lo < 2 || lo > 3600 || hi < 2 || hi > 3600 || lo >= hi) return kBDSASDefaultNovelMax;
+    return hi;
+}
+
 static NSTimeInterval BDSASRandDelay(double lo, double hi) {
     if (hi <= lo) return lo;
     uint32_t steps = (uint32_t)((hi - lo) * 10.0);
@@ -111,6 +132,7 @@ static NSString *BDSASPhaseName(BDSASPhase phase) {
         case BDSASPhaseSwiping:      return @"拟人滑动中";
         case BDSASPhaseReturning:    return @"返回并回视频中";
         case BDSASPhaseClosingPopup: return @"关闭弹窗冷却中";
+        case BDSASPhaseTurningPage:  return @"小说翻页中";
     }
     return @"未知";
 }
@@ -131,9 +153,11 @@ static void BDSASResetLogs(void) {
     g_bdsASStatUpFallback = 0;
     g_bdsASStatDown = 0;
     g_bdsASStatBack = 0;
+    g_bdsASStatNovelPage = 0;
     g_bdsASStatPopupAd = 0;
     g_bdsASStatPopupClaim = 0;
     g_bdsASStatPopupUnlock = 0;
+    g_bdsASStatPopupPay = 0;
     g_bdsASStatSkip = 0;
     [g_bdsASLogs removeAllObjects];
 }
@@ -290,7 +314,8 @@ static BOOL BDSASClassIsSensitivePage(NSString *name) {
     dispatch_once(&once, ^{
         sensitiveTokens = @[@"Login", @"Passport", @"SAPI", @"SMS", @"Verify",
                             @"Auth", @"Captcha", @"Register", @"Withdraw",
-                            @"Setting", @"BindPhone", @"RealName", @"CashOut"];
+                            @"Setting", @"BindPhone", @"RealName", @"CashOut",
+                            @"SKStoreProduct", @"AMSUIPayment", @"SKPayment"];
     });
     for (NSString *tok in sensitiveTokens) {
         if ([name localizedCaseInsensitiveContainsString:tok]) return YES;
@@ -1046,7 +1071,10 @@ static BOOL BDSASHasExcludedWord(NSString *text) {
     dispatch_once(&once, ^{
         badWords = @[@"下载", @"详情", @"查看", @"重播", @"购买", @"支付", @"了解",
                      @"关注", @"点赞", @"选集", @"分享", @"收藏", @"金币", @"安装",
-                     @"立即体验", @"去看看", @"免费领", @"看广告", @"打开", @"顾问", @"服务"];
+                     @"立即体验", @"去看看", @"免费领", @"看广告", @"打开", @"顾问", @"服务",
+                     @"充值", @"买断", @"开通", @"续费", @"付款", @"微信", @"支付宝",
+                     @"订阅", @"升级", @"解锁", @"会员", @"VIP", @"vip", @"¥", @"￥",
+                     @"元", @"批量", @"全本", @"首充", @"去充值", @"去开通", @"领福利", @"看视频"];
     });
     for (NSString *w in badWords) {
         if ([text containsString:w]) return YES;
@@ -1267,14 +1295,633 @@ static BOOL BDSASTryCloseUnlockedChapter(void) {
     return NO;
 }
 
-#pragma mark - 六、单线程互斥主调度循环（4 级优先级）
+#pragma mark - 五B、小说阅读页识别、严避广告区翻页与充值/买断弹窗自动关闭
+
+// 判定视图及其祖先链是否属于小说底部广告栏、浮层广告或阅读菜单栏（绝不触碰）
+static BOOL BDSASViewIsNovelAdOrBar(UIView *view) {
+    for (UIView *v = view; v; v = v.superview) {
+        NSString *cn = NSStringFromClass(v.class);
+        if ([cn containsString:@"BottomBar"] || [cn containsString:@"FloatAd"] ||
+            [cn containsString:@"AdView"] || [cn containsString:@"Banner"] ||
+            [cn containsString:@"AdPic"] || [cn containsString:@"AdVideo"] ||
+            [cn containsString:@"AdThreePic"] || [cn containsString:@"MenuBar"] ||
+            [cn containsString:@"OperatingPanel"] || [cn containsString:@"Caliper"] ||
+            [cn containsString:@"NewTopOperation"] || [cn containsString:@"FontAdjust"] ||
+            [cn containsString:@"MorePanel"] || [cn containsString:@"IncentiveTask"] ||
+            [cn containsString:@"AudioService"] || [cn containsString:@"BottomPlayer"]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static BOOL BDSASClassIsNovelReaderPage(NSString *name) {
+    if (!name.length) return NO;
+    // 排除书架 / 书城 / 搜索 / 目录 / 设置 / 账户 / 详情 / 下载等非正文阅读页
+    static NSArray<NSString *> *excludeTokens;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        excludeTokens = @[@"NovelHome", @"BookShelf", @"BookStore", @"Search", @"Account",
+                          @"Catalog", @"Download", @"Setting", @"Detail", @"EditGroup",
+                          @"Sift", @"AddShelf", @"SecondBar", @"LiteFeed", @"LiteHome",
+                          @"PersonalCenter", @"BuyView", @"BuySub", @"Charge", @"Recharge",
+                          @"VipPanel", @"Popup", @"Welfare", @"Audio", @"Login", @"Share"];
+    });
+    for (NSString *ex in excludeTokens) {
+        if ([name localizedCaseInsensitiveContainsString:ex]) return NO;
+    }
+    return [name containsString:@"BDReaderController"] ||
+           [name containsString:@"BBANLegalReaderController"] ||
+           [name containsString:@"BBANLocalReaderController"] ||
+           [name containsString:@"BNMHijackReaderController"] ||
+           [name containsString:@"BDReaderPageController"] ||
+           [name containsString:@"BDReaderSimulationPageController"] ||
+           [name containsString:@"BBANovelPageViewController"] ||
+           [name containsString:@"BBANovelRootViewController"] ||
+           [name containsString:@"BBANovelViewController"] ||
+           [name containsString:@"BBANovelUIViewController"] ||
+           ([name containsString:@"Reader"] && [name hasSuffix:@"Controller"] && ![name containsString:@"Web"]);
+}
+
+// 递归查找小说阅读器内的真实滚动容器（严格跳过底部广告条/菜单/弹窗，保留横向与竖向两种阅读模式）
+static UIScrollView *BDSASFindNovelScrollView(UIView *v, UIWindow *w, BOOL *isHorizontalOut, int depth) {
+    if (!v || !w || depth > 96 || v.hidden || v.alpha < 0.05) return nil;
+    if (BDSASViewIsNovelAdOrBar(v)) return nil;
+    NSString *cn = NSStringFromClass(v.class);
+    UIScrollView *best = nil;
+    BOOL bestHoriz = YES;
+    if ([v isKindOfClass:UIScrollView.class] && BDSASOnScreen(v, w)) {
+        UIScrollView *sv = (UIScrollView *)v;
+        CGRect box = [sv convertRect:sv.bounds toView:w];
+        if (sv.scrollEnabled &&
+            box.size.width >= w.bounds.size.width * 0.72 &&
+            box.size.height >= w.bounds.size.height * 0.45 &&
+            CGRectGetMinY(box) < w.bounds.size.height * 0.35) {
+            BOOL isKnownHoriz = [cn containsString:@"BDReaderHorizontalScrollView"];
+            BOOL isKnownVert  = [cn containsString:@"BDReaderVerticalCollectionView"];
+            BOOL canH = sv.contentSize.width > sv.bounds.size.width + 20.0;
+            BOOL canV = sv.contentSize.height > sv.bounds.size.height + 20.0;
+            if (isKnownHoriz) {
+                if (isHorizontalOut) *isHorizontalOut = YES;
+                return sv;
+            }
+            if (isKnownVert) {
+                if (isHorizontalOut) *isHorizontalOut = NO;
+                return sv;
+            }
+            if (canH && sv.pagingEnabled) {
+                best = sv;
+                bestHoriz = YES;
+            } else if (canV && !canH) {
+                best = sv;
+                bestHoriz = NO;
+            }
+        }
+    }
+    for (UIView *sub in v.subviews) {
+        BOOL subHoriz = YES;
+        UIScrollView *cand = BDSASFindNovelScrollView(sub, w, &subHoriz, depth + 1);
+        if (cand) {
+            NSString *ccn = NSStringFromClass(cand.class);
+            if ([ccn containsString:@"BDReaderHorizontalScrollView"] ||
+                [ccn containsString:@"BDReaderVerticalCollectionView"]) {
+                if (isHorizontalOut) *isHorizontalOut = subHoriz;
+                return cand;
+            }
+            if (!best || (cand.pagingEnabled && !best.pagingEnabled)) {
+                best = cand;
+                bestHoriz = subHoriz;
+            }
+        }
+    }
+    if (best && isHorizontalOut) *isHorizontalOut = bestHoriz;
+    return best;
+}
+
+static BOOL BDSASViewTreeHasReaderView(UIView *v, UIWindow *w, int depth) {
+    if (!v || !w || depth > 64 || v.hidden || v.alpha < 0.05) return NO;
+    NSString *cn = NSStringFromClass(v.class);
+    if ([cn containsString:@"BDReaderHorizontalScrollView"] ||
+        [cn containsString:@"BDReaderVerticalCollectionView"] ||
+        [cn containsString:@"BDReaderHorizontalRenderView"] ||
+        [cn containsString:@"BDReaderPageMiddleContainerView"] ||
+        [cn containsString:@"BDReaderTabPageView"]) {
+        return BDSASOnScreen(v, w);
+    }
+    for (UIView *sub in v.subviews) {
+        if (BDSASViewTreeHasReaderView(sub, w, depth + 1)) return YES;
+    }
+    return NO;
+}
+
+// 小说阅读菜单/目录/字体设置条是否正在展开（展开时暂停翻页，不抢用户操作）
+static BOOL BDSASIsNovelMenuOpenInView(UIView *v, UIWindow *w, int depth) {
+    if (!v || !w || depth > 48 || v.hidden || v.alpha < 0.05) return NO;
+    NSString *cn = NSStringFromClass(v.class);
+    if ([cn containsString:@"BDReaderMenuBar"] ||
+        [cn containsString:@"BBANovelReaderOperatingPanel"] ||
+        [cn containsString:@"BDReaderNewTopOperationView"] ||
+        [cn containsString:@"BDReaderFontAdjustView"] ||
+        [cn containsString:@"BDNovelReaderMorePanel"] ||
+        [cn containsString:@"BDReaderCatalogue"]) {
+        CGRect box = [v convertRect:v.bounds toView:w];
+        if (box.size.width >= 60 && box.size.height >= 36 && CGRectIntersectsRect(box, w.bounds)) {
+            return YES;
+        }
+    }
+    for (UIView *sub in v.subviews) {
+        if (BDSASIsNovelMenuOpenInView(sub, w, depth + 1)) return YES;
+    }
+    return NO;
+}
+
+static BOOL BDSASIsOnNovelPage(UIWindow *content, UIScrollView **scrollOut, BOOL *isHorizOut, NSString **vcNameOut) {
+    if (!content.rootViewController) return NO;
+    NSMutableArray<UIViewController *> *vcs = [NSMutableArray array];
+    BDSASCollectVisibleVCs(content.rootViewController, vcs, 0);
+    BOOL matchedReaderVC = NO;
+    NSString *matchedName = nil;
+    for (UIViewController *vc in [vcs reverseObjectEnumerator]) {
+        NSString *cn = NSStringFromClass(vc.class);
+        if (BDSASClassIsNovelReaderPage(cn)) {
+            matchedReaderVC = YES;
+            matchedName = cn;
+            break;
+        }
+    }
+    if (!matchedReaderVC && BDSASViewTreeHasReaderView(content, content, 0)) {
+        matchedReaderVC = YES;
+        matchedName = BDSASCurrentTopVCName(content);
+    }
+    if (vcNameOut) *vcNameOut = matchedName ?: BDSASCurrentTopVCName(content);
+    if (!matchedReaderVC) return NO;
+
+    BOOL horiz = YES;
+    UIScrollView *sv = BDSASFindNovelScrollView(content, content, &horiz, 0);
+    if (scrollOut) *scrollOut = sv;
+    if (isHorizOut) *isHorizOut = horiz;
+    return YES;
+}
+
+// 尝试调用百度小说阅读器原生的下一页方法（仿真/覆盖/UIPageViewController 模式）
+static BOOL BDSASTryNovelNativeNextPage(UIWindow *content) {
+    if (!content.rootViewController) return NO;
+    NSMutableArray<UIViewController *> *vcs = [NSMutableArray array];
+    BDSASCollectVisibleVCs(content.rootViewController, vcs, 0);
+
+    // 1) 优先尝试百度阅读器自带的翻下一页选择器（同时探测 VC 本身及其 readerController/pageController 子引擎）
+    SEL animSel = NSSelectorFromString(@"goToNextPageAnimation:");
+    NSArray<NSString *> *noArgSels = @[@"goToNextPage", @"gotoNextPage", @"autoNextPage", @"nextPage"];
+    NSArray<NSString *> *subPropSels = @[@"pageController", @"currentPageController", @"readerController", @"currentReaderController"];
+    NSMutableArray *targets = [NSMutableArray array];
+    for (UIViewController *vc in [vcs reverseObjectEnumerator]) {
+        NSString *cn = NSStringFromClass(vc.class);
+        if (![cn containsString:@"Reader"] && ![cn containsString:@"Novel"]) continue;
+        [targets addObject:vc];
+        for (NSString *pn in subPropSels) {
+            SEL ps = NSSelectorFromString(pn);
+            if ([vc respondsToSelector:ps]) {
+                @try {
+                    id sub = ((id (*)(id, SEL))objc_msgSend)(vc, ps);
+                    if (sub && ![targets containsObject:sub]) [targets addObject:sub];
+                } @catch (NSException *e) { (void)e; }
+            }
+        }
+    }
+    for (id obj in targets) {
+        if ([obj respondsToSelector:animSel]) {
+            @try {
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(obj, animSel, YES);
+                return YES;
+            } @catch (NSException *e) { (void)e; }
+        }
+        for (NSString *sn in noArgSels) {
+            SEL s = NSSelectorFromString(sn);
+            if ([obj respondsToSelector:s]) {
+                @try {
+                    ((void (*)(id, SEL))objc_msgSend)(obj, s);
+                    return YES;
+                } @catch (NSException *e) { (void)e; }
+            }
+        }
+    }
+
+    // 2) 兼容 UIPageViewController 标准前进翻页
+    for (UIViewController *vc in [vcs reverseObjectEnumerator]) {
+        if ([vc isKindOfClass:UIPageViewController.class]) {
+            UIPageViewController *pvc = (UIPageViewController *)vc;
+            UIViewController *cur = pvc.viewControllers.firstObject;
+            if (cur && [pvc.dataSource respondsToSelector:@selector(pageViewController:viewControllerAfterViewController:)]) {
+                @try {
+                    UIViewController *nxt = [pvc.dataSource pageViewController:pvc viewControllerAfterViewController:cur];
+                    if (nxt) {
+                        [pvc setViewControllers:@[nxt]
+                                      direction:UIPageViewControllerNavigationDirectionForward
+                                       animated:YES
+                                     completion:^(BOOL finished) {
+                            if (finished && [pvc.delegate respondsToSelector:@selector(pageViewController:didFinishAnimating:previousViewControllers:transitionCompleted:)]) {
+                                [pvc.delegate pageViewController:pvc
+                                              didFinishAnimating:YES
+                                         previousViewControllers:@[cur]
+                                             transitionCompleted:YES];
+                            }
+                        }];
+                        return YES;
+                    }
+                } @catch (NSException *e) { (void)e; }
+            }
+        }
+    }
+    return NO;
+}
+
+// 执行 1 次安全小说翻页（严守正文带 Y=16%–66%，绝不触碰底部 30% 广告栏）
+static void BDSASExecuteNovelPageTurn(BOOL isManualTest, uint64_t gen, void (^completion)(void)) {
+    UIWindow *content = BDSASContentWindow();
+    UIScrollView *readerScroll = nil;
+    BOOL isHoriz = YES;
+    NSString *vcName = nil;
+    BOOL onNovel = content ? BDSASIsOnNovelPage(content, &readerScroll, &isHoriz, &vcName) : NO;
+    if (!content || (!isManualTest && !onNovel)) {
+        g_bdsASStatSkip++;
+        BDSASLog([NSString stringWithFormat:@"跳过小说翻页：不在小说页 [%@]", vcName ?: @"无窗口"]);
+        if (completion) completion();
+        return;
+    }
+    if (!isManualTest && BDSASIsNovelMenuOpenInView(content, content, 0)) {
+        g_bdsASStatSkip++;
+        BDSASLog(@"暂停小说翻页：阅读菜单栏展开中");
+        if (completion) completion();
+        return;
+    }
+
+    // 严格在正文安全带选 Y 锚点（0.16 ~ 0.66，彻底远离底部 0.80~1.00 广告栏）
+    static const CGFloat yAnchors[] = { 0.18, 0.25, 0.32, 0.39, 0.46, 0.53, 0.60, 0.65 };
+    CGSize scr = content.bounds.size;
+    CGFloat safeYFrac = yAnchors[arc4random_uniform(8)] + ((CGFloat)arc4random_uniform(20) - 10.0) / 1000.0;
+    safeYFrac = MIN(MAX(safeYFrac, 0.16), 0.66);
+
+    // 路径 1：平滑拖拽阅读器 ScrollView（横向 BDReaderHorizontalScrollView 或 竖向 BDReaderVerticalCollectionView）
+    if (readerScroll && readerScroll.window) {
+        CGFloat pageW = readerScroll.bounds.size.width;
+        CGFloat pageH = readerScroll.bounds.size.height;
+        CGFloat curX = readerScroll.contentOffset.x;
+        CGFloat curY = readerScroll.contentOffset.y;
+        CGFloat minX = -readerScroll.adjustedContentInset.left;
+        CGFloat maxX = MAX(minX, readerScroll.contentSize.width - pageW + readerScroll.adjustedContentInset.right);
+        CGFloat minY = -readerScroll.adjustedContentInset.top;
+        CGFloat maxY = MAX(minY, readerScroll.contentSize.height - pageH + readerScroll.adjustedContentInset.bottom);
+
+        BOOL canMoveH = isHoriz && (maxX - curX >= 16.0);
+        BOOL canMoveV = !isHoriz && (maxY - curY >= 16.0);
+        if (canMoveH || canMoveV) {
+            g_bdsASPhase = BDSASPhaseTurningPage;
+            CGFloat targetX = canMoveH ? MIN(curX + (readerScroll.pagingEnabled ? pageW : pageW * 0.96), maxX) : curX;
+            CGFloat targetY = canMoveV ? MIN(curY + (readerScroll.pagingEnabled ? pageH : pageH * 0.78), maxY) : curY;
+            id<UIScrollViewDelegate> del = readerScroll.delegate;
+
+            // 同步发一条完全落在正文安全带（Y=0.16..0.66）的拟人触控轨迹
+            CGPoint tStart = canMoveH
+                ? CGPointMake(scr.width * (0.83 + (CGFloat)arc4random_uniform(70) / 1000.0), scr.height * safeYFrac)
+                : CGPointMake(scr.width * (0.44 + (CGFloat)arc4random_uniform(140) / 1000.0), scr.height * 0.64);
+            CGPoint tEnd = canMoveH
+                ? CGPointMake(scr.width * (0.16 + (CGFloat)arc4random_uniform(90) / 1000.0),
+                              scr.height * MIN(MAX(safeYFrac + ((CGFloat)arc4random_uniform(40) - 20.0) / 1000.0, 0.16), 0.66))
+                : CGPointMake(tStart.x + ((CGFloat)arc4random_uniform(20) - 10.0), scr.height * 0.22);
+
+            UIView *hitView = [content hitTest:tStart withEvent:nil];
+            BOOL allowTouch = (hitView && hitView.window == content && !BDSASViewIsNovelAdOrBar(hitView));
+            UITouch *touch = allowTouch ? [UITouch new] : nil;
+
+            if (touch) BDSASSendTouch(touch, hitView, tStart, 0, NSProcessInfo.processInfo.systemUptime, YES);
+            if ([del respondsToSelector:@selector(scrollViewWillBeginDragging:)]) {
+                @try { [del scrollViewWillBeginDragging:readerScroll]; } @catch (NSException *e) { (void)e; }
+            }
+
+            int steps = 14 + (int)arc4random_uniform(5);
+            double totalSec = 0.22 + (double)arc4random_uniform(90) / 1000.0;
+            for (int i = 1; i <= steps; i++) {
+                double frac = (double)i / (double)steps;
+                double ease = 1.0 - pow(1.0 - frac, 2.3);
+                CGFloat ix = curX + (targetX - curX) * (CGFloat)ease;
+                CGFloat iy = curY + (targetY - curY) * (CGFloat)ease;
+                CGPoint tp = CGPointMake(tStart.x + (tEnd.x - tStart.x) * (CGFloat)ease,
+                                         tStart.y + (tEnd.y - tStart.y) * (CGFloat)ease);
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(totalSec * frac * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    if (gen != g_bdsASGen && !isManualTest) return;
+                    if (!readerScroll.window) return;
+                    [readerScroll setContentOffset:CGPointMake(ix, iy) animated:NO];
+                    if ([del respondsToSelector:@selector(scrollViewDidScroll:)]) {
+                        @try { [del scrollViewDidScroll:readerScroll]; } @catch (NSException *e) { (void)e; }
+                    }
+                    if (touch) BDSASSendTouch(touch, hitView, tp, 1, NSProcessInfo.processInfo.systemUptime, NO);
+                });
+            }
+
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((totalSec + 0.025) * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                if (touch) BDSASSendTouch(touch, hitView, tEnd, 3, NSProcessInfo.processInfo.systemUptime, NO);
+                if (gen != g_bdsASGen && !isManualTest) {
+                    if (g_bdsASPhase == BDSASPhaseTurningPage) g_bdsASPhase = BDSASPhaseIdle;
+                    return;
+                }
+                if (readerScroll.window) {
+                    CGPoint targetPt = CGPointMake(targetX, targetY);
+                    if ([del respondsToSelector:@selector(scrollViewWillEndDragging:withVelocity:targetContentOffset:)]) {
+                        @try {
+                            CGPoint vel = canMoveH ? CGPointMake(1.4, 0) : CGPointMake(0, 1.4);
+                            [del scrollViewWillEndDragging:readerScroll withVelocity:vel targetContentOffset:&targetPt];
+                        } @catch (NSException *e) { (void)e; }
+                    }
+                    [readerScroll setContentOffset:targetPt animated:NO];
+                    if ([del respondsToSelector:@selector(scrollViewDidEndDragging:willDecelerate:)]) {
+                        @try { [del scrollViewDidEndDragging:readerScroll willDecelerate:YES]; } @catch (NSException *e) { (void)e; }
+                    }
+                    if ([del respondsToSelector:@selector(scrollViewWillBeginDecelerating:)]) {
+                        @try { [del scrollViewWillBeginDecelerating:readerScroll]; } @catch (NSException *e) { (void)e; }
+                    }
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)),
+                                   dispatch_get_main_queue(), ^{
+                        if (readerScroll.window && [del respondsToSelector:@selector(scrollViewDidEndDecelerating:)]) {
+                            @try { [del scrollViewDidEndDecelerating:readerScroll]; } @catch (NSException *e) { (void)e; }
+                        }
+                        g_bdsASStatNovelPage++;
+                        BDSASLog(isManualTest
+                                 ? (canMoveH ? @"试翻页：小说横向翻页成功" : @"试翻页：小说竖向翻页成功")
+                                 : (canMoveH ? @"小说翻页成功（横向）" : @"小说翻页成功（竖向）"));
+                        g_bdsASPhase = BDSASPhaseIdle;
+                        if (completion) completion();
+                    });
+                } else {
+                    g_bdsASPhase = BDSASPhaseIdle;
+                    if (completion) completion();
+                }
+            });
+            return;
+        }
+    }
+
+    // 路径 2：仿真/覆盖/PageVC 模式（先送正文区横向触控，再调阅读器原生翻下一页；绝不碰底部广告）
+    g_bdsASPhase = BDSASPhaseTurningPage;
+    CGPoint tStart = CGPointMake(scr.width * (0.84 + (CGFloat)arc4random_uniform(60) / 1000.0), scr.height * safeYFrac);
+    CGPoint tEnd   = CGPointMake(scr.width * (0.18 + (CGFloat)arc4random_uniform(80) / 1000.0),
+                                 scr.height * MIN(MAX(safeYFrac + ((CGFloat)arc4random_uniform(36) - 18.0) / 1000.0, 0.16), 0.66));
+    UIView *hitView = [content hitTest:tStart withEvent:nil];
+    BOOL safeHit = (hitView && hitView.window == content && !BDSASViewIsNovelAdOrBar(hitView) && ![hitView isKindOfClass:UIControl.class]);
+
+    BOOL nativeOK = BDSASTryNovelNativeNextPage(content);
+    if (nativeOK) {
+        if (safeHit) {
+            UITouch *touch = [UITouch new];
+            BDSASSendTouch(touch, hitView, tStart, 0, NSProcessInfo.processInfo.systemUptime, YES);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                BDSASSendTouch(touch, hitView, tEnd, 3, NSProcessInfo.processInfo.systemUptime, NO);
+            });
+        }
+        g_bdsASStatNovelPage++;
+        BDSASLog(isManualTest ? @"试翻页：阅读器原生翻页成功" : @"小说翻页成功（原生翻页）");
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (g_bdsASPhase == BDSASPhaseTurningPage) g_bdsASPhase = BDSASPhaseIdle;
+            if (completion) completion();
+        });
+        return;
+    }
+
+    // 路径 3：纯安全区右侧单点翻页兜底（仅当命中普通阅读视图且非广告/控件时执行，坐标锁在右侧中部 X=0.84..0.90, Y=0.28..0.56）
+    CGPoint tapPt = CGPointMake(scr.width * (0.84 + (CGFloat)arc4random_uniform(60) / 1000.0),
+                                scr.height * (0.28 + (CGFloat)arc4random_uniform(280) / 1000.0));
+    UIView *tapHit = [content hitTest:tapPt withEvent:nil];
+    if (tapHit && tapHit.window == content && !BDSASViewIsNovelAdOrBar(tapHit) &&
+        ![tapHit isKindOfClass:UIControl.class] && !BDSASHasExcludedWord(BDSASViewText(tapHit) ?: @"")) {
+        UITouch *touch = [UITouch new];
+        BDSASSendTouch(touch, tapHit, tapPt, 0, NSProcessInfo.processInfo.systemUptime, YES);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.045 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            BDSASSendTouch(touch, tapHit, tapPt, 3, NSProcessInfo.processInfo.systemUptime, NO);
+            g_bdsASStatNovelPage++;
+            BDSASLog(isManualTest ? @"试翻页：右侧安全区翻页" : @"小说翻页（右侧安全区）");
+            if (g_bdsASPhase == BDSASPhaseTurningPage) g_bdsASPhase = BDSASPhaseIdle;
+            if (completion) completion();
+        });
+        return;
+    }
+
+    g_bdsASStatSkip++;
+    BDSASLog([NSString stringWithFormat:@"跳过小说翻页：未找到安全正文区 [%@]", vcName ?: @"未知"]);
+    g_bdsASPhase = BDSASPhaseIdle;
+    if (completion) completion();
+}
+
+// 规则 D：安全关闭小说充值 / 买断 / VIP / 章节末福利弹窗（绝不点充值/购买/开通/支付按钮）
+static BOOL BDSASClassIsNovelPayPopup(NSString *name) {
+    if (!name.length) return NO;
+    static NSArray<NSString *> *popupTokens;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        popupTokens = @[@"BBANovelBuy", @"BBANovelMutiBuy", @"BBANovelCharge",
+                        @"BBANovelRecharge", @"BBANovelReaderVipPanel", @"BBANovelPopupView",
+                        @"BBANovelReaderOperatingVipView", @"BBANovelAdFreePopupView",
+                        @"BBANovelReaderDialogView", @"BBANovelAlertView", @"BBANovelGeneralAlert",
+                        @"BBANovelChapterEndWelfare", @"BBANovelNewChaptersCharge",
+                        @"BBANovelIncentiveVideoViewDialog", @"BBANovelIncentiveVideoViewHalfPanel",
+                        @"BBANovelFontVipFloatingView", @"BBANovelAudioServicePurchase"];
+    });
+    for (NSString *tok in popupTokens) {
+        if ([name containsString:tok]) return YES;
+    }
+    return NO;
+}
+
+static void BDSASFindNovelPayOverlayInView(UIView *v, UIWindow *w, UIView **outPopup, int depth) {
+    if (!v || !w || depth > 48 || v.hidden || v.alpha < 0.05 || *outPopup) return;
+    NSString *cn = NSStringFromClass(v.class);
+    if (BDSASClassIsNovelPayPopup(cn) && BDSASOnScreen(v, w)) {
+        CGRect box = [v convertRect:v.bounds toView:w];
+        // 排除底部细长广告条，只认真正的弹窗/半屏面板
+        if (box.size.width >= 160 && box.size.height >= 120) {
+            *outPopup = v;
+            return;
+        }
+    }
+    for (UIView *sub in v.subviews) {
+        BDSASFindNovelPayOverlayInView(sub, w, outPopup, depth + 1);
+        if (*outPopup) return;
+    }
+}
+
+static BOOL BDSASIsSafeDismissWord(NSString *t) {
+    if (!t.length || t.length > 12) return NO;
+    if (BDSASHasExcludedWord(t)) return NO;
+    static NSArray<NSString *> *words;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        words = @[@"×", @"✕", @"✖", @"x", @"X", @"关闭", @"取消", @"暂不开通",
+                  @"暂不购买", @"暂不充值", @"以后再说", @"下次再说", @"残忍拒绝",
+                  @"不了", @"放弃", @"先逛逛", @"知道了", @"继续免费看", @"跳过"];
+    });
+    for (NSString *w in words) {
+        if ([t isEqualToString:w]) return YES;
+    }
+    return NO;
+}
+
+static void BDSASFindPayCloseInSubtree(UIView *v, UIWindow *w, CGRect popupBox, UIView **best, int *bestScore, int depth) {
+    if (!v || !w || depth > 48 || v.hidden || v.alpha < 0.05) return;
+    if (BDSASOnScreen(v, w)) {
+        NSString *t = BDSASViewText(v) ?: @"";
+        NSString *cn = NSStringFromClass(v.class);
+        CGRect box = [v convertRect:v.bounds toView:w];
+        // 严格避开底部广告区以外的高危付费按钮
+        if (!BDSASHasExcludedWord(t)) {
+            int score = 0;
+            BOOL byWord = BDSASIsSafeDismissWord(t);
+            BOOL byClass = ([cn localizedCaseInsensitiveContainsString:@"close"] ||
+                            [cn localizedCaseInsensitiveContainsString:@"cancel"] ||
+                            [cn localizedCaseInsensitiveContainsString:@"dismiss"]) &&
+                           ![cn containsString:@"WebView"];
+            BOOL byAcc = (v.accessibilityLabel.length > 0 &&
+                          ([v.accessibilityLabel containsString:@"关闭"] ||
+                           [v.accessibilityLabel containsString:@"取消"] ||
+                           [v.accessibilityLabel localizedCaseInsensitiveContainsString:@"close"]));
+            if (byWord && box.size.width <= 140 && box.size.height <= 64) {
+                score = 100;
+            } else if ((byClass || byAcc) && box.size.width >= 12 && box.size.width <= 84 &&
+                       box.size.height >= 12 && box.size.height <= 84) {
+                score = 90;
+            } else if ([v isKindOfClass:UIButton.class] && t.length == 0 &&
+                       box.size.width >= 14 && box.size.width <= 54 &&
+                       box.size.height >= 14 && box.size.height <= 54) {
+                // 弹窗右上角或卡片正下方常见无字圆 × 图标按钮
+                BOOL nearTopRight = (CGRectGetMaxX(box) >= CGRectGetMaxX(popupBox) - 70 &&
+                                     CGRectGetMinY(box) <= CGRectGetMinY(popupBox) + 80);
+                BOOL nearBotCenter = (fabs(CGRectGetMidX(box) - CGRectGetMidX(popupBox)) <= 45 &&
+                                      CGRectGetMaxY(box) >= CGRectGetMaxY(popupBox) - 70 &&
+                                      CGRectGetMidY(box) < w.bounds.size.height * 0.88);
+                if (nearTopRight || nearBotCenter) score = 70;
+            }
+            if (score > *bestScore) {
+                *bestScore = score;
+                *best = v;
+            }
+        }
+    }
+    for (UIView *sub in v.subviews) {
+        BDSASFindPayCloseInSubtree(sub, w, popupBox, best, bestScore, depth + 1);
+    }
+}
+
+static BOOL BDSASTryCloseNovelPayPopup(UIWindow *content) {
+    if (!content) return NO;
+
+    // 1) 检查是否弹出了小说充值 / 买断 / VIP / 福利类控制器
+    NSMutableArray<UIViewController *> *vcs = [NSMutableArray array];
+    if (content.rootViewController) BDSASCollectVisibleVCs(content.rootViewController, vcs, 0);
+    for (UIViewController *vc in [vcs reverseObjectEnumerator]) {
+        NSString *cn = NSStringFromClass(vc.class);
+        if (!BDSASClassIsNovelPayPopup(cn)) continue;
+        UIWindow *host = vc.view.window ?: content;
+        CGRect pBox = vc.isViewLoaded ? [vc.view convertRect:vc.view.bounds toView:host] : host.bounds;
+        UIView *closeBtn = nil;
+        int bestScore = 0;
+        if (vc.isViewLoaded) {
+            BDSASFindPayCloseInSubtree(vc.view, host, pBox, &closeBtn, &bestScore, 0);
+        }
+        if (closeBtn && BDSASSafeSingleTap(closeBtn, host)) {
+            g_bdsASStatPopupPay++;
+            BDSASLog([NSString stringWithFormat:@"关闭弹窗：充值/买断页点关闭 [%@]", cn]);
+            return YES;
+        }
+        if (vc.presentingViewController && !vc.isBeingDismissed) {
+            [vc dismissViewControllerAnimated:YES completion:nil];
+            g_bdsASStatPopupPay++;
+            BDSASLog([NSString stringWithFormat:@"关闭弹窗：收起充值/买断页 [%@]", cn]);
+            return YES;
+        }
+        if (vc.navigationController && vc.navigationController.viewControllers.count > 1) {
+            [vc.navigationController popViewControllerAnimated:YES];
+            g_bdsASStatPopupPay++;
+            BDSASLog([NSString stringWithFormat:@"关闭弹窗：退回充值/买断页 [%@]", cn]);
+            return YES;
+        }
+    }
+
+    // 2) 检查当前窗口里的覆盖层弹窗（BBANovelChargeView / VipView / DialogView / AlertView）
+    for (UIWindow *w in BDSASVisibleWindows()) {
+        UIView *popupView = nil;
+        BDSASFindNovelPayOverlayInView(w, w, &popupView, 0);
+        if (!popupView) continue;
+        CGRect pBox = [popupView convertRect:popupView.bounds toView:w];
+        UIView *closeBtn = nil;
+        int bestScore = 0;
+        BDSASFindPayCloseInSubtree(popupView, w, pBox, &closeBtn, &bestScore, 0);
+        if (closeBtn && BDSASSafeSingleTap(closeBtn, w)) {
+            g_bdsASStatPopupPay++;
+            BDSASLog([NSString stringWithFormat:@"关闭弹窗：关闭充值/买断浮层 [%@]", NSStringFromClass(popupView.class)]);
+            return YES;
+        }
+        // 若未找到独立按钮，调用浮层自带关闭方法（绝不触碰付费按钮）
+        for (NSString *sn in @[@"dismiss", @"close", @"hide", @"closeAction", @"dismissView"]) {
+            SEL s = NSSelectorFromString(sn);
+            if ([popupView respondsToSelector:s]) {
+                @try {
+                    ((void (*)(id, SEL))objc_msgSend)(popupView, s);
+                    g_bdsASStatPopupPay++;
+                    BDSASLog([NSString stringWithFormat:@"关闭弹窗：原生收起浮层 [%@]", NSStringFromClass(popupView.class)]);
+                    return YES;
+                } @catch (NSException *e) { (void)e; }
+            }
+        }
+    }
+
+    // 3) 文案兜底（仅在小说阅读相关界面中出现明显买断/充值/VIP 弹窗文案，且不在底部 20% 广告条）
+    BOOL onNovel = BDSASIsOnNovelPage(content, NULL, NULL, NULL);
+    if (!onNovel) return NO;
+    for (UIWindow *w in BDSASVisibleWindows()) {
+        CGSize scr = w.bounds.size;
+        UIView *payLabel = nil;
+        BOOL hasPayPrompt = BDSASWalkFindText(w, w, ^BOOL(NSString *t, CGRect box) {
+            if (t.length > 36 || CGRectGetMinY(box) > scr.height * 0.78) return NO;
+            return [t containsString:@"买断"] || [t containsString:@"余额不足"] ||
+                   [t containsString:@"去充值"] || [t containsString:@"立即充值"] ||
+                   [t containsString:@"开通会员"] || [t containsString:@"开通VIP"] ||
+                   [t containsString:@"批量购买"] || [t containsString:@"自动购买下一章"] ||
+                   [t containsString:@"购买本章"] || [t containsString:@"书币充值"] ||
+                   [t containsString:@"首充特惠"];
+        }, &payLabel, 0);
+        if (!hasPayPrompt || !payLabel) continue;
+
+        // 向上找到包含该文案的弹窗卡片容器，仅在容器内找安全关闭/取消按钮
+        UIView *card = payLabel.superview;
+        for (int i = 0; i < 6 && card.superview && card.superview != w; i++) {
+            CGRect cb = [card convertRect:card.bounds toView:w];
+            if (cb.size.width >= scr.width * 0.65 && cb.size.height >= 160) break;
+            card = card.superview;
+        }
+        if (!card) continue;
+        CGRect cBox = [card convertRect:card.bounds toView:w];
+        UIView *closeBtn = nil;
+        int bestScore = 0;
+        BDSASFindPayCloseInSubtree(card, w, cBox, &closeBtn, &bestScore, 0);
+        if (closeBtn && bestScore >= 70 && BDSASSafeSingleTap(closeBtn, w)) {
+            g_bdsASStatPopupPay++;
+            BDSASLog(@"关闭弹窗：关闭小说充值/买断提示");
+            return YES;
+        }
+    }
+    return NO;
+}
+
+#pragma mark - 六、单线程互斥主调度循环（方案 A：自动识别视频页 / 小说页）
 
 static void BDSASScheduleTick(uint64_t gen);
 
 static void BDSASTickOnce(uint64_t gen) {
     if (gen != g_bdsASGen || !g_bdsASRunning) return;
 
-    // 正在执行滑动 / 返回 / 关弹窗时严格互斥，直接等下次巡检
+    // 正在执行滑动 / 翻页 / 返回 / 关弹窗时严格互斥，直接等下次巡检
     if (g_bdsASPhase != BDSASPhaseIdle) {
         BDSASScheduleTick(gen);
         return;
@@ -1301,7 +1948,7 @@ static void BDSASTickOnce(uint64_t gen) {
 
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
 
-    // 广告倒计时播放中：全面暂停滑动与返回，绝不乱点
+    // 广告倒计时播放中：全面暂停滑动、翻页与返回，绝不乱点
     if (BDSASIsAdCountdownActive()) {
         if (!g_bdsASAdCountdownNoted) {
             g_bdsASAdCountdownNoted = YES;
@@ -1312,11 +1959,12 @@ static void BDSASTickOnce(uint64_t gen) {
     }
     g_bdsASAdCountdownNoted = NO;
 
-    // ② 关闭弹窗（第二优先级，带 2.5s 画面冷却）
+    // ② 关闭弹窗（第二优先级，带 2.5s 画面冷却；覆盖广告、连续奖励、已解锁章节及小说充值/买断弹窗）
     if (BDSASPopupOn() && now >= g_bdsASPopupCoolUntil) {
         BOOL closed = BDSASTryClaimContinuousVideoReward() ||
                       BDSASTryCloseFinishedAd() ||
-                      BDSASTryCloseUnlockedChapter();
+                      BDSASTryCloseUnlockedChapter() ||
+                      BDSASTryCloseNovelPayPopup(content);
         if (closed) {
             g_bdsASPhase = BDSASPhaseClosingPopup;
             g_bdsASPopupCoolUntil = now + 3.0;
@@ -1327,6 +1975,22 @@ static void BDSASTickOnce(uint64_t gen) {
             BDSASScheduleTick(gen);
             return;
         }
+    }
+
+    // 方案 A 自动识别当前所在页面：在小说阅读页则只跑小说翻页（绝不误触视频定时返回）
+    BOOL onNovel = BDSASIsOnNovelPage(content, NULL, NULL, NULL);
+    if (onNovel) {
+        if (BDSASNovelOn()) {
+            if (g_bdsASNovelDue <= 0) {
+                g_bdsASNovelDue = now + BDSASRandDelay((double)BDSASNovelMin(), (double)BDSASNovelMax());
+            }
+            if (now >= g_bdsASNovelDue) {
+                g_bdsASNovelDue = now + BDSASRandDelay((double)BDSASNovelMin(), (double)BDSASNovelMax());
+                BDSASExecuteNovelPageTurn(NO, gen, nil);
+            }
+        }
+        BDSASScheduleTick(gen);
+        return;
     }
 
     // 计时自愈：防止外部操作或状态切换后计时器意外为 0
@@ -1371,8 +2035,9 @@ static BOOL BDSAutoSwipeIsRunning(void) { return g_bdsASRunning; }
 static void BDSAutoSwipeRescheduleTimers(void) {
     if (!g_bdsASRunning) return;
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
-    g_bdsASSwipeDue = BDSASMoveOn() ? (now + BDSASRandDelay((double)BDSASSwipeMin(), (double)BDSASSwipeMax())) : 0;
-    g_bdsASBackDue  = BDSASBackOn() ? (now + BDSASRandDelay((double)BDSASBackMin(),  (double)BDSASBackMax()))  : 0;
+    g_bdsASSwipeDue = BDSASMoveOn()  ? (now + BDSASRandDelay((double)BDSASSwipeMin(), (double)BDSASSwipeMax())) : 0;
+    g_bdsASBackDue  = BDSASBackOn()  ? (now + BDSASRandDelay((double)BDSASBackMin(),  (double)BDSASBackMax()))  : 0;
+    g_bdsASNovelDue = BDSASNovelOn() ? (now + BDSASRandDelay((double)BDSASNovelMin(), (double)BDSASNovelMax())) : 0;
 }
 
 static void BDSAutoSwipeSetRunning(BOOL running) {
@@ -1385,14 +2050,15 @@ static void BDSAutoSwipeSetRunning(BOOL running) {
     if (!running) {
         g_bdsASSwipeDue = 0;
         g_bdsASBackDue = 0;
-        BDSASLog(@"已停止自动上滑");
+        g_bdsASNovelDue = 0;
+        BDSASLog(@"已停止自动上滑/翻页");
         BDSASNotifyChanged();
         return;
     }
-    BDSASLog([NSString stringWithFormat:@"已启动（滑:%@ %ld–%lds · 退:%@ %ld–%lds · 弹窗:%@）",
-              BDSASMoveOn() ? @"开" : @"关", (long)BDSASSwipeMin(), (long)BDSASSwipeMax(),
-              BDSASBackOn() ? @"开" : @"关", (long)BDSASBackMin(),  (long)BDSASBackMax(),
-              BDSASPopupOn() ? @"开" : @"关"]);
+    BDSASLog([NSString stringWithFormat:@"已启动（滑:%@ %ld–%lds · 小说:%@ %ld–%lds · 退:%@ %ld–%lds）",
+              BDSASMoveOn()  ? @"开" : @"关", (long)BDSASSwipeMin(), (long)BDSASSwipeMax(),
+              BDSASNovelOn() ? @"开" : @"关", (long)BDSASNovelMin(), (long)BDSASNovelMax(),
+              BDSASBackOn()  ? @"开" : @"关", (long)BDSASBackMin(),  (long)BDSASBackMax()]);
     BDSAutoSwipeRescheduleTimers();
     BDSASScheduleTick(g_bdsASGen);
     BDSASNotifyChanged();
@@ -1420,6 +2086,14 @@ static void BDSAutoSwipeTestSwipeOnce(void) {
     });
 }
 
+static void BDSAutoSwipeTestNovelPageOnce(void) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (g_bdsASPhase != BDSASPhaseIdle) return;
+        BDSASExecuteNovelPageTurn(YES, g_bdsASGen, nil);
+    });
+}
+
 static void BDSAutoSwipeTestBackOnce(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
@@ -1433,30 +2107,49 @@ static NSString *BDSAutoSwipeStatusSummary(void) {
     UIScrollView *feed = nil;
     NSString *vcName = @"无页面";
     BOOL onVideo = content ? BDSASIsOnVideoPage(content, &feed, &vcName) : NO;
-    if (!feed && content) feed = BDSASFindVideoFeedAcrossWindows(content, NULL);
+    UIScrollView *novelScroll = nil;
+    BOOL novelHoriz = YES;
+    NSString *novelVC = nil;
+    BOOL onNovel = content ? BDSASIsOnNovelPage(content, &novelScroll, &novelHoriz, &novelVC) : NO;
+    if (!feed && content && !onNovel) feed = BDSASFindVideoFeedAcrossWindows(content, NULL);
     BOOL hasSecondary = content && (BDSASActiveSecondaryNav(content) != nil);
-    NSString *feedInfo = feed
-        ? [NSString stringWithFormat:@"%@ %.0f×%.0f (H=%.0f, P=%d)",
-           NSStringFromClass(feed.class), feed.bounds.size.width, feed.bounds.size.height,
-           feed.contentSize.height, feed.pagingEnabled ? 1 : 0]
-        : @"未找到竖向列表";
+
+    NSString *pageTag = onNovel ? @"小说页✓" : (onVideo ? @"视频页✓" : @"非视频/小说页");
+    NSString *displayVC = onNovel ? (novelVC ?: vcName) : vcName;
+    NSString *listInfo = nil;
+    if (onNovel) {
+        listInfo = novelScroll
+            ? [NSString stringWithFormat:@"小说%@ %@ %.0f×%.0f",
+               novelHoriz ? @"横向" : @"竖向",
+               NSStringFromClass(novelScroll.class),
+               novelScroll.bounds.size.width, novelScroll.bounds.size.height]
+            : @"小说仿真/原生翻页模式";
+    } else {
+        listInfo = feed
+            ? [NSString stringWithFormat:@"%@ %.0f×%.0f (H=%.0f, P=%d)",
+               NSStringFromClass(feed.class), feed.bounds.size.width, feed.bounds.size.height,
+               feed.contentSize.height, feed.pagingEnabled ? 1 : 0]
+            : @"未找到竖向列表";
+    }
     return [NSString stringWithFormat:
         @"状态：%@ · 当前页：%@（%@｜%@）\n"
-         "列表：%@\n"
-         "上滑：%llu（兜底 %llu） · 回滑 %llu · 返回 %llu\n"
-         "关弹窗：广告 %llu / 领取 %llu / 解锁 %llu · 跳过 %llu",
+         "容器：%@\n"
+         "视频滑：%llu（兜底 %llu） · 回滑 %llu · 小说翻页 %llu · 返回 %llu\n"
+         "关弹窗：广告 %llu / 领取 %llu / 解锁 %llu / 充值买断 %llu · 跳过 %llu",
         BDSASPhaseName(g_bdsASPhase),
-        vcName ?: @"未知",
-        onVideo ? @"视频页✓" : @"非视频页",
+        displayVC ?: @"未知",
+        pageTag,
         hasSecondary ? @"二级页可退" : @"底栏根页",
-        feedInfo,
+        listInfo,
         (unsigned long long)g_bdsASStatUpGesture,
         (unsigned long long)g_bdsASStatUpFallback,
         (unsigned long long)g_bdsASStatDown,
+        (unsigned long long)g_bdsASStatNovelPage,
         (unsigned long long)g_bdsASStatBack,
         (unsigned long long)g_bdsASStatPopupAd,
         (unsigned long long)g_bdsASStatPopupClaim,
         (unsigned long long)g_bdsASStatPopupUnlock,
+        (unsigned long long)g_bdsASStatPopupPay,
         (unsigned long long)g_bdsASStatSkip];
 }
 
