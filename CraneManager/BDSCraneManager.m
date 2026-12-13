@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.13.11：插件 M 全覆盖 8 类广告、1–5s 直接关/滑走并避开立即打开/再看一次；管理器仅同步版本号。
 //  12.13.10：插件 M 新增广告页自然停留 8–15s（倒计时播完后再停 2–4s）；管理器仅同步版本号。
 //  12.13.09：插件 M 巡检改为 2 秒单遍扫描省电优化 + 回滑默认 2%；管理器仅同步版本号。
 //  12.13.08：插件 M 左侧悬浮球改为固定锁死防误触乱跑；管理器仅同步版本号。
@@ -750,7 +751,7 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.13.10";
+    self.title = @"卍解 12.13.11";
     self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.selectedContainerIDs = [NSMutableSet set];
     self.targetedSelectionKeys = [NSMutableSet set];

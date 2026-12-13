@@ -34,8 +34,8 @@ static const NSInteger kBDSASDefaultBackMin  = 120;
 static const NSInteger kBDSASDefaultBackMax  = 240;
 static const NSInteger kBDSASDefaultNovelMin  = 5;
 static const NSInteger kBDSASDefaultNovelMax  = 10;
-static const NSInteger kBDSASDefaultAdStayMin = 8;
-static const NSInteger kBDSASDefaultAdStayMax = 15;
+static const NSInteger kBDSASDefaultAdStayMin = 1;
+static const NSInteger kBDSASDefaultAdStayMax = 5;
 static const NSInteger kBDSASMaxBackSteps     = 8;
 
 static BOOL g_bdsASRunning = NO;         // 每次冷启动默认关，不持久化
@@ -127,16 +127,16 @@ static NSInteger BDSASNovelMax(void) {
 }
 
 static NSInteger BDSASAdStayMin(void) {
-    NSInteger lo = cfgInt(@"autoSwipeAdStayMinSec", kBDSASDefaultAdStayMin);
-    NSInteger hi = cfgInt(@"autoSwipeAdStayMaxSec", kBDSASDefaultAdStayMax);
-    if (lo < 3 || lo > 120 || hi < 3 || hi > 120 || lo >= hi) return kBDSASDefaultAdStayMin;
+    NSInteger lo = cfgInt(@"autoSwipeAdStayMinSecV2", kBDSASDefaultAdStayMin);
+    NSInteger hi = cfgInt(@"autoSwipeAdStayMaxSecV2", kBDSASDefaultAdStayMax);
+    if (lo < 1 || lo > 120 || hi < 1 || hi > 120 || lo >= hi) return kBDSASDefaultAdStayMin;
     return lo;
 }
 
 static NSInteger BDSASAdStayMax(void) {
-    NSInteger lo = cfgInt(@"autoSwipeAdStayMinSec", kBDSASDefaultAdStayMin);
-    NSInteger hi = cfgInt(@"autoSwipeAdStayMaxSec", kBDSASDefaultAdStayMax);
-    if (lo < 3 || lo > 120 || hi < 3 || hi > 120 || lo >= hi) return kBDSASDefaultAdStayMax;
+    NSInteger lo = cfgInt(@"autoSwipeAdStayMinSecV2", kBDSASDefaultAdStayMin);
+    NSInteger hi = cfgInt(@"autoSwipeAdStayMaxSecV2", kBDSASDefaultAdStayMax);
+    if (lo < 1 || lo > 120 || hi < 1 || hi > 120 || lo >= hi) return kBDSASDefaultAdStayMax;
     return hi;
 }
 
@@ -736,6 +736,22 @@ static BOOL BDSASComputeTargetY(UIScrollView *feed, BOOL down, CGFloat *targetYO
     return YES;
 }
 
+static BOOL BDSASHasExcludedWord(NSString *text);
+
+static BOOL BDSASViewIsUnsafeAdButton(UIView *view) {
+    for (UIView *v = view; v; v = v.superview) {
+        if ([v isKindOfClass:UIControl.class]) return YES;
+        NSString *t = BDSASViewText(v);
+        if (t.length && BDSASHasExcludedWord(t)) return YES;
+        NSString *cn = NSStringFromClass(v.class);
+        if ([cn containsString:@"Button"] && ([cn containsString:@"Ad"] || [cn containsString:@"Download"] || [cn containsString:@"Open"])) {
+            return YES;
+        }
+        if ([v isKindOfClass:UIScrollView.class]) break;
+    }
+    return NO;
+}
+
 // 260ms 16 帧平滑跟手拖动 + 完整 UIScrollViewDelegate 生命周期 + 同步 PreventCheat 触控信号
 static void BDSASExecuteSwipe(BOOL down, BOOL isManualTest, uint64_t gen, void (^completion)(void)) {
     UIWindow *content = BDSASContentWindow();
@@ -800,21 +816,29 @@ static void BDSASExecuteSwipe(BOOL down, BOOL isManualTest, uint64_t gen, void (
     NSIndexPath *beforeIP = [feed isKindOfClass:UICollectionView.class] ? BDSASCurrentIndexPath((UICollectionView *)feed) : nil;
     id<UIScrollViewDelegate> del = feed.delegate;
 
-    // 同步向 PreventCheatUserActionObserveView 所在窗口发自然微弧触摸信号
+    // 同步向 PreventCheatUserActionObserveView 所在窗口发自然微弧触摸信号（起手点严格避开「立即打开/查看详情」等按钮）
     UIWindow *touchWin = hostWin ?: content;
     CGSize scr = touchWin.bounds.size;
     CGFloat startX = scr.width * (0.42 + (CGFloat)arc4random_uniform(180) / 1000.0);
     CGFloat touchStartY = scr.height * (down ? (0.28 + (CGFloat)arc4random_uniform(70) / 1000.0)
-                                             : (0.70 + (CGFloat)arc4random_uniform(80) / 1000.0));
-    CGFloat touchEndY   = scr.height * (down ? (0.70 + (CGFloat)arc4random_uniform(70) / 1000.0)
-                                             : (0.24 + (CGFloat)arc4random_uniform(80) / 1000.0));
+                                             : (0.64 + (CGFloat)arc4random_uniform(70) / 1000.0));
+    CGFloat touchEndY   = scr.height * (down ? (0.68 + (CGFloat)arc4random_uniform(60) / 1000.0)
+                                             : (0.22 + (CGFloat)arc4random_uniform(70) / 1000.0));
     CGFloat bowDir = (arc4random_uniform(2) == 0) ? 1.0 : -1.0;
     CGFloat bowAmp = 10.0 + (CGFloat)arc4random_uniform(14);
     CGPoint startPt = CGPointMake(startX, touchStartY);
     UIView *hitView = [touchWin hitTest:startPt withEvent:nil] ?: touchWin;
     if (hitView.window != touchWin) hitView = touchWin;
-    UITouch *touch = [UITouch new];
-    BDSASSendTouch(touch, hitView, startPt, 0, NSProcessInfo.processInfo.systemUptime, YES);
+    if (BDSASViewIsUnsafeAdButton(hitView)) {
+        // 碰到广告按钮（如「立即打开/查看详情」）时改移到上方安全空白区；若仍命中按钮则跳过触控只做纯滚动
+        touchStartY = scr.height * 0.34;
+        touchEndY   = down ? (scr.height * 0.62) : (scr.height * 0.16);
+        startPt = CGPointMake(startX, touchStartY);
+        hitView = [touchWin hitTest:startPt withEvent:nil];
+    }
+    BOOL allowTouch = (hitView && hitView.window == touchWin && !BDSASViewIsUnsafeAdButton(hitView));
+    UITouch *touch = allowTouch ? [UITouch new] : nil;
+    if (touch) BDSASSendTouch(touch, hitView, startPt, 0, NSProcessInfo.processInfo.systemUptime, YES);
 
     // 触发标准拖动开始回调（百度播放器借此暂停当前视频、准备切换）
     @try {
@@ -842,7 +866,7 @@ static void BDSASExecuteSwipe(BOOL down, BOOL isManualTest, uint64_t gen, void (
             // 同步更新触控轨迹
             CGFloat arcX = bowDir * bowAmp * (CGFloat)sin(M_PI * t);
             CGPoint pt = CGPointMake(startX + arcX, touchStartY + (touchEndY - touchStartY) * (CGFloat)eased);
-            BDSASSendTouch(touch, hitView, pt, isLast ? 3 : 1, NSProcessInfo.processInfo.systemUptime, NO);
+            if (touch) BDSASSendTouch(touch, hitView, pt, isLast ? 3 : 1, NSProcessInfo.processInfo.systemUptime, NO);
 
             if (!isLast) {
                 CGFloat y = startY + (targetY - startY) * (CGFloat)eased;
@@ -1084,7 +1108,8 @@ static BOOL BDSASHasExcludedWord(NSString *text) {
                      @"立即体验", @"去看看", @"免费领", @"看广告", @"打开", @"顾问", @"服务",
                      @"充值", @"买断", @"开通", @"续费", @"付款", @"微信", @"支付宝",
                      @"订阅", @"升级", @"解锁", @"会员", @"VIP", @"vip", @"¥", @"￥",
-                     @"元", @"批量", @"全本", @"首充", @"去充值", @"去开通", @"领福利", @"看视频"];
+                     @"元", @"批量", @"全本", @"首充", @"去充值", @"去开通", @"领福利", @"看视频",
+                     @"再看一次", @"继续看视频", @"立即打开", @"抢购", @"去京东"];
     });
     for (NSString *w in badWords) {
         if ([text containsString:w]) return YES;
@@ -1161,6 +1186,26 @@ static void BDSASScanViewTreeOnce(UIView *v, UIWindow *w, BDSASScreenScan *scan,
             scan.novelPayOverlayWin = w;
         }
 
+        // 2B) 百度 7.30.0 真实 8 类广告视图类直接识别（即使画面无文案也能秒识别）
+        if (!inBottomAdBar && !scan.hasAdPresent &&
+            box.size.width >= scr.width * 0.50 && box.size.height >= 120 &&
+            ([cn containsString:@"BBAPlayerAdTailFrameView"] ||
+             [cn containsString:@"BBAFlowVideoFeedTailFrameView"] ||
+             [cn containsString:@"NADPlayerAdTailFrameView"] ||
+             [cn containsString:@"BBAFlowVideoAdFullScreenFloatView"] ||
+             [cn containsString:@"BBAFlowVideoAdIncentiveSignView"] ||
+             [cn containsString:@"BBAVendorAdRewardVideo"] ||
+             [cn containsString:@"NADRewardVideo"] ||
+             [cn containsString:@"BNMFullScreenAd"] ||
+             [cn containsString:@"BNMFullScreenVideoAd"] ||
+             [cn containsString:@"BNMFullScreenPortraitVideoAd"] ||
+             [cn containsString:@"BBANovelIncentiveVideo"] ||
+             [cn containsString:@"BBANLegalNovelAdView"] ||
+             [cn containsString:@"BNSPanelFullScreenAd"] ||
+             [cn containsString:@"BNSPanelVideoAd"])) {
+            scan.hasAdPresent = YES;
+        }
+
         NSString *t = BDSASViewText(v);
         if (t.length) {
             // 3) 敏感页文字检测（登录/验证码/实名/提现）
@@ -1172,24 +1217,33 @@ static void BDSASScanViewTreeOnce(UIView *v, UIWindow *w, BDSASScreenScan *scan,
                 scan.sensitiveWord = t;
             }
 
-            // 4) 广告倒计时 & 播完态 & 在屏标记（严格忽略小说底部常驻广告条，防止正文页误判）
+            // 4) 广告倒计时 & 播完态 & 在屏标记（覆盖 7.30.0 全部 8 类广告真实文案，排除小说底部条幅）
             if (!inBottomAdBar && !scan.hasAdCountdown && t.length <= 60 &&
                 ([t containsString:@"完成解锁"] || [t containsString:@"秒后可"] ||
                  [t containsString:@"秒后获得"] || [t containsString:@"秒后继续"] ||
                  [t containsString:@"秒后跳过"] || [t containsString:@"秒后翻页"] ||
                  [t containsString:@"秒后关闭"] || [t containsString:@"后可翻页"] ||
-                 [t containsString:@"后可跳过"] || [t containsString:@"后可继续"])) {
+                 [t containsString:@"后可跳过"] || [t containsString:@"后可继续"] ||
+                 [t containsString:@"秒后上滑"] || [t containsString:@"秒后免费看"] ||
+                 [t containsString:@"秒后领奖励"] || [t containsString:@"s后自动解锁"] ||
+                 [t containsString:@"秒后自动解锁"])) {
                 scan.hasAdCountdown = YES;
             }
-            if (!inBottomAdBar && !scan.hasAdFinished && t.length <= 24 &&
-                ([t containsString:@"点击重播"] || [t containsString:@"已解锁付费章节"])) {
+            if (!inBottomAdBar && !scan.hasAdFinished && t.length <= 28 &&
+                ([t containsString:@"点击重播"] || [t containsString:@"已解锁付费章节"] ||
+                 [t containsString:@"奖励已到账"] || [t containsString:@"奖励已领取"] ||
+                 [t containsString:@"本集已解锁"] || [t containsString:@"已解锁全集"] ||
+                 [t containsString:@"已跳过广告"])) {
                 scan.hasAdFinished = YES;
             }
-            if (!inBottomAdBar && !scan.hasAdPresent && t.length <= 16) {
+            if (!inBottomAdBar && !scan.hasAdPresent && t.length <= 20) {
                 if (([t isEqualToString:@"广告"] && CGRectGetMinY(box) < scr.height * 0.30) ||
-                    [t containsString:@"点击重播"] ||
-                    (([t containsString:@"立即下载"] || [t containsString:@"查看详情"] || [t containsString:@"立即体验"]) &&
-                     CGRectGetMinY(box) < scr.height * 0.78)) {
+                    [t containsString:@"点击重播"] || [t containsString:@"跳过广告"] ||
+                    [t containsString:@"上滑继续观看"] || [t containsString:@"上滑看下一条"] ||
+                    [t containsString:@"上滑关闭"] || [t containsString:@"滑动可继续阅读"] ||
+                    (([t containsString:@"立即下载"] || [t containsString:@"查看详情"] ||
+                      [t containsString:@"立即体验"] || [t containsString:@"立即打开"]) &&
+                     CGRectGetMinY(box) < scr.height * 0.86)) {
                     scan.hasAdPresent = YES;
                 }
             }
@@ -1222,17 +1276,21 @@ static void BDSASScanViewTreeOnce(UIView *v, UIWindow *w, BDSASScreenScan *scan,
             }
         }
 
-        // 8) 广告安全关闭按钮候选（白名单类名/文字 + 排除高危词）
+        // 8) 广告安全关闭按钮候选（白名单类名/文字 + 排除高危词，兼容跳过广告与挽留框放弃）
         NSString *safeT = t ?: @"";
         if (!BDSASHasExcludedWord(safeT)) {
             BOOL byClass = [cn containsString:@"AdCloseButton"] || [cn containsString:@"CommonAdClose"];
             BOOL byWord = ([safeT isEqualToString:@"关闭"] || [safeT isEqualToString:@"×"] ||
                            [safeT isEqualToString:@"✕"] || [safeT isEqualToString:@"✖"] ||
-                           [safeT caseInsensitiveCompare:@"x"] == NSOrderedSame);
+                           [safeT caseInsensitiveCompare:@"x"] == NSOrderedSame ||
+                           [safeT isEqualToString:@"跳过广告"] || [safeT isEqualToString:@"跳过"] ||
+                           [safeT isEqualToString:@"残忍离开"] || [safeT isEqualToString:@"坚持离开"] ||
+                           [safeT isEqualToString:@"放弃"] || [safeT isEqualToString:@"放弃奖励"]);
             if (byClass || byWord) {
-                CGFloat maxSide = byClass ? 100.0 : 68.0;
-                if (box.size.width >= 12 && box.size.width <= maxSide &&
-                    box.size.height >= 12 && box.size.height <= maxSide) {
+                CGFloat maxW = (safeT.length >= 2) ? 140.0 : (byClass ? 100.0 : 68.0);
+                CGFloat maxH = byClass ? 100.0 : 68.0;
+                if (box.size.width >= 12 && box.size.width <= maxW &&
+                    box.size.height >= 12 && box.size.height <= maxH) {
                     CGFloat area = box.size.width * box.size.height;
                     if (!scan.adCloseBtn || area < scan.adCloseArea) {
                         scan.adCloseBtn = v;
@@ -1997,9 +2055,8 @@ static void BDSASTickOnce(uint64_t gen) {
     }
     g_bdsASAdCountdownNoted = NO;
 
-    // 广告页自然停留浏览期：
-    // - 刚播完的倒计时广告：停 2–4 秒后再自然关闭/翻走（绝不 0 秒秒关）
-    // - 普通无倒计时插页/翻页广告：停 8–15 秒（可调）后再关或翻走，留足自然浏览时间
+    // 广告页短暂停留后直接干掉（有 × 点 ×，无 × 直接滑走/翻走）：
+    // - 倒计时广告播完后停 1.5–3 秒；普通广告停 1–5 秒（参数页可调）
     BOOL adVisible = (scan.hasAdPresent || scan.hasAdFinished);
     if (!adVisible) {
         g_bdsASAdDwellUntil = 0;
@@ -2009,16 +2066,15 @@ static void BDSASTickOnce(uint64_t gen) {
         if (g_bdsASAdDwellUntil <= 0) {
             BOOL afterCountdown = (g_bdsASAdCountdownSeen || scan.hasAdFinished);
             double stay = afterCountdown
-                ? BDSASRandDelay(2.0, 4.0)
+                ? BDSASRandDelay(1.5, 3.0)
                 : BDSASRandDelay((double)BDSASAdStayMin(), (double)BDSASAdStayMax());
             g_bdsASAdDwellUntil = now + stay;
             if (!g_bdsASAdDwellNoted) {
                 g_bdsASAdDwellNoted = YES;
-                BDSASLog([NSString stringWithFormat:(afterCountdown ? @"广告已播完，停 %.0fs 后处理" : @"发现广告页，自然停留 %.0fs 后处理"), stay]);
+                BDSASLog([NSString stringWithFormat:(afterCountdown ? @"广告播完，停 %.1fs 后跳过" : @"发现广告，停 %.1fs 后干掉"), stay]);
             }
         }
         if (now < g_bdsASAdDwellUntil) {
-            // 停留浏览中：暂停关闭广告、暂停翻页、暂停上滑与返回
             BDSASScheduleTick(gen);
             return;
         }
@@ -2065,6 +2121,18 @@ static void BDSASTickOnce(uint64_t gen) {
                 BDSASExecuteNovelPageTurn(NO, gen, nil);
             }
         }
+        BDSASScheduleTick(gen);
+        return;
+    }
+
+    // 信息流无 × 广告卡片（如图 1「点击重播」/ 图 2「上滑继续观看·立即打开」）停留满 1–5s 直接主动上滑跳过
+    if (adVisible && g_bdsASAdDwellUntil > 0 && now >= g_bdsASAdDwellUntil && BDSASMoveOn()) {
+        g_bdsASAdDwellUntil = 0;
+        g_bdsASAdDwellNoted = NO;
+        g_bdsASAdCountdownSeen = NO;
+        g_bdsASSwipeDue = now + BDSASRandDelay((double)BDSASSwipeMin(), (double)BDSASSwipeMax());
+        BDSASLog(@"信息流广告停留满，主动上滑跳过");
+        BDSASExecuteSwipe(NO, NO, gen, nil);
         BDSASScheduleTick(gen);
         return;
     }
