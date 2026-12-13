@@ -16,6 +16,7 @@
 //    【九、入口构造】constructor 启动装配（只装已开启模块的钩子，禁区关闭零挂钩）
 //  --------------------------------------------------------------------------
 //
+//  12.13.06：左侧悬浮球默认位置精准对齐 XingLanSwipe 原版（安全区中线 +68.5pt / 61.8%，补首次布局前 safeArea 兜底与 V3 记忆键）。
 //  12.13.05：自动上滑 5 项实机微调：App 启动默认自动开启（红球「开」）、左侧球上移 40.5pt 避开小白点、
 //    定时返回升级为逐层连续返回直到根页、新增登录/验证码/提现等敏感页安全盾、默认间隔改为 90-150s / 120-240s。
 //  12.13.04：左侧固定悬浮球 1:1 对齐 XingLanSwipe：54×54pt 正圆、左 5pt / 中偏下 +68.5pt、22pt 字号、
@@ -2796,7 +2797,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.13.05）=========="];
+    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.13.06）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6825,7 +6826,7 @@ static NSString *BDSConfigRest(void) {
     NSString *batText = cfgBool(@"spoofBattery", NO)
         ? [NSString stringWithFormat:@"电量 %ld%%", (long)lroundf(bds_battery_level() * 100.0f)]
         : @"电量真机";
-    return [NSString stringWithFormat:@"IP %@ · %@ · 12.13.05", ipText, batText];
+    return [NSString stringWithFormat:@"IP %@ · %@ · 12.13.06", ipText, batText];
 }
 
 static NSString *BDSConfigSummary(void) {
@@ -7287,7 +7288,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.13.05";
+    page.title=@"卐解 12.13.06";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.tierSummary=BDSTierSummaryLine(g_config);
@@ -8989,7 +8990,7 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
 
     // 导出纯文本报告（复制 / 分享 TXT 共用，严格按六级顺序排版）
     NSMutableString *plain = [NSMutableString string];
-    [plain appendFormat:@"【卐解 12.13.05 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
+    [plain appendFormat:@"【卐解 12.13.06 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
         verdictTitle, verdictSub, BDSConfigRest()];
     for (NSDictionary *sec in sections) {
         [plain appendFormat:@"\n========== %@（%@）==========\n", sec[@"title"], sec[@"badge"]];

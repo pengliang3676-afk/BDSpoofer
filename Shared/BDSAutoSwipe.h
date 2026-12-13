@@ -1472,7 +1472,7 @@ static NSString *BDSAutoSwipeRecentLogsText(void) {
 static const void *BDSASDockButtonKey = &BDSASDockButtonKey;
 static const CGFloat kBDSASDockSize = 54.0;
 static const CGFloat kBDSASDockLeading = 5.0;
-static const CGFloat kBDSASDockCenterOffset = 28.0; // 上移 40.5pt，避开左下系统小白点触控球
+static const CGFloat kBDSASDockCenterOffset = 68.5; // 1:1 对齐 XingLanSwipe 原版（SE2 安全区中线 +68.5pt = 61.8%，正对桌面第 5 行图标）
 
 @interface BDSASDockController : NSObject
 + (instancetype)shared;
@@ -1517,9 +1517,14 @@ static const CGFloat kBDSASDockCenterOffset = 28.0; // 上移 40.5pt，避开左
         UIButton *btn = objc_getAssociatedObject(overlay, BDSASDockButtonKey);
         if (!btn) {
             UIEdgeInsets safe = overlay.safeAreaInsets;
+            if (safe.top < 1.0 && safe.bottom < 1.0) {
+                UIWindow *mainWin = BDSMainWindow();
+                if (mainWin) safe = mainWin.safeAreaInsets;
+                if (safe.top < 1.0) safe.top = 20.0; // 首次布局前兜底非刘海状态栏高度，防止偏移 10pt
+            }
             CGFloat ch = CGRectGetHeight(overlay.bounds);
             CGFloat safeMidY = safe.top + (ch - safe.top - safe.bottom) / 2.0;
-            NSInteger savedPermille = cfgInt(@"autoSwipeDockYPermilleV2", 0);
+            NSInteger savedPermille = cfgInt(@"autoSwipeDockYPermilleV3", 0);
             CGFloat cy = (savedPermille > 0)
                 ? (ch * ((CGFloat)savedPermille / 1000.0))
                 : (safeMidY + kBDSASDockCenterOffset);
@@ -1602,7 +1607,7 @@ static const CGFloat kBDSASDockCenterOffset = 28.0; // 上移 40.5pt，避开左
         pan.state == UIGestureRecognizerStateCancelled ||
         pan.state == UIGestureRecognizerStateFailed) {
         NSInteger permille = (NSInteger)(((ny / MAX(ch, 1.0)) * 1000.0) + 0.5);
-        saveConfigValues(@{@"autoSwipeDockYPermilleV2": @(permille)});
+        saveConfigValues(@{@"autoSwipeDockYPermilleV3": @(permille)});
     }
 }
 
