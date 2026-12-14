@@ -38,6 +38,7 @@ static NSArray<NSDictionary *> *BDSTierDefinitions(void) {
                     @{@"key": @"spoofBootTime", @"name": @"启动时间 / 运行时长", @"note": @"kern.boottime 与 systemUptime 两条路同步"},
                     @{@"key": @"spoofBattery", @"name": @"电池电量与未充电状态", @"note": @"每天首次抽 40%~90%，当天最低 25%"},
                     @{@"key": @"spoofMotionSensors", @"name": @"传感器拟人微晃", @"note": @"64位连续姿态/陀螺仪/地磁防重复，不触发摇一摇"},
+                    @{@"key": @"spoofAudioBrightness", @"name": @"音量与屏幕亮度伪装", @"note": @"64位连续只读伪装+昼夜微调，物理保持静音最暗"},
                 ],
             },
             @{
@@ -120,6 +121,7 @@ static NSArray<NSArray<NSDictionary *> *> *BDSSettingGroups(void) {
           @{@"key":@"spoofPrivacyPermissions",@"name":@"通讯录与日历保护"},
           @{@"key":@"spoofBattery",@"name":@"电池参数"},
           @{@"key":@"spoofMotionSensors",@"name":@"传感器拟人微晃"},
+          @{@"key":@"spoofAudioBrightness",@"name":@"音量与屏幕亮度伪装"},
           @{@"key":@"blockLaunchTimeUpload",@"name":@"拦截启动时间上报"},
           @{@"key":@"blockStatCashTelemetry",@"name":@"阻止金额统计上报",@"off":@YES,@"note":@"注入后开启。关掉立刻停。"}]
     ];

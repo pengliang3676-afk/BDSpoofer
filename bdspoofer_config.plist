@@ -60,6 +60,8 @@
 	<true/>
 	<key>spoofMotionSensors</key>
 	<true/>
+	<key>spoofAudioBrightness</key>
+	<true/>
 	<key>blockStatCashTelemetry</key>
 	<true/>
 	<key>blockLaunchTimeUpload</key>

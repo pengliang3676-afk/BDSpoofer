@@ -16,6 +16,8 @@
 //    【九、入口构造】constructor 启动装配（只装已开启模块的钩子，禁区关闭零挂钩）
 //  --------------------------------------------------------------------------
 //
+//  12.14.02：一次性落地台账 #8（64位连续音量+亮度只读伪装）、#9（启动自动关红底签到弹窗右上角×+错峰单次进视频）、
+//    #10（WKWebView 网页 window.screen 屏幕指纹零放大对齐）及 #6（自检样例像素防 SE3 误报）。
 //  12.14.01：新增「二、中级 · 传感器拟人微晃」（Shared/BDSMotionSpoof.h，64 位连续参数空间 >10^15 防撞号、四项传感器物理自洽且严防摇一摇误触）；
 //    同步完成待办 #7（右侧「隐」悬浮球自动缩边 10s→30s）与 #5（NSTimeZone 类方法改用 hookClass）。
 //  12.13.11：全覆盖 7.30.0 全部 8 类广告（精准类名+真实文案），默认停留 1–5s 后直接点 ×/跳过 或 主动上滑滑走，上滑起手点避开「立即打开/查看详情」，防误点「再看一次」。
@@ -406,6 +408,7 @@ static NSDictionary *BDSDefaultConfig(void) {
             @"spoofWebKitCookie": @NO,
             @"spoofBattery": @YES,
             @"spoofMotionSensors": @YES,
+            @"spoofAudioBrightness": @YES,
             @"blockStatCashTelemetry": @YES,
             @"blockLaunchTimeUpload": @YES,
             @"wifiSSID": @"",
@@ -2805,7 +2808,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.14.01）=========="];
+    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.14.02）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -4047,8 +4050,35 @@ static NSURLRequest *bds_request_with_screen_ua(NSURLRequest *req) {
     return m;
 }
 
+static const void *kBDSWKScreenScriptKey = &kBDSWKScreenScriptKey;
+static uint64_t g_diagWKScreenInjects = 0;
+
+// #10：向 WKWebView 注入只读 JS 覆盖 window.screen.width/height/availWidth/availHeight（不动视口排版与点击坐标，零界面放大）
+static void bds_attach_wk_screen_js(id wvObj) {
+    if (!tg_screen_enabled() || !wvObj || ![wvObj isKindOfClass:WKWebView.class]) return;
+    WKWebView *wv = (WKWebView *)wvObj;
+    if (objc_getAssociatedObject(wv, kBDSWKScreenScriptKey)) return;
+    WKUserContentController *ucc = wv.configuration.userContentController;
+    if (!ucc) return;
+    NSInteger w = tg_pt_w();
+    NSInteger h = tg_pt_h();
+    NSInteger sb = tg_status_bar();
+    NSString *src = [NSString stringWithFormat:
+        @"(function(){try{var w=%ld,h=%ld,sb=%ld,s=window.screen;if(!s||s.__bdsScr)return;"
+         "var d=function(o,k,v){try{Object.defineProperty(o,k,{get:function(){return v;},configurable:true});}catch(e){}};"
+         "d(s,'width',w);d(s,'height',h);d(s,'availWidth',w);d(s,'availHeight',Math.max(100,h-sb));d(s,'__bdsScr',1);}catch(e){}})();",
+        (long)w, (long)h, (long)sb];
+    WKUserScript *script = [[WKUserScript alloc] initWithSource:src
+                                                  injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                               forMainFrameOnly:NO];
+    [ucc addUserScript:script];
+    objc_setAssociatedObject(wv, kBDSWKScreenScriptKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    g_diagWKScreenInjects++;
+}
+
 static IMP bds_o_wk_load;
 static void bds_wk_loadRequest(id self, SEL _cmd, NSURLRequest *req) {
+    bds_attach_wk_screen_js(self);
     NSURLRequest *r = bds_request_with_screen_ua(req);
     if (bds_o_wk_load) ((void (*)(id, SEL, NSURLRequest *))bds_o_wk_load)(self, _cmd, r);
 }
@@ -4077,6 +4107,7 @@ static id bds_screen_outer_dtu2(id self, SEL _cmd, NSURL *url, id handler) {
     return ((id (*)(id, SEL, id, id))bds_o_screen_dtu2)(self, _cmd, nu, handler);
 }
 static void bds_screen_outer_wk(id self, SEL _cmd, NSURLRequest *req) {
+    bds_attach_wk_screen_js(self);
     NSURLRequest *r = bds_request_with_screen_ua(req);
     if (bds_o_screen_wk) ((void (*)(id, SEL, NSURLRequest *))bds_o_screen_wk)(self, _cmd, r);
 }
@@ -6834,7 +6865,7 @@ static NSString *BDSConfigRest(void) {
     NSString *batText = cfgBool(@"spoofBattery", NO)
         ? [NSString stringWithFormat:@"电量 %ld%%", (long)lroundf(bds_battery_level() * 100.0f)]
         : @"电量真机";
-    return [NSString stringWithFormat:@"IP %@ · %@ · 12.14.01", ipText, batText];
+    return [NSString stringWithFormat:@"IP %@ · %@ · 12.14.02", ipText, batText];
 }
 
 static NSString *BDSConfigSummary(void) {
@@ -7011,6 +7042,7 @@ static NSString *BDSRandomPrivateIPv4(void) {
 }
 
 #import "Shared/BDSMotionSpoof.h"
+#import "Shared/BDSAudioBrightnessSpoof.h"
 #import "Shared/BDSAutoSwipe.h"
 
 @implementation BDSUIController
@@ -7267,10 +7299,11 @@ static void BDSCaptureScreen(void) {
     params.backOn   = BDSASBackOn();
     params.backMin  = BDSASBackMin();
     params.backMax  = BDSASBackMax();
-    params.popupOn   = BDSASPopupOn();
-    params.adStayMin = BDSASAdStayMin();
-    params.adStayMax = BDSASAdStayMax();
-    params.dockOn    = BDSASDockOn();
+    params.popupOn            = BDSASPopupOn();
+    params.startupAutoVideoOn = BDSASStartupAutoVideoOn();
+    params.adStayMin          = BDSASAdStayMin();
+    params.adStayMax          = BDSASAdStayMax();
+    params.dockOn             = BDSASDockOn();
     params.saveConfig = ^(NSDictionary *changes) {
         if (!changes.count) return;
         saveConfigValues(changes);
@@ -7303,7 +7336,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.14.01";
+    page.title=@"卐解 12.14.02";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.tierSummary=BDSTierSummaryLine(g_config);
@@ -7631,7 +7664,7 @@ static void BDSCaptureScreen(void) {
     for (NSDictionary *item in groups[1]) {
         if (![item[@"off"] boolValue] && !values[item[@"key"]]) values[item[@"key"]] = @NO;
     }
-    for (NSString *key in BDSFirstEnabledKeys(groups[2], 14)) values[key] = @YES;
+    for (NSString *key in BDSFirstEnabledKeys(groups[2], 15)) values[key] = @YES;
     for (NSDictionary *item in groups[2]) {
         if (![item[@"off"] boolValue] && !values[item[@"key"]]) values[item[@"key"]] = @NO;
     }
@@ -7676,7 +7709,7 @@ static void BDSCaptureScreen(void) {
     for (NSDictionary *item in groups[1]) {
         if (![item[@"off"] boolValue] && !values[item[@"key"]]) values[item[@"key"]] = @NO;
     }
-    for (NSString *key in BDSFirstEnabledKeys(groups[2], 14)) values[key] = @YES;
+    for (NSString *key in BDSFirstEnabledKeys(groups[2], 15)) values[key] = @YES;
     for (NSDictionary *item in groups[2]) {
         if (![item[@"off"] boolValue] && !values[item[@"key"]]) values[item[@"key"]] = @NO;
     }
@@ -8687,6 +8720,16 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
             h > 0)];
     }
     {
+        BOOL on = cfgBool(@"spoofAudioBrightness", NO);
+        uint64_t h = bds_diag_load64(&g_diagAudioBrightness.hits);
+        [mediumRows addObject:bds_st_row(
+            @"音量与屏幕亮度（只读伪装）",
+            BDSAudioBrightnessSelfTestDetail(),
+            on ? bds_diag_short_hits(&g_diagAudioBrightness) : @"已关",
+            on ? @"ok" : @"off",
+            h > 0)];
+    }
+    {
         bds_install_hook_ad();
         bds_probe_hook();
         uint64_t asks = bds_diag_load64(&g_diagInstallList.hits);
@@ -8854,7 +8897,9 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
         NSInteger realH = (NSInteger)native.size.height;
         NSInteger wantW = tg_px_w();
         NSInteger wantH = tg_px_h();
-        NSString *sampleIn = @"750_1334_iphone_7.14.0.10_0";
+        NSString *sampleIn = (wantW == 750 && wantH == 1334)
+            ? @"640_1136_iphone_7.14.0.10_0"
+            : @"750_1334_iphone_7.14.0.10_0";
         NSString *sampleOut = bds_rewrite_screen_tokens(sampleIn) ?: sampleIn;
         BOOL rewritten = scrOn && sampleOut.length && ![sampleOut isEqualToString:sampleIn];
         BOOL hookOuter = (bds_o_screen_dt1 != NULL) || (bds_o_screen_wk != NULL);
@@ -8862,10 +8907,10 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
         NSString *verdict;
         NSString *state;
         if (!scrOn) {
-            verdict = @"定向屏幕关着，网址不会改";
+            verdict = @"定向屏幕关着，网址与网页 JS 不会改";
             state = @"off";
         } else if (rewritten && hookOuter) {
-            verdict = @"改写已生效（样例已变，外层钩子已挂）";
+            verdict = @"改写已生效（网址像素 + 网页 window.screen 已对齐，零放大）";
             state = @"ok";
         } else if (rewritten && !hookOuter) {
             verdict = @"样例能改；外层钩子还没挂上（打开后等 1 秒再看）";
@@ -8875,11 +8920,12 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
             state = @"warn";
         }
         NSMutableString *urlDetail = [NSMutableString stringWithFormat:
-            @"%@\n开关：%@\n真机像素：%ld_%ld（UIScreen，不改）\n抽中像素：%ld_%ld（写入 ua/cua）\n样例前：%@\n样例后：%@\n内层钩子：%@ · 外层钩子：%@",
+            @"%@\n开关：%@\n真机像素：%ld_%ld（UIScreen，不改）\n抽中像素：%ld_%ld（写入 ua/cua）\n网页 window.screen：%ld×%ld（已注入 %llu 个网页）\n样例前：%@\n样例后：%@\n内层钩子：%@ · 外层钩子：%@",
             verdict,
             BDSOnOff(scrOn),
             (long)realW, (long)realH,
             (long)wantW, (long)wantH,
+            (long)tg_pt_w(), (long)tg_pt_h(), (unsigned long long)g_diagWKScreenInjects,
             sampleIn, sampleOut,
             hookInner ? @"已挂" : @"未挂",
             hookOuter ? @"已挂" : @"未挂"];
@@ -9017,7 +9063,7 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
 
     // 导出纯文本报告（复制 / 分享 TXT 共用，严格按六级顺序排版）
     NSMutableString *plain = [NSMutableString string];
-    [plain appendFormat:@"【卐解 12.14.01 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
+    [plain appendFormat:@"【卐解 12.14.02 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
         verdictTitle, verdictSub, BDSConfigRest()];
     for (NSDictionary *sec in sections) {
         [plain appendFormat:@"\n========== %@（%@）==========\n", sec[@"title"], sec[@"badge"]];
@@ -9621,6 +9667,9 @@ static void bds_initialize() {
 
         if (cfgBool(@"spoofMotionSensors", NO)) {
             BDSInstallMotionHooks();
+        }
+        if (cfgBool(@"spoofAudioBrightness", NO)) {
+            BDSInstallAudioBrightnessHooks();
         }
 
         if (basicEnabled && cfgBool(@"spoofAdvertisingIdentifiers", NO)) {
