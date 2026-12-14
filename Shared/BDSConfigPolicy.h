@@ -37,6 +37,7 @@ static NSArray<NSDictionary *> *BDSTierDefinitions(void) {
                     @{@"key": @"spoofProxyDetection", @"name": @"代理 / VPN 检测隐藏", @"note": @"默认常开，隐藏 utun 与系统代理"},
                     @{@"key": @"spoofBootTime", @"name": @"启动时间 / 运行时长", @"note": @"kern.boottime 与 systemUptime 两条路同步"},
                     @{@"key": @"spoofBattery", @"name": @"电池电量与未充电状态", @"note": @"每天首次抽 40%~90%，当天最低 25%"},
+                    @{@"key": @"spoofMotionSensors", @"name": @"传感器拟人微晃", @"note": @"64位连续姿态/陀螺仪/地磁防重复，不触发摇一摇"},
                 ],
             },
             @{
@@ -118,6 +119,7 @@ static NSArray<NSArray<NSDictionary *> *> *BDSSettingGroups(void) {
           @{@"key":@"spoofUbiquity",@"name":@"iCloud 隔离"},
           @{@"key":@"spoofPrivacyPermissions",@"name":@"通讯录与日历保护"},
           @{@"key":@"spoofBattery",@"name":@"电池参数"},
+          @{@"key":@"spoofMotionSensors",@"name":@"传感器拟人微晃"},
           @{@"key":@"blockLaunchTimeUpload",@"name":@"拦截启动时间上报"},
           @{@"key":@"blockStatCashTelemetry",@"name":@"阻止金额统计上报",@"off":@YES,@"note":@"注入后开启。关掉立刻停。"}]
     ];
@@ -327,6 +329,12 @@ static NSString *BDSRandomHexLower(NSUInteger digits) {
     for (NSUInteger i = 0; i < digits; i++) buf[i] = set[arc4random_uniform(16)];
     buf[digits] = '\0';
     return [NSString stringWithUTF8String:buf];
+}
+static NSString *BDSRandomSensorSeedHex(void) {
+    uint64_t v = 0;
+    arc4random_buf(&v, sizeof(v));
+    if (v == 0) v = 0x5A3C9E1B2D4F8A61ULL;
+    return [NSString stringWithFormat:@"%016llX", (unsigned long long)v];
 }
 static NSArray<NSString *> *BDSCommonSSIDPool(void) {
     return @[@"ChinaNet-7Fk2", @"CMCC-5G-Home", @"TP-LINK_5F2A", @"MERCURY_2F88",

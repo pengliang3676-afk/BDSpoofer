@@ -16,6 +16,8 @@
 //    【九、入口构造】constructor 启动装配（只装已开启模块的钩子，禁区关闭零挂钩）
 //  --------------------------------------------------------------------------
 //
+//  12.14.01：新增「二、中级 · 传感器拟人微晃」（Shared/BDSMotionSpoof.h，64 位连续参数空间 >10^15 防撞号、四项传感器物理自洽且严防摇一摇误触）；
+//    同步完成待办 #7（右侧「隐」悬浮球自动缩边 10s→30s）与 #5（NSTimeZone 类方法改用 hookClass）。
 //  12.13.11：全覆盖 7.30.0 全部 8 类广告（精准类名+真实文案），默认停留 1–5s 后直接点 ×/跳过 或 主动上滑滑走，上滑起手点避开「立即打开/查看详情」，防误点「再看一次」。
 //  12.13.10：广告页自然停留（无倒计时广告默认停 8–15s 可调，倒计时/等翻页广告播完后再停 2–4s，严格排除小说底部常驻广告条防误判）。
 //  12.13.09：省电精简（2 秒单遍扫描，巡检量降 >90%）+ 回滑概率默认改为 2%（参数页 2%/5%/10% 可选）。
@@ -403,6 +405,7 @@ static NSDictionary *BDSDefaultConfig(void) {
             @"spoofPrivacyPermissions": @YES,
             @"spoofWebKitCookie": @NO,
             @"spoofBattery": @YES,
+            @"spoofMotionSensors": @YES,
             @"blockStatCashTelemetry": @YES,
             @"blockLaunchTimeUpload": @YES,
             @"wifiSSID": @"",
@@ -2802,7 +2805,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.13.11）=========="];
+    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.14.01）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6192,7 +6195,7 @@ static const void *BDSButtonKey = &BDSButtonKey;
 static const CGFloat BDSButtonFullSize = 42.0;
 static const CGFloat BDSButtonCollapsedWidth = 18.0;
 static const CGFloat BDSButtonCollapsedVisibleWidth = 10.0;
-static const NSTimeInterval BDSButtonCollapseDelay = 10.0;
+static const NSTimeInterval BDSButtonCollapseDelay = 30.0;
 
 @interface BDSUIController : NSObject
 @property (nonatomic, assign) NSUInteger floatingButtonGeneration;
@@ -6831,7 +6834,7 @@ static NSString *BDSConfigRest(void) {
     NSString *batText = cfgBool(@"spoofBattery", NO)
         ? [NSString stringWithFormat:@"电量 %ld%%", (long)lroundf(bds_battery_level() * 100.0f)]
         : @"电量真机";
-    return [NSString stringWithFormat:@"IP %@ · %@ · 12.13.11", ipText, batText];
+    return [NSString stringWithFormat:@"IP %@ · %@ · 12.14.01", ipText, batText];
 }
 
 static NSString *BDSConfigSummary(void) {
@@ -7007,6 +7010,7 @@ static NSString *BDSRandomPrivateIPv4(void) {
     return [NSString stringWithFormat:@"%u.%u.%u.%u", a, b, c, d];
 }
 
+#import "Shared/BDSMotionSpoof.h"
 #import "Shared/BDSAutoSwipe.h"
 
 @implementation BDSUIController
@@ -7299,7 +7303,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.13.11";
+    page.title=@"卐解 12.14.01";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.tierSummary=BDSTierSummaryLine(g_config);
@@ -7627,10 +7631,11 @@ static void BDSCaptureScreen(void) {
     for (NSDictionary *item in groups[1]) {
         if (![item[@"off"] boolValue] && !values[item[@"key"]]) values[item[@"key"]] = @NO;
     }
-    for (NSString *key in BDSFirstEnabledKeys(groups[2], 13)) values[key] = @YES;
+    for (NSString *key in BDSFirstEnabledKeys(groups[2], 14)) values[key] = @YES;
     for (NSDictionary *item in groups[2]) {
         if (![item[@"off"] boolValue] && !values[item[@"key"]]) values[item[@"key"]] = @NO;
     }
+    values[@"sensorSeed"] = BDSRandomSensorSeedHex();
     values[@"spoofProxyDetection"] = @YES;
     values[@"proxyHideDefaultOn"] = @YES;
     values[@"spoofBaiduTargeted"] = @NO;
@@ -7671,10 +7676,11 @@ static void BDSCaptureScreen(void) {
     for (NSDictionary *item in groups[1]) {
         if (![item[@"off"] boolValue] && !values[item[@"key"]]) values[item[@"key"]] = @NO;
     }
-    for (NSString *key in BDSFirstEnabledKeys(groups[2], 13)) values[key] = @YES;
+    for (NSString *key in BDSFirstEnabledKeys(groups[2], 14)) values[key] = @YES;
     for (NSDictionary *item in groups[2]) {
         if (![item[@"off"] boolValue] && !values[item[@"key"]]) values[item[@"key"]] = @NO;
     }
+    values[@"sensorSeed"] = BDSRandomSensorSeedHex();
     values[@"spoofProxyDetection"] = @YES;
     values[@"proxyHideDefaultOn"] = @YES;
     // CUID 设备标识隔离（cuidIsolation）默认关、不随一键基础打开：
@@ -8671,6 +8677,16 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
             h > 0)];
     }
     {
+        BOOL on = cfgBool(@"spoofMotionSensors", NO);
+        uint64_t h = bds_diag_load64(&g_diagMotionSensors.hits);
+        [mediumRows addObject:bds_st_row(
+            @"传感器拟人微晃（加速度/陀螺/地磁）",
+            BDSMotionSelfTestDetail(),
+            on ? bds_diag_short_hits(&g_diagMotionSensors) : @"已关",
+            on ? @"ok" : @"off",
+            h > 0)];
+    }
+    {
         bds_install_hook_ad();
         bds_probe_hook();
         uint64_t asks = bds_diag_load64(&g_diagInstallList.hits);
@@ -9001,7 +9017,7 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
 
     // 导出纯文本报告（复制 / 分享 TXT 共用，严格按六级顺序排版）
     NSMutableString *plain = [NSMutableString string];
-    [plain appendFormat:@"【卐解 12.13.11 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
+    [plain appendFormat:@"【卐解 12.14.01 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
         verdictTitle, verdictSub, BDSConfigRest()];
     for (NSDictionary *sec in sections) {
         [plain appendFormat:@"\n========== %@（%@）==========\n", sec[@"title"], sec[@"badge"]];
@@ -9603,6 +9619,10 @@ static void bds_initialize() {
             bds_battery_start();
         }
 
+        if (cfgBool(@"spoofMotionSensors", NO)) {
+            BDSInstallMotionHooks();
+        }
+
         if (basicEnabled && cfgBool(@"spoofAdvertisingIdentifiers", NO)) {
             cls = objc_getClass("ASIdentifierManager");
             hookInst(cls, @selector(advertisingIdentifier), (IMP)new_advertisingIdentifier, &orig_advertisingIdentifier);
@@ -9627,9 +9647,9 @@ hookInst(cls, @selector(systemUptime), (IMP)new_systemUptime, &orig_systemUptime
             // 时区跟随“语言与地区”一起开：地区伪装了而时区还是真机的，会自相矛盾。
             // 固定按内地（Asia/Shanghai），不做与伪装地区的联动（用户明确要求）。
             cls = objc_getClass("NSTimeZone");
-            hookInst(cls, @selector(localTimeZone), (IMP)new_localTimeZone, &orig_localTimeZone);
-            hookInst(cls, @selector(systemTimeZone), (IMP)new_systemTimeZone, &orig_systemTimeZone);
-            hookInst(cls, @selector(defaultTimeZone), (IMP)new_defaultTimeZone, &orig_defaultTimeZone);
+            hookClass(cls, @selector(localTimeZone), (IMP)new_localTimeZone, &orig_localTimeZone);
+            hookClass(cls, @selector(systemTimeZone), (IMP)new_systemTimeZone, &orig_systemTimeZone);
+            hookClass(cls, @selector(defaultTimeZone), (IMP)new_defaultTimeZone, &orig_defaultTimeZone);
         }
 
         if (basicEnabled && cfgBool(@"spoofCarrier", NO)) {

@@ -58,6 +58,8 @@
 	<false/>
 	<key>spoofBattery</key>
 	<true/>
+	<key>spoofMotionSensors</key>
+	<true/>
 	<key>blockStatCashTelemetry</key>
 	<true/>
 	<key>blockLaunchTimeUpload</key>

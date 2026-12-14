@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.14.01：新增「二、中级 · 传感器拟人微晃」开关与 64 位独立 sensorSeed 生成，同步插件版本号 12.14.01。
 //  12.13.11：插件 M 全覆盖 8 类广告、1–5s 直接关/滑走并避开立即打开/再看一次；管理器仅同步版本号。
 //  12.13.10：插件 M 新增广告页自然停留 8–15s（倒计时播完后再停 2–4s）；管理器仅同步版本号。
 //  12.13.09：插件 M 巡检改为 2 秒单遍扫描省电优化 + 回滑默认 2%；管理器仅同步版本号。
@@ -383,10 +384,11 @@ static NSMutableDictionary *BDSCreateConfigForDevice(NSDictionary *existing,
         for (NSDictionary *item in groups[1]) {
             if (![item[@"off"] boolValue] && !config[item[@"key"]]) config[item[@"key"]] = @NO;
         }
-        for (NSString *key in BDSFirstEnabledKeys(groups[2], 13)) config[key] = @YES;
+        for (NSString *key in BDSFirstEnabledKeys(groups[2], 14)) config[key] = @YES;
         for (NSDictionary *item in groups[2]) {
             if (![item[@"off"] boolValue] && !config[item[@"key"]]) config[item[@"key"]] = @NO;
         }
+        config[@"sensorSeed"] = BDSRandomSensorSeedHex();
         config[@"spoofProxyDetection"] = @YES;
         config[@"proxyHideDefaultOn"] = @YES;
         // 屏幕参数同步到百度侧出口（只改 B 层，UIScreen 保持真机，界面不会错版）。
@@ -751,7 +753,7 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.13.11";
+    self.title = @"卍解 12.14.01";
     self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.selectedContainerIDs = [NSMutableSet set];
     self.targetedSelectionKeys = [NSMutableSet set];
