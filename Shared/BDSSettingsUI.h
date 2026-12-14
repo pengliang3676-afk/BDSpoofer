@@ -995,6 +995,7 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
 @property(nonatomic,assign) NSInteger backMin;
 @property(nonatomic,assign) NSInteger backMax;
 @property(nonatomic,assign) BOOL popupOn;
+@property(nonatomic,assign) BOOL startupSignCloseOn;
 @property(nonatomic,assign) BOOL startupAutoVideoOn;
 @property(nonatomic,assign) NSInteger adStayMin;
 @property(nonatomic,assign) NSInteger adStayMax;
@@ -1068,7 +1069,7 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
     if (section == 0) return 4; // 上下滑开关 / 间隔 / 偶发回滑 / 回滑概率
     if (section == 1) return 2; // 小说翻页开关 / 间隔
     if (section == 2) return 2; // 定时返回开关 / 间隔
-    if (section == 3) return 4; // 关闭弹窗 / 启动关签到进视频 / 广告停留秒数 / 左侧悬浮球开关
+    if (section == 3) return 5; // 关闭弹窗 / 启动自动关签到 / 已登录自动进视频 / 广告停留秒数 / 左侧悬浮球开关
     return 3;                   // 试滑试翻试返回 / 实时状态 / 最近日志+清空
 }
 
@@ -1084,7 +1085,7 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
     if (section == 0) return @"App 启动默认自动开启（红球「开」），全部参数自动记住；在登录/验证码/提现等敏感页会自动静默暂停，点红球可随时变绿「停」。";
     if (section == 1) return @"进入小说阅读页自动切到本模式（无需手切，不触发视频定时返回）；兼容左右平移、仿真与上下滚屏，手势严格锁在正文带（16%–66%），绝不点底部广告栏。";
     if (section == 2) return @"只在二级/多层视频页逐层连续返回，直到回到带底栏根页为止（已在底栏根页或小说页时跳过）；退回首页停 2–4 秒后自动点回「视频」，返回期间自动暂停滑动。";
-    if (section == 3) return @"自动处理启动签到弹窗（只点 × 绝不点立即签到，关完错峰单次进视频）、8 类广告停留 1–5 秒关或滑走、连续奖励「立即领取」、已解锁章节与小说充值/买断弹窗；严格避开「立即签到/立即打开/再看一次/充值/购买」类高危按钮。长按左侧「开/停」球可直接打开本页。";
+    if (section == 3) return @"自动处理启动签到弹窗（只点 × 绝不点立即签到）、已登录态冷启错峰自动进「视频」（未登录新号上号期间绝不乱点）、8 类广告停留 1–5 秒关或滑走、连续奖励「立即领取」、已解锁章节与小说充值/买断弹窗；严格避开高危按钮。长按左侧「开/停」球可直接打开本页。";
     return nil;
 }
 
@@ -1169,8 +1170,9 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
     }
     if (indexPath.section == 3) {
         if (indexPath.row == 0) return [self bdsSwitchCellWithTitle:@"自动关闭弹窗" on:self.popupOn tag:13];
-        if (indexPath.row == 1) return [self bdsSwitchCellWithTitle:@"启动关签到并自动进视频" on:self.startupAutoVideoOn tag:16];
-        if (indexPath.row == 2) return [self bdsRangeCellWithTitle:@"广告停留" lo:self.adStayMin hi:self.adStayMax loTag:7 hiTag:8];
+        if (indexPath.row == 1) return [self bdsSwitchCellWithTitle:@"启动自动关签到弹窗" on:self.startupSignCloseOn tag:16];
+        if (indexPath.row == 2) return [self bdsSwitchCellWithTitle:@"已登录自动进视频" on:self.startupAutoVideoOn tag:17];
+        if (indexPath.row == 3) return [self bdsRangeCellWithTitle:@"广告停留" lo:self.adStayMin hi:self.adStayMax loTag:7 hiTag:8];
         return [self bdsSwitchCellWithTitle:@"显示左侧固定「开/停」球" on:self.dockOn tag:14];
     }
     // Section 4：验收与日志
@@ -1282,7 +1284,8 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
     else if (sw.tag == 13) { self.popupOn = sw.on; chg = @{@"autoSwipePopupOn": @(sw.on)}; }
     else if (sw.tag == 14) { self.dockOn  = sw.on; chg = @{@"autoSwipeDockOn": @(sw.on)}; }
     else if (sw.tag == 15) { self.novelOn = sw.on; chg = @{@"autoSwipeNovelOn": @(sw.on)}; }
-    else if (sw.tag == 16) { self.startupAutoVideoOn = sw.on; chg = @{@"autoSwipeStartupAutoVideo": @(sw.on)}; }
+    else if (sw.tag == 16) { self.startupSignCloseOn = sw.on; chg = @{@"autoSwipeStartupSignClose": @(sw.on)}; }
+    else if (sw.tag == 17) { self.startupAutoVideoOn = sw.on; chg = @{@"autoSwipeStartupAutoVideo": @(sw.on)}; }
     if (chg && self.saveConfig) self.saveConfig(chg);
 }
 

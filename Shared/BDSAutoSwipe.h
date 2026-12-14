@@ -55,6 +55,8 @@ static BOOL g_bdsASStartupEnteredVideo = NO;   // 冷启动仅自动进 1 次视
 static NSTimeInterval g_bdsASSignPopupDue = 0; // 签到弹窗随机延迟 2.5–6.5s 后点 ×
 static BOOL g_bdsASSignPopupNoted = NO;
 static NSTimeInterval g_bdsASAutoEnterVideoDue = 0;
+static int g_bdsASStartupVideoTries = 0;       // 点「视频」后 2.2s 复查，未切过去最多补点 3 次
+static BOOL g_bdsASStartupUnloggedNoted = NO;  // 未登录态（上号/新容器）仅记录 1 次日志
 
 // 统计与日志
 static uint64_t g_bdsASStatUpGesture = 0;
@@ -79,9 +81,91 @@ static BOOL BDSASMoveOn(void)             { return cfgBool(@"autoSwipeMoveOn", Y
 static BOOL BDSASDownOn(void)             { return cfgBool(@"autoSwipeDownOn", YES); }
 static BOOL BDSASNovelOn(void)            { return cfgBool(@"autoSwipeNovelOn", YES); }
 static BOOL BDSASBackOn(void)             { return cfgBool(@"autoSwipeBackOn", YES); }
-static BOOL BDSASPopupOn(void)            { return cfgBool(@"autoSwipePopupOn", YES); }
-static BOOL BDSASStartupAutoVideoOn(void) { return cfgBool(@"autoSwipeStartupAutoVideo", YES); }
-static BOOL BDSASDockOn(void)             { return cfgBool(@"autoSwipeDockOn", YES); }
+static BOOL BDSASPopupOn(void)             { return cfgBool(@"autoSwipePopupOn", YES); }
+static BOOL BDSASStartupSignCloseOn(void)  { return cfgBool(@"autoSwipeStartupSignClose", YES); }
+static BOOL BDSASStartupAutoVideoOn(void)  { return cfgBool(@"autoSwipeStartupAutoVideo", YES); }
+static BOOL BDSASDockOn(void)              { return cfgBool(@"autoSwipeDockOn", YES); }
+
+// 实时识别百度极速版账号登录态（三路只读验证，绝不误判新容器/未登录态）：
+//   1. NSHTTPCookieStorage 含有效 BDUSS / BDUSS_BFESS
+//   2. SAPIMainManager.sharedManager.currentLoginModel 非空且含 bduss/uid/uname
+//   3. BBAAccountManager.sharedManager.isLogin == YES
+static BOOL BDSASIsAccountLoggedIn(void) {
+    @try {
+        NSArray<NSHTTPCookie *> *cookies = NSHTTPCookieStorage.sharedHTTPCookieStorage.cookies;
+        for (NSHTTPCookie *c in cookies) {
+            NSString *dom = c.domain.lowercaseString ?: @"";
+            if (![dom containsString:@"baidu.com"]) continue;
+            if (([c.name isEqualToString:@"BDUSS"] || [c.name isEqualToString:@"BDUSS_BFESS"]) &&
+                c.value.length >= 16) {
+                return YES;
+            }
+        }
+    } @catch (NSException *e) { (void)e; }
+
+    @try {
+        Class sapiCls = NSClassFromString(@"SAPIMainManager");
+        if (sapiCls) {
+            id mgr = nil;
+            SEL sShared = NSSelectorFromString(@"sharedManager");
+            SEL sDefault = NSSelectorFromString(@"defaultManager");
+            if ([sapiCls respondsToSelector:sShared]) {
+                mgr = ((id (*)(id, SEL))objc_msgSend)(sapiCls, sShared);
+            } else if ([sapiCls respondsToSelector:sDefault]) {
+                mgr = ((id (*)(id, SEL))objc_msgSend)(sapiCls, sDefault);
+            }
+            SEL sCur = NSSelectorFromString(@"currentLoginModel");
+            if (mgr && [mgr respondsToSelector:sCur]) {
+                id model = ((id (*)(id, SEL))objc_msgSend)(mgr, sCur);
+                if (model) {
+                    for (NSString *k in @[@"bduss", @"uid", @"uname"]) {
+                        SEL sk = NSSelectorFromString(k);
+                        if ([model respondsToSelector:sk]) {
+                            id v = ((id (*)(id, SEL))objc_msgSend)(model, sk);
+                            if ([v isKindOfClass:NSString.class] && ((NSString *)v).length > 0) return YES;
+                        }
+                    }
+                }
+            }
+        }
+    } @catch (NSException *e) { (void)e; }
+
+    @try {
+        Class accCls = NSClassFromString(@"BBAAccountManager");
+        if (accCls) {
+            id mgr = nil;
+            for (NSString *sn in @[@"sharedManager", @"sharedInstance", @"defaultManager"]) {
+                SEL s = NSSelectorFromString(sn);
+                if ([accCls respondsToSelector:s]) {
+                    mgr = ((id (*)(id, SEL))objc_msgSend)(accCls, s);
+                    if (mgr) break;
+                }
+            }
+            SEL sLogin = NSSelectorFromString(@"isLogin");
+            if (mgr && [mgr respondsToSelector:sLogin]) {
+                if (((BOOL (*)(id, SEL))objc_msgSend)(mgr, sLogin)) return YES;
+            }
+        }
+    } @catch (NSException *e) { (void)e; }
+
+    return NO;
+}
+
+// 判断用户是否已主动切到「我的 / 任务 / 小说书架」等非首页底栏页（避免自动进视频抢操作）
+static BOOL BDSASIsUserOnOtherTab(NSArray<UIViewController *> *vcs) {
+    for (UIViewController *vc in vcs) {
+        NSString *cn = NSStringFromClass(vc.class);
+        if ([cn containsString:@"Mine"] || [cn containsString:@"Profile"] ||
+            [cn containsString:@"Account"] || [cn containsString:@"UserCenter"] ||
+            [cn containsString:@"Welfare"] || [cn containsString:@"TaskCenter"] ||
+            [cn containsString:@"Earn"] || [cn containsString:@"Mission"] ||
+            [cn containsString:@"BookShelf"] || [cn containsString:@"BookStore"] ||
+            [cn containsString:@"Novel"]) {
+            return YES;
+        }
+    }
+    return NO;
+}
 
 static NSInteger BDSASDownPct(void) {
     NSInteger v = cfgInt(@"autoSwipeDownPctV2", 2);
@@ -2177,6 +2261,8 @@ static void BDSASTickOnce(uint64_t gen) {
     BDSASScreenScan *scan = BDSASRunSinglePassScan();
     if (!sensReason && scan.sensitiveWord.length) sensReason = scan.sensitiveWord;
     if (sensReason) {
+        // 一旦进入登录/验证码/提现等敏感页，本次冷启不再自动跳转「视频」
+        g_bdsASStartupEnteredVideo = YES;
         if (!g_bdsASSensitiveNoted) {
             g_bdsASSensitiveNoted = YES;
             BDSASLog([NSString stringWithFormat:@"保护暂停：敏感页 [%@]", sensReason]);
@@ -2187,6 +2273,23 @@ static void BDSASTickOnce(uint64_t gen) {
     g_bdsASSensitiveNoted = NO;
 
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+
+    // 提前判定当前页面角色（用于防止首页新闻信息流广告卡误触发视频广告停留并卡死启动进视频）
+    BOOL onNovel = matchedNovelVC || scan.hasReaderView;
+    UIScrollView *chkFeed = nil;
+    NSString *chkVC = nil;
+    BOOL onVideo = !onNovel && BDSASIsOnVideoPage(content, &chkFeed, &chkVC);
+    BOOL hasSecondary = (BDSASActiveSecondaryNav(content) != nil);
+    BOOL onOtherTab = !onNovel && !onVideo && BDSASIsUserOnOtherTab(vcs);
+    BOOL onHomeRoot = !onNovel && !onVideo && !hasSecondary && !onOtherTab;
+    if (onVideo || onOtherTab || hasSecondary) {
+        // 用户已在视频页、或已主动点进「我的/任务/二级页」，立刻停止本次冷启自动进视频
+        if (g_bdsASStartupVideoTries > 0 && onVideo && !g_bdsASStartupEnteredVideo) {
+            BDSASLog(@"启动完成：已复查确认进入「视频」页");
+        }
+        g_bdsASStartupEnteredVideo = YES;
+        g_bdsASAutoEnterVideoDue = 0;
+    }
 
     // 广告倒计时播放中（含「秒后可翻页/解锁/继续阅读」提示）：全面暂停滑动、翻页、返回与关广告
     if (scan.hasAdCountdown && !scan.hasAdFinished) {
@@ -2203,8 +2306,10 @@ static void BDSASTickOnce(uint64_t gen) {
     g_bdsASAdCountdownNoted = NO;
 
     // 广告页短暂停留后直接干掉（有 × 点 ×，无 × 直接滑走/翻走）：
-    // - 倒计时广告播完后停 1.5–3 秒；普通广告停 1–5 秒（参数页可调）
-    BOOL adVisible = (scan.hasAdPresent || scan.hasAdFinished);
+    // - 首页根节点仅响应全屏/带关闭按钮的插屏/开屏广告，忽略首页新闻列表里的普通新闻广告卡！
+    BOOL adVisible = onHomeRoot
+        ? (scan.hasAdFinished || scan.adCloseBtn != nil)
+        : (scan.hasAdPresent || scan.hasAdFinished);
     if (!adVisible) {
         g_bdsASAdDwellUntil = 0;
         g_bdsASAdDwellNoted = NO;
@@ -2227,11 +2332,9 @@ static void BDSASTickOnce(uint64_t gen) {
         }
     }
 
-    BOOL onNovel = matchedNovelVC || scan.hasReaderView;
-
     // ② 关闭弹窗（第二优先级，带 2.5s 画面冷却；覆盖启动签到、广告、连续奖励、已解锁章节及小说充值/买断弹窗）
     if (BDSASPopupOn() && now >= g_bdsASPopupCoolUntil) {
-        BOOL closed = (BDSASStartupAutoVideoOn() && BDSASTryCloseStartupSignPopup(scan, now)) ||
+        BOOL closed = (BDSASStartupSignCloseOn() && BDSASTryCloseStartupSignPopup(scan, now)) ||
                       BDSASTryClaimContinuousVideoReward(scan) ||
                       BDSASTryCloseFinishedAd(scan) ||
                       BDSASTryCloseUnlockedChapter(scan) ||
@@ -2249,7 +2352,7 @@ static void BDSASTickOnce(uint64_t gen) {
     }
 
     // 若签到弹窗正处于 2.5–6.5s 随机等待关闭期，先停手等它关完再进视频
-    if (BDSASStartupAutoVideoOn() && g_bdsASSignPopupDue > 0 && now < g_bdsASSignPopupDue) {
+    if (BDSASStartupSignCloseOn() && g_bdsASSignPopupDue > 0 && now < g_bdsASSignPopupDue) {
         BDSASScheduleTick(gen);
         return;
     }
@@ -2280,28 +2383,38 @@ static void BDSASTickOnce(uint64_t gen) {
         return;
     }
 
-    // ②B 冷启动后单次错峰自动进入「视频」页（关完首页签到弹窗后随机停 2–5s 点底栏「视频」，本次冷启仅执行 1 次）
-    if (BDSASStartupAutoVideoOn() && !g_bdsASStartupEnteredVideo && !adVisible) {
-        UIScrollView *chkFeed = nil;
-        NSString *chkVC = nil;
-        if (BDSASIsOnVideoPage(content, &chkFeed, &chkVC)) {
-            g_bdsASStartupEnteredVideo = YES;
-        } else if (!BDSASActiveSecondaryNav(content)) {
+    // ②B 方案 A 智能冷启进「视频」：
+    //   - 未登录（第 1 天上号/新容器）：绝不乱点底栏「视频」，静待用户手动登录
+    //   - 已登录（第 2/3/4 天或当天重开）：关完签到弹窗后随机停 2–5s 点底栏「视频」，
+    //     且 2.2s 后复查是否真的切到视频页（未切成功最多补点 3 次）；忽略首页新闻广告卡
+    if (BDSASStartupAutoVideoOn() && !g_bdsASStartupEnteredVideo && onHomeRoot && !adVisible) {
+        if (!BDSASIsAccountLoggedIn()) {
+            if (!g_bdsASStartupUnloggedNoted) {
+                g_bdsASStartupUnloggedNoted = YES;
+                BDSASLog(@"检测到未登录态，保持首页不自动进「视频」");
+            }
+        } else {
             if (g_bdsASAutoEnterVideoDue <= 0) {
                 double enterDelay = BDSASRandDelay(2.0, 5.0);
                 g_bdsASAutoEnterVideoDue = now + enterDelay;
-                BDSASLog([NSString stringWithFormat:@"启动就绪，%.1fs 后自动进「视频」", enterDelay]);
+                BDSASLog([NSString stringWithFormat:@"已登录就绪，%.1fs 后自动进「视频」", enterDelay]);
                 BDSASScheduleTick(gen);
                 return;
             }
             if (now >= g_bdsASAutoEnterVideoDue) {
-                g_bdsASAutoEnterVideoDue = 0;
-                if (BDSASTapVideoTab(content)) {
+                g_bdsASStartupVideoTries++;
+                BOOL tapped = BDSASTapVideoTab(content);
+                if (g_bdsASStartupVideoTries >= 3) {
                     g_bdsASStartupEnteredVideo = YES;
-                    BDSASLog(@"启动完成：已错峰自动进入「视频」页");
-                    BDSASScheduleTick(gen);
-                    return;
+                    g_bdsASAutoEnterVideoDue = 0;
+                    BDSASLog(tapped ? @"启动完成：已尝试点「视频」栏（第3次）" : @"未能找到底栏「视频」，结束本次自动进视频");
+                } else {
+                    // 2.2s 后下一轮自动复查 BDSASIsOnVideoPage，确认真的切过去再销账
+                    g_bdsASAutoEnterVideoDue = now + 2.2;
+                    BDSASLog([NSString stringWithFormat:(tapped ? @"已点底栏「视频」（第%d次），2秒后复查" : @"底栏「视频」暂未就绪（第%d次），稍后重试"), g_bdsASStartupVideoTries]);
                 }
+                BDSASScheduleTick(gen);
+                return;
             } else {
                 BDSASScheduleTick(gen);
                 return;
@@ -2462,11 +2575,12 @@ static NSString *BDSAutoSwipeStatusSummary(void) {
             : @"未找到竖向列表";
     }
     return [NSString stringWithFormat:
-        @"状态：%@ · 当前页：%@（%@｜%@）\n"
+        @"状态：%@ · 账号：%@ · 当前页：%@（%@｜%@）\n"
          "容器：%@\n"
          "视频滑：%llu（兜底 %llu） · 回滑 %llu · 小说翻页 %llu · 返回 %llu\n"
          "关弹窗：广告 %llu / 领取 %llu / 解锁 %llu / 充值买断 %llu / 签到 %llu · 跳过 %llu",
         BDSASPhaseName(g_bdsASPhase),
+        BDSASIsAccountLoggedIn() ? @"已登录" : @"未登录",
         displayVC ?: @"未知",
         pageTag,
         hasSecondary ? @"二级页可退" : @"底栏根页",

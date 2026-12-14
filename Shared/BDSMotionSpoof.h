@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <CoreMotion/CoreMotion.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #import <math.h>
 #import <time.h>
 
@@ -56,6 +57,24 @@ static BDSDiagCounter g_diagMotionSensors = {0, 0, 0};
 static BDSMotionProfile g_bdsMotionProfile;
 static uint64_t g_bdsMotionCachedSeed = 0;
 static BOOL g_bdsMotionHooksInstalled = NO;
+
+// 纯被动 CoreMotion 探针计数（只统计百度实际调用，绝不主动启动传感器）
+static volatile uint64_t g_bdsMotionStartTotal   = 0;
+static volatile uint64_t g_bdsMotionStartAccel   = 0;
+static volatile uint64_t g_bdsMotionStartGyro    = 0;
+static volatile uint64_t g_bdsMotionStartDM      = 0;
+static volatile uint64_t g_bdsMotionStartMag     = 0;
+static volatile uint64_t g_bdsMotionHandlerFires = 0;
+static volatile uint64_t g_bdsMotionPullReads    = 0;
+static NSMutableSet<NSString *> *g_bdsMotionSeenClasses = nil;
+static NSObject *g_bdsMotionProbeLock = nil;
+
+static inline uint64_t bds_motionLoad64(volatile uint64_t *p) {
+    return __atomic_load_n(p, __ATOMIC_RELAXED);
+}
+static inline void bds_motionInc64(volatile uint64_t *p) {
+    __atomic_fetch_add(p, 1, __ATOMIC_RELAXED);
+}
 
 static uint64_t bds_splitmix64(uint64_t *state) {
     uint64_t z = (*state += 0x9E3779B97F4A7C15ULL);
@@ -346,6 +365,213 @@ static double new_att_yaw(id self, SEL _cmd) {
     return bds_motionSampleNow().yaw;
 }
 
+// ---- 探针辅助：记录实测数据对象真实类名；若遇 iOS 私有子类覆盖方法则当场补钩 ----
+static void bds_motionHookIfDistinct(Class cls, SEL sel, IMP newImp, IMP *origSlot) {
+    if (!cls) return;
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return;
+    IMP cur = method_getImplementation(m);
+    if (!cur || cur == newImp) return;
+    if (origSlot && !*origSlot) *origSlot = cur;
+    method_setImplementation(m, newImp);
+}
+
+static void bds_motionInspectDataObject(id obj, int kind) {
+    if (!obj) return;
+    Class cls = object_getClass(obj);
+    if (!cls) return;
+    NSString *name = NSStringFromClass(cls);
+    if (!name.length) return;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        g_bdsMotionProbeLock = [NSObject new];
+        g_bdsMotionSeenClasses = [NSMutableSet set];
+    });
+    BOOL isNew = NO;
+    @synchronized(g_bdsMotionProbeLock) {
+        if (![g_bdsMotionSeenClasses containsObject:name]) {
+            if (g_bdsMotionSeenClasses.count < 8) [g_bdsMotionSeenClasses addObject:name];
+            isNew = YES;
+        }
+    }
+    if (!isNew) return;
+    if (kind == 1) {
+        bds_motionHookIfDistinct(cls, @selector(acceleration), (IMP)new_cm_accel, &orig_cm_accel);
+    } else if (kind == 2) {
+        bds_motionHookIfDistinct(cls, @selector(rotationRate), (IMP)new_cm_gyro, &orig_cm_gyro);
+    } else if (kind == 3) {
+        bds_motionHookIfDistinct(cls, @selector(gravity), (IMP)new_dm_gravity, &orig_dm_gravity);
+        bds_motionHookIfDistinct(cls, @selector(userAcceleration), (IMP)new_dm_userAccel, &orig_dm_userAccel);
+        bds_motionHookIfDistinct(cls, @selector(rotationRate), (IMP)new_dm_rotRate, &orig_dm_rotRate);
+        if ([obj respondsToSelector:@selector(attitude)]) {
+            id att = ((id (*)(id, SEL))objc_msgSend)(obj, @selector(attitude));
+            if (att) {
+                Class aCls = object_getClass(att);
+                bds_motionHookIfDistinct(aCls, @selector(roll),  (IMP)new_att_roll,  &orig_att_roll);
+                bds_motionHookIfDistinct(aCls, @selector(pitch), (IMP)new_att_pitch, &orig_att_pitch);
+                bds_motionHookIfDistinct(aCls, @selector(yaw),   (IMP)new_att_yaw,   &orig_att_yaw);
+            }
+        }
+    } else if (kind == 4) {
+        bds_motionHookIfDistinct(cls, @selector(magneticField), (IMP)new_cm_mag, &orig_cm_mag);
+    }
+}
+
+// ---- CMMotionManager 纯被动启动监听 & 主动拉取探针 ----
+static IMP orig_cmm_startAccel = NULL;
+static void new_cmm_startAccel(id self, SEL _cmd) {
+    bds_motionInc64(&g_bdsMotionStartTotal);
+    bds_motionInc64(&g_bdsMotionStartAccel);
+    if (orig_cmm_startAccel) ((void (*)(id, SEL))orig_cmm_startAccel)(self, _cmd);
+}
+
+static IMP orig_cmm_startAccelHandler = NULL;
+static void new_cmm_startAccelHandler(id self, SEL _cmd, NSOperationQueue *queue, CMAccelerometerHandler handler) {
+    bds_motionInc64(&g_bdsMotionStartTotal);
+    bds_motionInc64(&g_bdsMotionStartAccel);
+    CMAccelerometerHandler origH = [handler copy];
+    CMAccelerometerHandler wrapped = origH ? ^(CMAccelerometerData *data, NSError *err) {
+        if (data) {
+            bds_motionInc64(&g_bdsMotionHandlerFires);
+            bds_motionInspectDataObject(data, 1);
+        }
+        origH(data, err);
+    } : nil;
+    if (orig_cmm_startAccelHandler) {
+        ((void (*)(id, SEL, NSOperationQueue *, CMAccelerometerHandler))orig_cmm_startAccelHandler)(self, _cmd, queue, wrapped);
+    }
+}
+
+static IMP orig_cmm_startGyro = NULL;
+static void new_cmm_startGyro(id self, SEL _cmd) {
+    bds_motionInc64(&g_bdsMotionStartTotal);
+    bds_motionInc64(&g_bdsMotionStartGyro);
+    if (orig_cmm_startGyro) ((void (*)(id, SEL))orig_cmm_startGyro)(self, _cmd);
+}
+
+static IMP orig_cmm_startGyroHandler = NULL;
+static void new_cmm_startGyroHandler(id self, SEL _cmd, NSOperationQueue *queue, CMGyroHandler handler) {
+    bds_motionInc64(&g_bdsMotionStartTotal);
+    bds_motionInc64(&g_bdsMotionStartGyro);
+    CMGyroHandler origH = [handler copy];
+    CMGyroHandler wrapped = origH ? ^(CMGyroData *data, NSError *err) {
+        if (data) {
+            bds_motionInc64(&g_bdsMotionHandlerFires);
+            bds_motionInspectDataObject(data, 2);
+        }
+        origH(data, err);
+    } : nil;
+    if (orig_cmm_startGyroHandler) {
+        ((void (*)(id, SEL, NSOperationQueue *, CMGyroHandler))orig_cmm_startGyroHandler)(self, _cmd, queue, wrapped);
+    }
+}
+
+static IMP orig_cmm_startDM = NULL;
+static void new_cmm_startDM(id self, SEL _cmd) {
+    bds_motionInc64(&g_bdsMotionStartTotal);
+    bds_motionInc64(&g_bdsMotionStartDM);
+    if (orig_cmm_startDM) ((void (*)(id, SEL))orig_cmm_startDM)(self, _cmd);
+}
+
+static IMP orig_cmm_startDMFrame = NULL;
+static void new_cmm_startDMFrame(id self, SEL _cmd, CMAttitudeReferenceFrame frame) {
+    bds_motionInc64(&g_bdsMotionStartTotal);
+    bds_motionInc64(&g_bdsMotionStartDM);
+    if (orig_cmm_startDMFrame) {
+        ((void (*)(id, SEL, CMAttitudeReferenceFrame))orig_cmm_startDMFrame)(self, _cmd, frame);
+    }
+}
+
+static IMP orig_cmm_startDMHandler = NULL;
+static void new_cmm_startDMHandler(id self, SEL _cmd, NSOperationQueue *queue, CMDeviceMotionHandler handler) {
+    bds_motionInc64(&g_bdsMotionStartTotal);
+    bds_motionInc64(&g_bdsMotionStartDM);
+    CMDeviceMotionHandler origH = [handler copy];
+    CMDeviceMotionHandler wrapped = origH ? ^(CMDeviceMotion *data, NSError *err) {
+        if (data) {
+            bds_motionInc64(&g_bdsMotionHandlerFires);
+            bds_motionInspectDataObject(data, 3);
+        }
+        origH(data, err);
+    } : nil;
+    if (orig_cmm_startDMHandler) {
+        ((void (*)(id, SEL, NSOperationQueue *, CMDeviceMotionHandler))orig_cmm_startDMHandler)(self, _cmd, queue, wrapped);
+    }
+}
+
+static IMP orig_cmm_startDMFrameHandler = NULL;
+static void new_cmm_startDMFrameHandler(id self, SEL _cmd, CMAttitudeReferenceFrame frame, NSOperationQueue *queue, CMDeviceMotionHandler handler) {
+    bds_motionInc64(&g_bdsMotionStartTotal);
+    bds_motionInc64(&g_bdsMotionStartDM);
+    CMDeviceMotionHandler origH = [handler copy];
+    CMDeviceMotionHandler wrapped = origH ? ^(CMDeviceMotion *data, NSError *err) {
+        if (data) {
+            bds_motionInc64(&g_bdsMotionHandlerFires);
+            bds_motionInspectDataObject(data, 3);
+        }
+        origH(data, err);
+    } : nil;
+    if (orig_cmm_startDMFrameHandler) {
+        ((void (*)(id, SEL, CMAttitudeReferenceFrame, NSOperationQueue *, CMDeviceMotionHandler))orig_cmm_startDMFrameHandler)(self, _cmd, frame, queue, wrapped);
+    }
+}
+
+static IMP orig_cmm_startMag = NULL;
+static void new_cmm_startMag(id self, SEL _cmd) {
+    bds_motionInc64(&g_bdsMotionStartTotal);
+    bds_motionInc64(&g_bdsMotionStartMag);
+    if (orig_cmm_startMag) ((void (*)(id, SEL))orig_cmm_startMag)(self, _cmd);
+}
+
+static IMP orig_cmm_startMagHandler = NULL;
+static void new_cmm_startMagHandler(id self, SEL _cmd, NSOperationQueue *queue, CMMagnetometerHandler handler) {
+    bds_motionInc64(&g_bdsMotionStartTotal);
+    bds_motionInc64(&g_bdsMotionStartMag);
+    CMMagnetometerHandler origH = [handler copy];
+    CMMagnetometerHandler wrapped = origH ? ^(CMMagnetometerData *data, NSError *err) {
+        if (data) {
+            bds_motionInc64(&g_bdsMotionHandlerFires);
+            bds_motionInspectDataObject(data, 4);
+        }
+        origH(data, err);
+    } : nil;
+    if (orig_cmm_startMagHandler) {
+        ((void (*)(id, SEL, NSOperationQueue *, CMMagnetometerHandler))orig_cmm_startMagHandler)(self, _cmd, queue, wrapped);
+    }
+}
+
+static IMP orig_cmm_getAccel = NULL;
+static CMAccelerometerData *new_cmm_getAccel(id self, SEL _cmd) {
+    CMAccelerometerData *ret = orig_cmm_getAccel ? ((CMAccelerometerData *(*)(id, SEL))orig_cmm_getAccel)(self, _cmd) : nil;
+    bds_motionInc64(&g_bdsMotionPullReads);
+    if (ret) bds_motionInspectDataObject(ret, 1);
+    return ret;
+}
+
+static IMP orig_cmm_getGyro = NULL;
+static CMGyroData *new_cmm_getGyro(id self, SEL _cmd) {
+    CMGyroData *ret = orig_cmm_getGyro ? ((CMGyroData *(*)(id, SEL))orig_cmm_getGyro)(self, _cmd) : nil;
+    bds_motionInc64(&g_bdsMotionPullReads);
+    if (ret) bds_motionInspectDataObject(ret, 2);
+    return ret;
+}
+
+static IMP orig_cmm_getDM = NULL;
+static CMDeviceMotion *new_cmm_getDM(id self, SEL _cmd) {
+    CMDeviceMotion *ret = orig_cmm_getDM ? ((CMDeviceMotion *(*)(id, SEL))orig_cmm_getDM)(self, _cmd) : nil;
+    bds_motionInc64(&g_bdsMotionPullReads);
+    if (ret) bds_motionInspectDataObject(ret, 3);
+    return ret;
+}
+
+static IMP orig_cmm_getMag = NULL;
+static CMMagnetometerData *new_cmm_getMag(id self, SEL _cmd) {
+    CMMagnetometerData *ret = orig_cmm_getMag ? ((CMMagnetometerData *(*)(id, SEL))orig_cmm_getMag)(self, _cmd) : nil;
+    bds_motionInc64(&g_bdsMotionPullReads);
+    if (ret) bds_motionInspectDataObject(ret, 4);
+    return ret;
+}
+
 static void BDSInstallMotionHooks(void) {
     if (g_bdsMotionHooksInstalled) return;
     g_bdsMotionHooksInstalled = YES;
@@ -370,6 +596,22 @@ static void BDSInstallMotionHooks(void) {
         hookInst(cls, @selector(pitch), (IMP)new_att_pitch, &orig_att_pitch);
         hookInst(cls, @selector(yaw), (IMP)new_att_yaw, &orig_att_yaw);
     }
+    if ((cls = objc_getClass("CMMotionManager"))) {
+        hookInst(cls, @selector(startAccelerometerUpdates), (IMP)new_cmm_startAccel, &orig_cmm_startAccel);
+        hookInst(cls, @selector(startAccelerometerUpdatesToQueue:withHandler:), (IMP)new_cmm_startAccelHandler, &orig_cmm_startAccelHandler);
+        hookInst(cls, @selector(startGyroUpdates), (IMP)new_cmm_startGyro, &orig_cmm_startGyro);
+        hookInst(cls, @selector(startGyroUpdatesToQueue:withHandler:), (IMP)new_cmm_startGyroHandler, &orig_cmm_startGyroHandler);
+        hookInst(cls, @selector(startDeviceMotionUpdates), (IMP)new_cmm_startDM, &orig_cmm_startDM);
+        hookInst(cls, @selector(startDeviceMotionUpdatesUsingReferenceFrame:), (IMP)new_cmm_startDMFrame, &orig_cmm_startDMFrame);
+        hookInst(cls, @selector(startDeviceMotionUpdatesToQueue:withHandler:), (IMP)new_cmm_startDMHandler, &orig_cmm_startDMHandler);
+        hookInst(cls, @selector(startDeviceMotionUpdatesUsingReferenceFrame:toQueue:withHandler:), (IMP)new_cmm_startDMFrameHandler, &orig_cmm_startDMFrameHandler);
+        hookInst(cls, @selector(startMagnetometerUpdates), (IMP)new_cmm_startMag, &orig_cmm_startMag);
+        hookInst(cls, @selector(startMagnetometerUpdatesToQueue:withHandler:), (IMP)new_cmm_startMagHandler, &orig_cmm_startMagHandler);
+        hookInst(cls, @selector(accelerometerData), (IMP)new_cmm_getAccel, &orig_cmm_getAccel);
+        hookInst(cls, @selector(gyroData), (IMP)new_cmm_getGyro, &orig_cmm_getGyro);
+        hookInst(cls, @selector(deviceMotion), (IMP)new_cmm_getDM, &orig_cmm_getDM);
+        hookInst(cls, @selector(magnetometerData), (IMP)new_cmm_getMag, &orig_cmm_getMag);
+    }
 }
 
 static NSString *BDSMotionStyleName(int idx) {
@@ -382,8 +624,35 @@ static NSString *BDSMotionStyleName(int idx) {
     }
 }
 
+static NSString *BDSMotionProbeLine(void) {
+    uint64_t st = bds_motionLoad64(&g_bdsMotionStartTotal);
+    uint64_t sa = bds_motionLoad64(&g_bdsMotionStartAccel);
+    uint64_t sg = bds_motionLoad64(&g_bdsMotionStartGyro);
+    uint64_t sd = bds_motionLoad64(&g_bdsMotionStartDM);
+    uint64_t sm = bds_motionLoad64(&g_bdsMotionStartMag);
+    uint64_t hf = bds_motionLoad64(&g_bdsMotionHandlerFires);
+    uint64_t pr = bds_motionLoad64(&g_bdsMotionPullReads);
+    NSString *clsInfo = @"";
+    if (g_bdsMotionProbeLock) {
+        NSArray<NSString *> *list = nil;
+        @synchronized(g_bdsMotionProbeLock) {
+            if (g_bdsMotionSeenClasses.count) {
+                list = [g_bdsMotionSeenClasses.allObjects sortedArrayUsingSelector:@selector(compare:)];
+            }
+        }
+        if (list.count) {
+            clsInfo = [NSString stringWithFormat:@"\n实测数据类：%@", [list componentsJoinedByString:@", "]];
+        }
+    }
+    return [NSString stringWithFormat:
+        @"探针：百度启动监听 %llu 次（加%llu/陀%llu/姿%llu/磁%llu）· 回调%llu/拉取%llu%@",
+        st, sa, sg, sd, sm, hf, pr, clsInfo];
+}
+
 static NSString *BDSMotionSelfTestDetail(void) {
-    if (!cfgBool(@"spoofMotionSensors", NO)) return @"已关闭（透传真机静止传感器）";
+    if (!cfgBool(@"spoofMotionSensors", NO)) {
+        return [NSString stringWithFormat:@"已关闭（透传真机静止传感器）\n%@", BDSMotionProbeLine()];
+    }
     BDSMotionSample s = bds_motionSampleNow();
     BDSMotionProfile p = g_bdsMotionProfile;
     NSString *seedHex = BDSMotionCurrentSeedHex();
@@ -393,12 +662,13 @@ static NSString *BDSMotionSelfTestDetail(void) {
         @"种子 #%@（%@ · 64位连续空间防重复）\n"
          "实时姿态：俯仰 %.1f° · 侧倾 %.1f° · 重力 |g|=%.3f\n"
          "微晃限幅：加速 (%.3f,%.3f,%.3f)g · 陀螺 (%.3f,%.3f,%.3f)\n"
-         "地磁：(%.1f,%.1f,%.1f)μT · 已防摇一摇误触",
+         "地磁：(%.1f,%.1f,%.1f)μT · 已防摇一摇误触\n%@",
         shortSeed, BDSMotionStyleName(p.styleIdx),
         s.pitch * 180.0 / M_PI, s.roll * 180.0 / M_PI, gNorm,
         s.userAccel.x, s.userAccel.y, s.userAccel.z,
         s.gyro.x, s.gyro.y, s.gyro.z,
-        s.mag.x, s.mag.y, s.mag.z];
+        s.mag.x, s.mag.y, s.mag.z,
+        BDSMotionProbeLine()];
 }
 
 #endif

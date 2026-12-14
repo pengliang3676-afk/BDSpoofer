@@ -16,6 +16,8 @@
 //    【九、入口构造】constructor 启动装配（只装已开启模块的钩子，禁区关闭零挂钩）
 //  --------------------------------------------------------------------------
 //
+//  12.14.03：方案 A 智能启动进「视频」（仅已登录态才自动进视频，未登录新号上号绝不乱点；修复首页新闻广告卡挡路并加 2s 复查最多补点 3 次；拆分为「启动自动关签到弹窗」与「已登录自动进视频」双开关）；
+//    新增 CoreMotion 纯被动小探针（统计百度 start*Updates 监听次数、回调/拉取次数及实测数据类，遇私有子类当场补钩）。
 //  12.14.02：一次性落地台账 #8（64位连续音量+亮度只读伪装）、#9（启动自动关红底签到弹窗右上角×+错峰单次进视频）、
 //    #10（WKWebView 网页 window.screen 屏幕指纹零放大对齐）及 #6（自检样例像素防 SE3 误报）。
 //  12.14.01：新增「二、中级 · 传感器拟人微晃」（Shared/BDSMotionSpoof.h，64 位连续参数空间 >10^15 防撞号、四项传感器物理自洽且严防摇一摇误触）；
@@ -2808,7 +2810,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.14.02）=========="];
+    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.14.03）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -6865,7 +6867,7 @@ static NSString *BDSConfigRest(void) {
     NSString *batText = cfgBool(@"spoofBattery", NO)
         ? [NSString stringWithFormat:@"电量 %ld%%", (long)lroundf(bds_battery_level() * 100.0f)]
         : @"电量真机";
-    return [NSString stringWithFormat:@"IP %@ · %@ · 12.14.02", ipText, batText];
+    return [NSString stringWithFormat:@"IP %@ · %@ · 12.14.03", ipText, batText];
 }
 
 static NSString *BDSConfigSummary(void) {
@@ -7300,6 +7302,7 @@ static void BDSCaptureScreen(void) {
     params.backMin  = BDSASBackMin();
     params.backMax  = BDSASBackMax();
     params.popupOn            = BDSASPopupOn();
+    params.startupSignCloseOn = BDSASStartupSignCloseOn();
     params.startupAutoVideoOn = BDSASStartupAutoVideoOn();
     params.adStayMin          = BDSASAdStayMin();
     params.adStayMax          = BDSASAdStayMax();
@@ -7336,7 +7339,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.14.02";
+    page.title=@"卐解 12.14.03";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.tierSummary=BDSTierSummaryLine(g_config);
@@ -9063,7 +9066,7 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
 
     // 导出纯文本报告（复制 / 分享 TXT 共用，严格按六级顺序排版）
     NSMutableString *plain = [NSMutableString string];
-    [plain appendFormat:@"【卐解 12.14.02 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
+    [plain appendFormat:@"【卐解 12.14.03 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
         verdictTitle, verdictSub, BDSConfigRest()];
     for (NSDictionary *sec in sections) {
         [plain appendFormat:@"\n========== %@（%@）==========\n", sec[@"title"], sec[@"badge"]];
@@ -9665,9 +9668,8 @@ static void bds_initialize() {
             bds_battery_start();
         }
 
-        if (cfgBool(@"spoofMotionSensors", NO)) {
-            BDSInstallMotionHooks();
-        }
+        // 始终安装 CoreMotion 纯被动探针 + 数据钩子（各数据读取钩子内部受 spoofMotionSensors 开关控制，关时零篡改透传）
+        BDSInstallMotionHooks();
         if (cfgBool(@"spoofAudioBrightness", NO)) {
             BDSInstallAudioBrightnessHooks();
         }
