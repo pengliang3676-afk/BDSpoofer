@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.14.04：同步插件版本号 12.14.04（登录设备名改读 deviceName + MIB sysctl + systemUptime/时区修复 + NSURL/CPU/低电量补齐 + 拟人 UITouch 点击）。
 //  12.14.03：同步插件版本号 12.14.03（登录态智能自动进视频 + CoreMotion 被动探针）。
 //  12.14.02：新增「二、中级 · 音量与屏幕亮度伪装」开关，同步插件版本号 12.14.02（含启动自动关签到进视频与 WKWebView window.screen 对齐）。
 //  12.14.01：新增「二、中级 · 传感器拟人微晃」开关与 64 位独立 sensorSeed 生成，同步插件版本号 12.14.01。
@@ -755,7 +756,7 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.14.03";
+    self.title = @"卍解 12.14.04";
     self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.selectedContainerIDs = [NSMutableSet set];
     self.targetedSelectionKeys = [NSMutableSet set];

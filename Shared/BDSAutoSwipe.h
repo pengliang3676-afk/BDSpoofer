@@ -700,6 +700,31 @@ static BOOL BDSASSafeSingleTap(UIView *target, UIWindow *host) {
     CGFloat jx = (maxJx > 0.5) ? (((CGFloat)arc4random_uniform(201) / 100.0 - 1.0) * maxJx) : 0.0;
     CGFloat jy = (maxJy > 0.5) ? (((CGFloat)arc4random_uniform(201) / 100.0 - 1.0) * maxJy) : 0.0;
     CGPoint pt = CGPointMake(CGRectGetMidX(box) + jx, CGRectGetMidY(box) + jy);
+
+    // 优先走完整拟人 UITouch（随机落点按下 → 22–55ms 间 0.5–1.5pt 手指微抖 → 48–115ms 抬起），
+    // 让 UIWindow sendEvent: 看到与真人手指完全一致的触控事件链，不再直接无触摸触发按钮
+    UIView *hit = [host hitTest:pt withEvent:nil] ?: target;
+    if (hit.window != host) hit = target;
+    UITouch *touch = [UITouch new];
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (BDSASSendTouch(touch, hit, pt, 0, now, YES)) {
+        CGFloat dx = (((CGFloat)arc4random_uniform(2) == 0) ? 1.0 : -1.0) * (0.5 + (CGFloat)arc4random_uniform(101) / 100.0);
+        CGFloat dy = (((CGFloat)arc4random_uniform(2) == 0) ? 1.0 : -1.0) * (0.5 + (CGFloat)arc4random_uniform(101) / 100.0);
+        CGPoint movedPt = CGPointMake(pt.x + dx, pt.y + dy);
+        double moveDelay = 0.022 + (double)arc4random_uniform(34) / 1000.0;  // 22–55ms
+        double endDelay  = moveDelay + 0.026 + (double)arc4random_uniform(36) / 1000.0; // 总按压 48–115ms
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(moveDelay * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            BDSASSendTouch(touch, hit, movedPt, 1, NSProcessInfo.processInfo.systemUptime, NO);
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(endDelay * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            BDSASSendTouch(touch, hit, movedPt, 3, NSProcessInfo.processInfo.systemUptime, NO);
+        });
+        return YES;
+    }
+
+    // 仅当极少数特殊控件无法派发 UITouch 时才退回原生事件触发
     UIView *ctrl = target;
     for (UIView *v = target; v && v != host; v = v.superview) {
         if ([v isKindOfClass:UIControl.class]) { ctrl = v; break; }
@@ -711,16 +736,7 @@ static BOOL BDSASSafeSingleTap(UIView *target, UIWindow *host) {
             return YES;
         }
     }
-    UIView *hit = [host hitTest:pt withEvent:nil] ?: target;
-    if (hit.window != host) hit = target;
-    UITouch *touch = [UITouch new];
-    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-    if (!BDSASSendTouch(touch, hit, pt, 0, now, YES)) return NO;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.045 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        BDSASSendTouch(touch, hit, pt, 3, NSProcessInfo.processInfo.systemUptime, NO);
-    });
-    return YES;
+    return NO;
 }
 
 static NSIndexPath *BDSASCurrentIndexPath(UICollectionView *col) {

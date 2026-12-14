@@ -16,6 +16,12 @@
 //    【九、入口构造】constructor 启动装配（只装已开启模块的钩子，禁区关闭零挂钩）
 //  --------------------------------------------------------------------------
 //
+//  12.14.04：全量体检 6 项真修复与补强（#11-#15）：
+//    (1) 登录建档 di[27] 与 device_name 改读 deviceName（「某某的iPhone」），不再写死单词 iPhone；
+//    (2) 补挂 MIB 版 sysctl() 钩子，堵住 7.30.0 绕过 sysctlbyname 查真机开机时间/内存/机型/CPU 的漏口；
+//    (3) systemUptime 从 spoofProcessHardware 移回 spoofBootTime；时区去掉默认 NO 的 spoofTimeZone 暗坑；
+//    (4) 补钩 NSURL 磁盘容量新接口（ImportantUsage/Total/Available）、NSProcessInfo processorCount/activeProcessorCount、低电量模式报 NO；
+//    (5) 音量与亮度钩子改为无条件挂载+开关热生效；(6) 自动点击 BDSASSafeSingleTap 升级为优先发完整拟人 UITouch（按下→微抖→抬起）。
 //  12.14.03：方案 A 智能启动进「视频」（仅已登录态才自动进视频，未登录新号上号绝不乱点；修复首页新闻广告卡挡路并加 2s 复查最多补点 3 次；拆分为「启动自动关签到弹窗」与「已登录自动进视频」双开关）；
 //    新增 CoreMotion 纯被动小探针（统计百度 start*Updates 监听次数、回调/拉取次数及实测数据类，遇私有子类当场补钩）。
 //  12.14.02：一次性落地台账 #8（64位连续音量+亮度只读伪装）、#9（启动自动关红底签到弹窗右上角×+错峰单次进视频）、
@@ -1947,6 +1953,36 @@ static NSTimeInterval new_systemUptime(id self, SEL _cmd) {
 
 #pragma mark - 【一、基础】NSLocale 语言地区 Hook
 
+static IMP orig_processorCount = NULL;
+static NSUInteger new_processorCount(id self, SEL _cmd) {
+    NSUInteger real = orig_processorCount ? ((NSUInteger (*)(id, SEL))orig_processorCount)(self, _cmd) : 6;
+    if (!BDS_ATOMIC_GET(g_spoofCPUC) || g_fakeNcpu <= 0) {
+        BDS_DIAG_RECORD(g_diagCPU, BDSDiagStatePassed);
+        return real;
+    }
+    BDS_DIAG_RECORD(g_diagCPU, BDSDiagStateChanged);
+    return (NSUInteger)g_fakeNcpu;
+}
+
+static IMP orig_activeProcessorCount = NULL;
+static NSUInteger new_activeProcessorCount(id self, SEL _cmd) {
+    NSUInteger real = orig_activeProcessorCount ? ((NSUInteger (*)(id, SEL))orig_activeProcessorCount)(self, _cmd) : 6;
+    if (!BDS_ATOMIC_GET(g_spoofCPUC) || g_fakeActiveCPU <= 0) {
+        BDS_DIAG_RECORD(g_diagCPU, BDSDiagStatePassed);
+        return real;
+    }
+    BDS_DIAG_RECORD(g_diagCPU, BDSDiagStateChanged);
+    return (NSUInteger)g_fakeActiveCPU;
+}
+
+static IMP orig_isLowPowerModeEnabled = NULL;
+static BOOL new_isLowPowerModeEnabled(id self, SEL _cmd) {
+    if (!cfgBool(@"spoofBattery", NO)) {
+        return orig_isLowPowerModeEnabled ? ((BOOL (*)(id, SEL))orig_isLowPowerModeEnabled)(self, _cmd) : NO;
+    }
+    return NO;
+}
+
 static IMP orig_localeIdentifier = NULL;
 static NSString *new_localeIdentifier(id self, SEL _cmd) {
     if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofLocale", NO)) {
@@ -1987,7 +2023,7 @@ static NSTimeZone *tg_fake_timezone(void) {
 
 static IMP orig_localTimeZone = NULL;
 static NSTimeZone *new_localTimeZone(id self, SEL _cmd) {
-    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofLocale", NO) || !cfgBool(@"spoofTimeZone", NO)) {
+    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofLocale", NO)) {
         BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStatePassed);
         if (orig_localTimeZone) return ((NSTimeZone *(*)(id, SEL))orig_localTimeZone)(self, _cmd);
         return [NSTimeZone timeZoneForSecondsFromGMT:8 * 3600];
@@ -1998,7 +2034,7 @@ static NSTimeZone *new_localTimeZone(id self, SEL _cmd) {
 
 static IMP orig_systemTimeZone = NULL;
 static NSTimeZone *new_systemTimeZone(id self, SEL _cmd) {
-    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofLocale", NO) || !cfgBool(@"spoofTimeZone", NO)) {
+    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofLocale", NO)) {
         BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStatePassed);
         if (orig_systemTimeZone) return ((NSTimeZone *(*)(id, SEL))orig_systemTimeZone)(self, _cmd);
         return [NSTimeZone timeZoneForSecondsFromGMT:8 * 3600];
@@ -2009,7 +2045,7 @@ static NSTimeZone *new_systemTimeZone(id self, SEL _cmd) {
 
 static IMP orig_defaultTimeZone = NULL;
 static NSTimeZone *new_defaultTimeZone(id self, SEL _cmd) {
-    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofLocale", NO) || !cfgBool(@"spoofTimeZone", NO)) {
+    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofLocale", NO)) {
         BDS_DIAG_RECORD(g_diagLocaleCarrier, BDSDiagStatePassed);
         if (orig_defaultTimeZone) return ((NSTimeZone *(*)(id, SEL))orig_defaultTimeZone)(self, _cmd);
         return [NSTimeZone timeZoneForSecondsFromGMT:8 * 3600];
@@ -2220,6 +2256,69 @@ static NSDictionary *new_attributesOfFileSystemForPath(id self, SEL _cmd, id pat
     long long diskSize = cfgInt(@"diskSize", 64) * 1024LL * 1024LL * 1024LL;
     m[NSFileSystemSize] = @(diskSize);
     m[NSFileSystemFreeSize] = @(bds_disk_free_bytes(diskSize));
+    return m;
+}
+
+static BOOL bds_url_is_volume_cap_key(NSURLResourceKey key) {
+    if (!key) return NO;
+    return [key isEqualToString:NSURLVolumeTotalCapacityKey] ||
+           [key isEqualToString:NSURLVolumeAvailableCapacityKey] ||
+           [key isEqualToString:NSURLVolumeAvailableCapacityForImportantUsageKey] ||
+           [key isEqualToString:NSURLVolumeAvailableCapacityForOpportunisticUsageKey];
+}
+
+static NSNumber *bds_url_fake_volume_cap(NSURLResourceKey key) {
+    long long diskSize = cfgInt(@"diskSize", 64) * 1024LL * 1024LL * 1024LL;
+    if ([key isEqualToString:NSURLVolumeTotalCapacityKey]) return @(diskSize);
+    long long freeBytes = bds_disk_free_bytes(diskSize);
+    if ([key isEqualToString:NSURLVolumeAvailableCapacityForImportantUsageKey]) {
+        // iOS ImportantUsage 通常比普通 Free 略多一点点可回收缓存（+2% 且不超过总容量）
+        long long imp = freeBytes + diskSize / 50;
+        if (imp > diskSize) imp = freeBytes;
+        return @(imp);
+    }
+    return @(freeBytes);
+}
+
+static IMP orig_url_getResourceValue = NULL;
+static BOOL new_url_getResourceValue(id self, SEL _cmd, id _Nullable * _Nonnull value, NSURLResourceKey key, NSError **error) {
+    typedef BOOL (*URLGetResIMP)(id, SEL, id _Nullable * _Nonnull, NSURLResourceKey, NSError **);
+    BOOL ok = orig_url_getResourceValue
+        ? ((URLGetResIMP)orig_url_getResourceValue)(self, _cmd, value, key, error)
+        : NO;
+    if (!ok || !value || !bds_url_is_volume_cap_key(key)) return ok;
+    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofStorage", NO)) {
+        BDS_DIAG_RECORD(g_diagScreenStorage, BDSDiagStatePassed);
+        return ok;
+    }
+    BDS_DIAG_RECORD(g_diagScreenStorage, BDSDiagStateChanged);
+    *value = bds_url_fake_volume_cap(key);
+    return YES;
+}
+
+static IMP orig_url_resourceValuesForKeys = NULL;
+static NSDictionary *new_url_resourceValuesForKeys(id self, SEL _cmd, NSArray<NSURLResourceKey> *keys, NSError **error) {
+    typedef NSDictionary *(*URLResValsIMP)(id, SEL, NSArray<NSURLResourceKey> *, NSError **);
+    NSDictionary *orig = orig_url_resourceValuesForKeys
+        ? ((URLResValsIMP)orig_url_resourceValuesForKeys)(self, _cmd, keys, error)
+        : nil;
+    if (!orig || !keys.count) return orig;
+    BOOL hasCapKey = NO;
+    for (NSURLResourceKey k in keys) {
+        if (bds_url_is_volume_cap_key(k)) { hasCapKey = YES; break; }
+    }
+    if (!hasCapKey) return orig;
+    if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofStorage", NO)) {
+        BDS_DIAG_RECORD(g_diagScreenStorage, BDSDiagStatePassed);
+        return orig;
+    }
+    BDS_DIAG_RECORD(g_diagScreenStorage, BDSDiagStateChanged);
+    NSMutableDictionary *m = [orig mutableCopy];
+    for (NSURLResourceKey k in keys) {
+        if (bds_url_is_volume_cap_key(k) && m[k]) {
+            m[k] = bds_url_fake_volume_cap(k);
+        }
+    }
     return m;
 }
 
@@ -2810,7 +2909,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.14.03）=========="];
+    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.14.04）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -3667,7 +3766,8 @@ static NSDictionary *BDSLoginDeviceDict(void) {
     if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofBaiduSDK", NO)) return nil;
     NSString *hw = cfgStr(@"hwMachine", @"");
     if (!hw.length) return nil;
-    NSString *name = cfgStr(@"deviceProfileName", @"");
+    NSString *name = cfgStr(@"deviceName", @"");
+    if (!name.length) name = cfgStr(@"deviceProfileName", @"");
     if (!name.length) name = cfgStr(@"marketingModel", @"");
     if (!name.length) name = hw;
     NSMutableDictionary *m = [NSMutableDictionary dictionary];
@@ -3930,7 +4030,7 @@ static NSString *BDSRewriteSapiPlain(NSString *s) {
     NSString *sv = add[@"SystemVersion"];
     if (sv.length && f.count > 4) f[4] = sv;
     if (f.count > 27) {
-        NSString *shown = cfgStr(@"deviceModel", @"iPhone");
+        NSString *shown = cfgStr(@"deviceName", @"iPhone");
         if (!shown.length) shown = @"iPhone";
         f[27] = shown;
     }
@@ -4380,6 +4480,29 @@ static int bds_my_sysctlbyname(const char *name, void *oldp, size_t *oldlenp,
 
     BDS_DIAG_RECORD(g_diagSysctl, BDSDiagStatePassed);
     return orig_sysctlbyname(name, oldp, oldlenp, newp, newlen);
+}
+
+static int (*orig_sysctl)(int *, u_int, void *, size_t *, void *, size_t) = NULL;
+static int bds_my_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp,
+                         void *newp, size_t newlen) {
+    if (name && namelen >= 2 && !newp && !(oldp && !oldlenp) && BDS_ATOMIC_GET(g_enabledC)) {
+        const char *mapped = NULL;
+        if (name[0] == CTL_HW) {
+            if (name[1] == HW_MACHINE && BDS_ATOMIC_GET(g_spoofSysctlC)) mapped = "hw.machine";
+            else if (name[1] == HW_MODEL && BDS_ATOMIC_GET(g_spoofSysctlC)) mapped = "hw.model";
+            else if (name[1] == HW_MEMSIZE && BDS_ATOMIC_GET(g_spoofMemC) && g_fakeMemBytes > 0) mapped = "hw.memsize";
+            else if (name[1] == HW_NCPU && BDS_ATOMIC_GET(g_spoofCPUC)) mapped = "hw.ncpu";
+        } else if (name[0] == CTL_KERN) {
+            if (name[1] == KERN_BOOTTIME && BDS_ATOMIC_GET(g_spoofBootTimeC)) mapped = "kern.boottime";
+            else if (name[1] == KERN_OSVERSION && BDS_ATOMIC_GET(g_spoofSysctlC)) mapped = "kern.osversion";
+            else if (name[1] == KERN_OSRELEASE && BDS_ATOMIC_GET(g_spoofSysctlC) && g_kernOSRelease[0]) mapped = "kern.osrelease";
+            else if (name[1] == KERN_HOSTNAME && BDS_ATOMIC_GET(g_spoofSysctlC)) mapped = "kern.hostname";
+        }
+        if (mapped) {
+            return bds_my_sysctlbyname(mapped, oldp, oldlenp, newp, newlen);
+        }
+    }
+    return orig_sysctl(name, namelen, oldp, oldlenp, newp, newlen);
 }
 
 static int (*orig_uname)(struct utsname *);
@@ -6195,6 +6318,7 @@ static void installCHooks(void) {
     dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_LAZY);
     struct bds_rebinding rebindings[] = {
         {"sysctlbyname", (void *)bds_my_sysctlbyname, (void **)&orig_sysctlbyname},
+        {"sysctl", (void *)bds_my_sysctl, (void **)&orig_sysctl},
         {"uname", (void *)bds_my_uname, (void **)&orig_uname},
         {"MGCopyAnswer", (void *)bds_my_MGCopyAnswer, (void **)&orig_MGCopyAnswer},
         {"MGCopyAnswerWithError", (void *)bds_my_MGCopyAnswerWithError, (void **)&orig_MGCopyAnswerWithError},
@@ -6867,7 +6991,7 @@ static NSString *BDSConfigRest(void) {
     NSString *batText = cfgBool(@"spoofBattery", NO)
         ? [NSString stringWithFormat:@"电量 %ld%%", (long)lroundf(bds_battery_level() * 100.0f)]
         : @"电量真机";
-    return [NSString stringWithFormat:@"IP %@ · %@ · 12.14.03", ipText, batText];
+    return [NSString stringWithFormat:@"IP %@ · %@ · 12.14.04", ipText, batText];
 }
 
 static NSString *BDSConfigSummary(void) {
@@ -7339,7 +7463,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.14.03";
+    page.title=@"卐解 12.14.04";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.tierSummary=BDSTierSummaryLine(g_config);
@@ -9066,7 +9190,7 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
 
     // 导出纯文本报告（复制 / 分享 TXT 共用，严格按六级顺序排版）
     NSMutableString *plain = [NSMutableString string];
-    [plain appendFormat:@"【卐解 12.14.03 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
+    [plain appendFormat:@"【卐解 12.14.04 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
         verdictTitle, verdictSub, BDSConfigRest()];
     for (NSDictionary *sec in sections) {
         [plain appendFormat:@"\n========== %@（%@）==========\n", sec[@"title"], sec[@"badge"]];
@@ -9668,11 +9792,9 @@ static void bds_initialize() {
             bds_battery_start();
         }
 
-        // 始终安装 CoreMotion 纯被动探针 + 数据钩子（各数据读取钩子内部受 spoofMotionSensors 开关控制，关时零篡改透传）
+        // 始终安装 CoreMotion 纯被动探针 + 数据钩子，以及音量/亮度热生效只读钩子（关时均零篡改透传）
         BDSInstallMotionHooks();
-        if (cfgBool(@"spoofAudioBrightness", NO)) {
-            BDSInstallAudioBrightnessHooks();
-        }
+        BDSInstallAudioBrightnessHooks();
 
         if (basicEnabled && cfgBool(@"spoofAdvertisingIdentifiers", NO)) {
             cls = objc_getClass("ASIdentifierManager");
@@ -9688,7 +9810,16 @@ static void bds_initialize() {
         if (basicEnabled && cfgBool(@"spoofProcessHardware", NO)) {
             hookInst(cls, @selector(hostName), (IMP)new_hostName, &orig_hostName);
             hookInst(cls, @selector(physicalMemory), (IMP)new_physicalMemory, &orig_physicalMemory);
-hookInst(cls, @selector(systemUptime), (IMP)new_systemUptime, &orig_systemUptime);
+        }
+        if (cfgBool(@"spoofBootTime", NO)) {
+            hookInst(cls, @selector(systemUptime), (IMP)new_systemUptime, &orig_systemUptime);
+        }
+        if (cfgBool(@"spoofCPU", NO)) {
+            hookInst(cls, @selector(processorCount), (IMP)new_processorCount, &orig_processorCount);
+            hookInst(cls, @selector(activeProcessorCount), (IMP)new_activeProcessorCount, &orig_activeProcessorCount);
+        }
+        if (cfgBool(@"spoofBattery", NO)) {
+            hookInst(cls, @selector(isLowPowerModeEnabled), (IMP)new_isLowPowerModeEnabled, &orig_isLowPowerModeEnabled);
         }
 
         if (basicEnabled && cfgBool(@"spoofLocale", NO)) {
@@ -9728,6 +9859,9 @@ hookInst(cls, @selector(systemUptime), (IMP)new_systemUptime, &orig_systemUptime
         if (basicEnabled && cfgBool(@"spoofStorage", NO)) {
             cls = objc_getClass("NSFileManager");
             hookInst(cls, @selector(attributesOfFileSystemForPath:error:), (IMP)new_attributesOfFileSystemForPath, &orig_attributesOfFileSystemForPath);
+            cls = objc_getClass("NSURL");
+            hookInst(cls, @selector(getResourceValue:forKey:error:), (IMP)new_url_getResourceValue, &orig_url_getResourceValue);
+            hookInst(cls, @selector(resourceValuesForKeys:error:), (IMP)new_url_resourceValuesForKeys, &orig_url_resourceValuesForKeys);
         }
 
         // CUID 五件套容器隔离：独立开关「设备标识(CUID)隔离」（已从百度身份参数拆出）。
