@@ -16,6 +16,8 @@
 //    【九、入口构造】constructor 启动装配（只装已开启模块的钩子，禁区关闭零挂钩）
 //  --------------------------------------------------------------------------
 //
+//  12.15.02：紧急止血回滚 Passport di[27] 与 device_name 为纯 ASCII（修复 12.14.04/12.15.01 塞裸中文导致新号显示「未知设备」的回归 Bug），
+//    并在王级自检「百度身份与登录建档」内新增只读 SAPI di 槽位透视（展示 0..30 格明文槽位及 ASCII/裸中文/URL编码 加密结果，零浪费新号定位真实中文设备名槽位）。
 //  12.15.01：完成 #17–#22 六项升级：
 //    (1) #17 随机设备名池扩容至 5.5 万+ 种（150姓×320名占 68%，压低家庭称呼/纯机型各 3% 防撞名）；
 //    (2) #18 自检「已装 App」右上角计数补算 canOpenURL 系统问过次数；
@@ -2916,7 +2918,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.15.01）=========="];
+    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.15.02）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -3773,8 +3775,7 @@ static NSDictionary *BDSLoginDeviceDict(void) {
     if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofBaiduSDK", NO)) return nil;
     NSString *hw = cfgStr(@"hwMachine", @"");
     if (!hw.length) return nil;
-    NSString *name = cfgStr(@"deviceName", @"");
-    if (!name.length) name = cfgStr(@"deviceProfileName", @"");
+    NSString *name = cfgStr(@"deviceProfileName", @"");
     if (!name.length) name = cfgStr(@"marketingModel", @"");
     if (!name.length) name = hw;
     NSMutableDictionary *m = [NSMutableDictionary dictionary];
@@ -4037,7 +4038,7 @@ static NSString *BDSRewriteSapiPlain(NSString *s) {
     NSString *sv = add[@"SystemVersion"];
     if (sv.length && f.count > 4) f[4] = sv;
     if (f.count > 27) {
-        NSString *shown = cfgStr(@"deviceName", @"iPhone");
+        NSString *shown = cfgStr(@"deviceModel", @"iPhone");
         if (!shown.length) shown = @"iPhone";
         f[27] = shown;
     }
@@ -4340,6 +4341,71 @@ static void bds_pass_install_all(void) {
                   NO, 'v', 8, "@@@@@???", (IMP)bds_pass_smsLogin, &bds_o_smsLogin);
     bds_pass_install_session();
     os_unfair_lock_unlock(&g_bdsPassLock);
+}
+
+static NSString *BDSPassDiProbeSummary(void) {
+    Class c = NSClassFromString(@"SAPIDeviceInfoHelper");
+    if (!c) return @"di透视：SAPIDeviceInfoHelper 未加载";
+    NSString *rawPlain = nil;
+    @try {
+        SEL plainSel = NSSelectorFromString(@"plainDeviceInfoWithInterface:");
+        if (bds_pass_orig_ok(bds_o_plain)) {
+            id v = ((id (*)(id, SEL, id))bds_o_plain)(c, plainSel, @"login");
+            if ([v isKindOfClass:NSString.class]) rawPlain = (NSString *)v;
+        } else if ([c respondsToSelector:plainSel]) {
+            id v = ((id (*)(id, SEL, id))objc_msgSend)(c, plainSel, @"login");
+            if ([v isKindOfClass:NSString.class]) rawPlain = (NSString *)v;
+        }
+    } @catch (__unused NSException *e) { rawPlain = nil; }
+
+    NSString *hookFlags = [NSString stringWithFormat:@"挂钩(plain:%d gen:%d name:%d sms:%d)",
+        bds_pass_orig_ok(bds_o_plain) ? 1 : 0,
+        bds_pass_orig_ok(bds_o_generate) ? 1 : 0,
+        bds_pass_orig_ok(bds_o_devName) ? 1 : 0,
+        (bds_pass_orig_ok(bds_o_smsWap) || bds_pass_orig_ok(bds_o_smsSlim) || bds_pass_orig_ok(bds_o_smsLogin)) ? 1 : 0];
+
+    if (!rawPlain.length) {
+        return [NSString stringWithFormat:@"di透视：%@ · 原生明文为空", hookFlags];
+    }
+    NSArray<NSString *> *f = [rawPlain componentsSeparatedByString:@"\x01"];
+    NSMutableArray<NSString *> *nonEmpty = [NSMutableArray array];
+    for (NSUInteger i = 0; i < f.count; i++) {
+        NSString *val = f[i];
+        if (!val.length) continue;
+        NSString *disp = val.length > 18 ? [[val substringToIndex:15] stringByAppendingString:@"..."] : val;
+        [nonEmpty addObject:[NSString stringWithFormat:@"[%lu]=%@", (unsigned long)i, disp]];
+    }
+
+    // 只读对比 generateDeviceInfoWithPlainString: 对 ASCII / 裸中文 / URL编码中文 的加密返回值长度
+    NSInteger lenAsc = -1, lenZh = -1, lenEnc = -1;
+    SEL genSel = NSSelectorFromString(@"generateDeviceInfoWithPlainString:");
+    if (bds_pass_orig_ok(bds_o_generate) || [c respondsToSelector:genSel]) {
+        NSString *(^runGen)(NSString *) = ^NSString *(NSString *p) {
+            @try {
+                id r = bds_pass_orig_ok(bds_o_generate)
+                    ? ((id (*)(id, SEL, id))bds_o_generate)(c, genSel, p)
+                    : ((id (*)(id, SEL, id))objc_msgSend)(c, genSel, p);
+                return [r isKindOfClass:NSString.class] ? (NSString *)r : nil;
+            } @catch (__unused NSException *e) { return nil; }
+        };
+        NSMutableArray<NSString *> *m = [f mutableCopy];
+        if (m.count > 27) {
+            m[27] = @"iPhone";
+            NSString *r1 = runGen([m componentsJoinedByString:@"\x01"]);
+            lenAsc = r1 ? (NSInteger)r1.length : 0;
+            m[27] = @"陈浩然的iPhone";
+            NSString *r2 = runGen([m componentsJoinedByString:@"\x01"]);
+            lenZh = r2 ? (NSInteger)r2.length : 0;
+            NSString *enc = [@"陈浩然的iPhone" stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLQueryAllowedCharacterSet] ?: @"iPhone";
+            m[27] = enc;
+            NSString *r3 = runGen([m componentsJoinedByString:@"\x01"]);
+            lenEnc = r3 ? (NSInteger)r3.length : 0;
+        }
+    }
+    return [NSString stringWithFormat:@"di透视：%@ · 共%lu格\n原生非空：%@\n加密长度：ASCII=%ld / 裸中文=%ld / URL编码=%ld",
+        hookFlags, (unsigned long)f.count,
+        nonEmpty.count ? [nonEmpty componentsJoinedByString:@" "] : @"全空",
+        (long)lenAsc, (long)lenZh, (long)lenEnc];
 }
 
 static void bds_pass_schedule_retry(void);
@@ -7006,7 +7072,7 @@ static NSString *BDSConfigRest(void) {
     NSString *batText = cfgBool(@"spoofBattery", NO)
         ? [NSString stringWithFormat:@"电量 %ld%%", (long)lroundf(bds_battery_level() * 100.0f)]
         : @"电量真机";
-    return [NSString stringWithFormat:@"IP %@ · %@ · 12.15.01", ipText, batText];
+    return [NSString stringWithFormat:@"IP %@ · %@ · 12.15.02", ipText, batText];
 }
 
 static NSString *BDSConfigSummary(void) {
@@ -7482,7 +7548,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.15.01";
+    page.title=@"卐解 12.15.02";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.tierSummary=BDSTierSummaryLine(g_config);
@@ -9001,8 +9067,9 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
         NSString *realIDFV = realU.UUIDString ?: @"nil";
         [kingRows addObject:bds_st_row(
             @"百度身份与登录建档（IDFV / di）",
-            [NSString stringWithFormat:@"IDFV：%@ → %@\n命中：IDFV(%@) · 百度SDK(%@)",
-                realIDFV, curIDFV, bds_diag_short_hits(&g_diagIDFV), bds_diag_short_hits(&g_diagBaiduSDK)],
+            [NSString stringWithFormat:@"IDFV：%@ → %@\n命中：IDFV(%@) · 百度SDK(%@)\n%@",
+                realIDFV, curIDFV, bds_diag_short_hits(&g_diagIDFV), bds_diag_short_hits(&g_diagBaiduSDK),
+                BDSPassDiProbeSummary()],
             on ? [NSString stringWithFormat:@"%llu 次", (unsigned long long)h] : @"已关",
             on ? @"ok" : @"off",
             h > 0)];
@@ -9211,7 +9278,7 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
 
     // 导出纯文本报告（复制 / 分享 TXT 共用，严格按六级顺序排版）
     NSMutableString *plain = [NSMutableString string];
-    [plain appendFormat:@"【卐解 12.15.01 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
+    [plain appendFormat:@"【卐解 12.15.02 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
         verdictTitle, verdictSub, BDSConfigRest()];
     for (NSDictionary *sec in sections) {
         [plain appendFormat:@"\n========== %@（%@）==========\n", sec[@"title"], sec[@"badge"]];
