@@ -16,6 +16,13 @@
 //    【九、入口构造】constructor 启动装配（只装已开启模块的钩子，禁区关闭零挂钩）
 //  --------------------------------------------------------------------------
 //
+//  12.15.01：完成 #17–#22 六项升级：
+//    (1) #17 随机设备名池扩容至 5.5 万+ 种（150姓×320名占 68%，压低家庭称呼/纯机型各 3% 防撞名）；
+//    (2) #18 自检「已装 App」右上角计数补算 canOpenURL 系统问过次数；
+//    (3) #19 视频流广告 7.30.0 原生类名全通杀（BBAFlowVideoAd*/NADFlowVideoConvertButton 等 + 右侧查看/整屏广告）+ 四区独立开关默认 8–15s；
+//    (4) #20 上滑拟人手势拉长至 58% + 末帧保留甩速 + 抬手 60ms 页边界回正；
+//    (5) #21 四区下方新增「五、无缝启动与分页面弹窗」（始页选择兴趣1–3s跳过 / 首页累计获得×与通知不允许1–5s / 已登录进视频 / 视频页签到红卡1–3s只点× / 小说页弹窗）；
+//    (6) #22 运行模式改为手动二选一「刷视频(默认) | 看小说」并修复小说封面简介页（图5）自动收菜单左滑进正文。
 //  12.14.04：全量体检 6 项真修复与补强（#11-#15）：
 //    (1) 登录建档 di[27] 与 device_name 改读 deviceName（「某某的iPhone」），不再写死单词 iPhone；
 //    (2) 补挂 MIB 版 sysctl() 钩子，堵住 7.30.0 绕过 sysctlbyname 查真机开机时间/内存/机型/CPU 的漏口；
@@ -2909,7 +2916,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.14.04）=========="];
+    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.15.01）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -5243,6 +5250,14 @@ static void bds_note_scheme_ask(NSString *scheme) {
     }
 }
 
+static uint64_t bds_scheme_ask_total(void) {
+    uint64_t total = 0;
+    for (int i = 0; i < 28; i++) {
+        total += __atomic_load_n(&g_schemeAsk[i], __ATOMIC_RELAXED);
+    }
+    return total;
+}
+
 static NSString *bds_scheme_ask_summary(void) {
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
     uint64_t weixin = __atomic_load_n(&g_schemeAsk[26], __ATOMIC_RELAXED);
@@ -6991,7 +7006,7 @@ static NSString *BDSConfigRest(void) {
     NSString *batText = cfgBool(@"spoofBattery", NO)
         ? [NSString stringWithFormat:@"电量 %ld%%", (long)lroundf(bds_battery_level() * 100.0f)]
         : @"电量真机";
-    return [NSString stringWithFormat:@"IP %@ · %@ · 12.14.04", ipText, batText];
+    return [NSString stringWithFormat:@"IP %@ · %@ · 12.15.01", ipText, batText];
 }
 
 static NSString *BDSConfigSummary(void) {
@@ -7414,23 +7429,27 @@ static void BDSCaptureScreen(void) {
 - (void)openSwipeParamsFromNav:(UINavigationController *)nav {
     loadConfig();
     BDSSwipeParamsPage *params = [[BDSSwipeParamsPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    params.moveOn   = BDSASMoveOn();
-    params.swipeMin = BDSASSwipeMin();
-    params.swipeMax = BDSASSwipeMax();
-    params.downOn   = BDSASDownOn();
-    params.downPct  = BDSASDownPct();
-    params.novelOn  = BDSASNovelOn();
-    params.novelMin = BDSASNovelMin();
-    params.novelMax = BDSASNovelMax();
-    params.backOn   = BDSASBackOn();
-    params.backMin  = BDSASBackMin();
-    params.backMax  = BDSASBackMax();
+    params.workMode           = BDSASWorkMode();
+    params.moveOn             = BDSASMoveOn();
+    params.swipeMin           = BDSASSwipeMin();
+    params.swipeMax           = BDSASSwipeMax();
+    params.downOn             = BDSASDownOn();
+    params.downPct            = BDSASDownPct();
+    params.novelMin           = BDSASNovelMin();
+    params.novelMax           = BDSASNovelMax();
+    params.backOn             = BDSASBackOn();
+    params.backMin            = BDSASBackMin();
+    params.backMax            = BDSASBackMax();
     params.popupOn            = BDSASPopupOn();
-    params.startupSignCloseOn = BDSASStartupSignCloseOn();
-    params.startupAutoVideoOn = BDSASStartupAutoVideoOn();
+    params.adSkipOn           = BDSASAdSkipOn();
     params.adStayMin          = BDSASAdStayMin();
     params.adStayMax          = BDSASAdStayMax();
     params.dockOn             = BDSASDockOn();
+    params.popupSplashOn      = BDSASPopupSplashOn();
+    params.popupHomeOn        = BDSASPopupHomeOn();
+    params.startupAutoVideoOn = BDSASStartupAutoVideoOn();
+    params.popupVideoOn       = BDSASPopupVideoOn();
+    params.popupNovelOn       = BDSASPopupNovelOn();
     params.saveConfig = ^(NSDictionary *changes) {
         if (!changes.count) return;
         saveConfigValues(changes);
@@ -7463,7 +7482,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.14.04";
+    page.title=@"卐解 12.15.01";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.tierSummary=BDSTierSummaryLine(g_config);
@@ -8861,14 +8880,16 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
         bds_probe_hook();
         uint64_t asks = bds_diag_load64(&g_diagInstallList.hits);
         uint64_t probeAsks = bds_diag_load64(&g_diagProbe.hits);
+        uint64_t schemeAsks = bds_scheme_ask_total();
+        uint64_t totalAsks = asks + probeAsks + schemeAsks;
         [mediumRows addObject:bds_st_row(
             @"已装 App 名单与探测回答",
-            [NSString stringWithFormat:@"名单：%@\n广告来问 %llu 次 · 探测 %llu 次 · 系统问过：%@",
+            [NSString stringWithFormat:@"名单：%@\n广告来问 %llu 次 · 探测 %llu 次 · 系统问过（%llu 次）：%@",
                 bds_install_summary(), (unsigned long long)asks, (unsigned long long)probeAsks,
-                bds_scheme_ask_summary()],
-            [NSString stringWithFormat:@"问 %llu 次", (unsigned long long)(asks + probeAsks)],
+                (unsigned long long)schemeAsks, bds_scheme_ask_summary()],
+            [NSString stringWithFormat:@"问 %llu 次", (unsigned long long)totalAsks],
             @"ok",
-            (asks + probeAsks) > 0)];
+            totalAsks > 0)];
     }
 
     // ---- 三、高级 ----
@@ -9190,7 +9211,7 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
 
     // 导出纯文本报告（复制 / 分享 TXT 共用，严格按六级顺序排版）
     NSMutableString *plain = [NSMutableString string];
-    [plain appendFormat:@"【卐解 12.14.04 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
+    [plain appendFormat:@"【卐解 12.15.01 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
         verdictTitle, verdictSub, BDSConfigRest()];
     for (NSDictionary *sec in sections) {
         [plain appendFormat:@"\n========== %@（%@）==========\n", sec[@"title"], sec[@"badge"]];

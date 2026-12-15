@@ -34,8 +34,8 @@ static const NSInteger kBDSASDefaultBackMin  = 120;
 static const NSInteger kBDSASDefaultBackMax  = 240;
 static const NSInteger kBDSASDefaultNovelMin  = 5;
 static const NSInteger kBDSASDefaultNovelMax  = 10;
-static const NSInteger kBDSASDefaultAdStayMin = 1;
-static const NSInteger kBDSASDefaultAdStayMax = 5;
+static const NSInteger kBDSASDefaultAdStayMin = 8;
+static const NSInteger kBDSASDefaultAdStayMax = 15;
 static const NSInteger kBDSASMaxBackSteps     = 8;
 
 static BOOL g_bdsASRunning = NO;         // 每次冷启动默认关，不持久化
@@ -52,7 +52,11 @@ static NSTimeInterval g_bdsASAdDwellUntil = 0;
 static BOOL g_bdsASSensitiveNoted = NO;
 static NSTimeInterval g_bdsASPopupCoolUntil = 0;
 static BOOL g_bdsASStartupEnteredVideo = NO;   // 冷启动仅自动进 1 次视频，后续不抢用户手切
-static NSTimeInterval g_bdsASSignPopupDue = 0; // 签到弹窗随机延迟 2.5–6.5s 后点 ×
+static NSTimeInterval g_bdsASSplashSkipDue = 0; // 图1 始页「选择兴趣」1–3s 随机后点右上角「跳过」
+static BOOL g_bdsASSplashSkipNoted = NO;
+static NSTimeInterval g_bdsASHomePopupDue = 0;  // 图2 累计获得× / 图3 发送通知不允许 1–5s 随机延迟
+static BOOL g_bdsASHomePopupNoted = NO;
+static NSTimeInterval g_bdsASSignPopupDue = 0;  // 首页/图4视频页签到红卡随机延迟后点右上角 ×
 static BOOL g_bdsASSignPopupNoted = NO;
 static NSTimeInterval g_bdsASAutoEnterVideoDue = 0;
 static int g_bdsASStartupVideoTries = 0;       // 点「视频」后 2.2s 复查，未切过去最多补点 3 次
@@ -77,12 +81,19 @@ static void (^g_bdsASOnStateChanged)(void) = nil;
 static void (^g_bdsASOnOpenParams)(void) = nil;
 
 // 持久化读写辅助
-static BOOL BDSASMoveOn(void)             { return cfgBool(@"autoSwipeMoveOn", YES); }
-static BOOL BDSASDownOn(void)             { return cfgBool(@"autoSwipeDownOn", YES); }
-static BOOL BDSASNovelOn(void)            { return cfgBool(@"autoSwipeNovelOn", YES); }
-static BOOL BDSASBackOn(void)             { return cfgBool(@"autoSwipeBackOn", YES); }
+// 运行模式：0 = 刷视频（默认），1 = 看小说（手动切换，不再自动混猜）
+static NSInteger BDSASWorkMode(void)       { return cfgInt(@"autoSwipeWorkMode", 0) == 1 ? 1 : 0; }
+static BOOL BDSASMoveOn(void)              { return cfgBool(@"autoSwipeMoveOn", YES); }
+static BOOL BDSASDownOn(void)              { return cfgBool(@"autoSwipeDownOn", YES); }
+static BOOL BDSASNovelOn(void)             { return BDSASWorkMode() == 1; }
+static BOOL BDSASBackOn(void)              { return cfgBool(@"autoSwipeBackOn", YES); }
 static BOOL BDSASPopupOn(void)             { return cfgBool(@"autoSwipePopupOn", YES); }
-static BOOL BDSASStartupSignCloseOn(void)  { return cfgBool(@"autoSwipeStartupSignClose", YES); }
+static BOOL BDSASAdSkipOn(void)            { return cfgBool(@"autoSwipeAdSkipOn", YES); }
+static BOOL BDSASPopupSplashOn(void)       { return cfgBool(@"autoSwipePopupSplashOn", YES); }
+static BOOL BDSASPopupHomeOn(void)         { return cfgBool(@"autoSwipePopupHomeOn", YES); }
+static BOOL BDSASPopupVideoOn(void)        { return cfgBool(@"autoSwipePopupVideoOn", YES); }
+static BOOL BDSASPopupNovelOn(void)        { return cfgBool(@"autoSwipePopupNovelOn", YES); }
+static BOOL BDSASStartupSignCloseOn(void)  { return BDSASPopupHomeOn() || BDSASPopupVideoOn(); }
 static BOOL BDSASStartupAutoVideoOn(void)  { return cfgBool(@"autoSwipeStartupAutoVideo", YES); }
 static BOOL BDSASDockOn(void)              { return cfgBool(@"autoSwipeDockOn", YES); }
 
@@ -217,15 +228,15 @@ static NSInteger BDSASNovelMax(void) {
 }
 
 static NSInteger BDSASAdStayMin(void) {
-    NSInteger lo = cfgInt(@"autoSwipeAdStayMinSecV2", kBDSASDefaultAdStayMin);
-    NSInteger hi = cfgInt(@"autoSwipeAdStayMaxSecV2", kBDSASDefaultAdStayMax);
+    NSInteger lo = cfgInt(@"autoSwipeAdStayMinSecV3", kBDSASDefaultAdStayMin);
+    NSInteger hi = cfgInt(@"autoSwipeAdStayMaxSecV3", kBDSASDefaultAdStayMax);
     if (lo < 1 || lo > 120 || hi < 1 || hi > 120 || lo >= hi) return kBDSASDefaultAdStayMin;
     return lo;
 }
 
 static NSInteger BDSASAdStayMax(void) {
-    NSInteger lo = cfgInt(@"autoSwipeAdStayMinSecV2", kBDSASDefaultAdStayMin);
-    NSInteger hi = cfgInt(@"autoSwipeAdStayMaxSecV2", kBDSASDefaultAdStayMax);
+    NSInteger lo = cfgInt(@"autoSwipeAdStayMinSecV3", kBDSASDefaultAdStayMin);
+    NSInteger hi = cfgInt(@"autoSwipeAdStayMaxSecV3", kBDSASDefaultAdStayMax);
     if (lo < 1 || lo > 120 || hi < 1 || hi > 120 || lo >= hi) return kBDSASDefaultAdStayMax;
     return hi;
 }
@@ -855,7 +866,9 @@ static BOOL BDSASViewIsUnsafeAdButton(UIView *view) {
         NSString *t = BDSASViewText(v);
         if (t.length && BDSASHasExcludedWord(t)) return YES;
         NSString *cn = NSStringFromClass(v.class);
-        if ([cn containsString:@"Button"] && ([cn containsString:@"Ad"] || [cn containsString:@"Download"] || [cn containsString:@"Open"])) {
+        if ([cn containsString:@"NADFlowVideoConvert"] ||
+            [cn containsString:@"BBAFlowVideoAd"] ||
+            ([cn containsString:@"Button"] && ([cn containsString:@"Ad"] || [cn containsString:@"Download"] || [cn containsString:@"Open"] || [cn containsString:@"Convert"]))) {
             return YES;
         }
         if ([v isKindOfClass:UIScrollView.class]) break;
@@ -927,23 +940,23 @@ static void BDSASExecuteSwipe(BOOL down, BOOL isManualTest, uint64_t gen, void (
     NSIndexPath *beforeIP = [feed isKindOfClass:UICollectionView.class] ? BDSASCurrentIndexPath((UICollectionView *)feed) : nil;
     id<UIScrollViewDelegate> del = feed.delegate;
 
-    // 同步向 PreventCheatUserActionObserveView 所在窗口发自然微弧触摸信号（起手点严格避开「立即打开/查看详情」等按钮）
+    // 同步向 PreventCheatUserActionObserveView 所在窗口发自然微弧触摸信号（拉长至 58% 稳过半屏分页线 + 末帧保留甩速，起手点严避广告按钮）
     UIWindow *touchWin = hostWin ?: content;
     CGSize scr = touchWin.bounds.size;
     CGFloat startX = scr.width * (0.42 + (CGFloat)arc4random_uniform(180) / 1000.0);
-    CGFloat touchStartY = scr.height * (down ? (0.28 + (CGFloat)arc4random_uniform(70) / 1000.0)
-                                             : (0.64 + (CGFloat)arc4random_uniform(70) / 1000.0));
-    CGFloat touchEndY   = scr.height * (down ? (0.68 + (CGFloat)arc4random_uniform(60) / 1000.0)
-                                             : (0.22 + (CGFloat)arc4random_uniform(70) / 1000.0));
+    CGFloat touchStartY = scr.height * (down ? (0.20 + (CGFloat)arc4random_uniform(50) / 1000.0)
+                                             : (0.72 + (CGFloat)arc4random_uniform(60) / 1000.0));
+    CGFloat touchEndY   = scr.height * (down ? (0.75 + (CGFloat)arc4random_uniform(50) / 1000.0)
+                                             : (0.14 + (CGFloat)arc4random_uniform(50) / 1000.0));
     CGFloat bowDir = (arc4random_uniform(2) == 0) ? 1.0 : -1.0;
     CGFloat bowAmp = 10.0 + (CGFloat)arc4random_uniform(14);
     CGPoint startPt = CGPointMake(startX, touchStartY);
     UIView *hitView = [touchWin hitTest:startPt withEvent:nil] ?: touchWin;
     if (hitView.window != touchWin) hitView = touchWin;
     if (BDSASViewIsUnsafeAdButton(hitView)) {
-        // 碰到广告按钮（如「立即打开/查看详情」）时改移到上方安全空白区；若仍命中按钮则跳过触控只做纯滚动
-        touchStartY = scr.height * 0.34;
-        touchEndY   = down ? (scr.height * 0.62) : (scr.height * 0.16);
+        // 碰到广告按钮（如「免费下载/立即观看/一键查价/立即打开」）时移到上方安全空白区；若仍命中按钮则跳过触控只做纯滚动
+        touchStartY = scr.height * 0.42;
+        touchEndY   = down ? (scr.height * 0.72) : (scr.height * 0.12);
         startPt = CGPointMake(startX, touchStartY);
         hitView = [touchWin hitTest:startPt withEvent:nil];
     }
@@ -972,7 +985,7 @@ static void BDSASExecuteSwipe(BOOL down, BOOL isManualTest, uint64_t gen, void (
                 return;
             }
             double t = (double)i / (double)steps;
-            double eased = t * t * (3.0 - 2.0 * t); // smoothstep 缓入缓出
+            double eased = pow(t, 1.32); // 缓入加速上甩，末帧保留真实甩速不归零，杜绝分页回弹卡半屏
 
             // 同步更新触控轨迹
             CGFloat arcX = bowDir * bowAmp * (CGFloat)sin(M_PI * t);
@@ -1010,6 +1023,10 @@ static void BDSASExecuteSwipe(BOOL down, BOOL isManualTest, uint64_t gen, void (
 
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)),
                                dispatch_get_main_queue(), ^{
+                    // 抬手后 60ms 页边界回正校验：若被惯性拉偏 >6pt，立刻顺滑吸附到精准目标页
+                    if (feed.window && fabs(feed.contentOffset.y - finalPt.y) > 6.0) {
+                        [feed setContentOffset:finalPt animated:YES];
+                    }
                     @try {
                         if (feed.window && [del respondsToSelector:@selector(scrollViewDidEndDecelerating:)]) {
                             [del scrollViewDidEndDecelerating:feed];
@@ -1221,8 +1238,11 @@ static BOOL BDSASHasExcludedWord(NSString *text) {
                      @"订阅", @"升级", @"解锁", @"会员", @"VIP", @"vip", @"¥", @"￥",
                      @"元", @"批量", @"全本", @"首充", @"去充值", @"去开通", @"领福利", @"看视频",
                      @"再看一次", @"继续看视频", @"立即打开", @"抢购", @"去京东",
-                     @"立即签到", @"去签到", @"签到", @"看视频翻倍", @"看视频再领", @"立即收下", @"翻倍领取"];
+                     @"立即签到", @"去签到", @"签到", @"看视频翻倍", @"看视频再领", @"立即收下", @"翻倍领取",
+                     @"去阅读赚更多", @"不再提示", @"领取今日奖励", @"免费下载", @"一键查价",
+                     @"立即抽奖", @"立即观看", @"立即查询", @"立即咨询", @"立即申请", @"立即预约", @"请至少选择"];
     });
+    if ([text isEqualToString:@"允许"]) return YES;
     for (NSString *w in badWords) {
         if ([text containsString:w]) return YES;
     }
@@ -1253,6 +1273,7 @@ static BOOL BDSASWalkFindText(UIView *v, UIWindow *w, BOOL (^match)(NSString *te
 @property(nonatomic,assign) BOOL hasAdCountdown;
 @property(nonatomic,assign) BOOL hasAdFinished;
 @property(nonatomic,assign) BOOL hasAdPresent;
+@property(nonatomic,assign) BOOL hasVideoFeedAd;    // #19 视频信息流原生广告（独立开关控制，默认 8–15s 滑走）
 @property(nonatomic,strong) UIView *adCloseBtn;
 @property(nonatomic,strong) UIWindow *adCloseWin;
 @property(nonatomic,assign) CGFloat adCloseArea;
@@ -1269,7 +1290,19 @@ static BOOL BDSASWalkFindText(UIView *v, UIWindow *w, BOOL (^match)(NSString *te
 @property(nonatomic,strong) UIWindow *signPopupWin;
 @property(nonatomic,strong) UIView *signLabelView;
 @property(nonatomic,strong) UIWindow *signLabelWin;
+// #21 分页面弹窗识别（图1 始页选择兴趣 / 图2 首页累计获得 / 图3 首页发送通知 / 图4 视频页签到红卡）
+@property(nonatomic,assign) BOOL hasInterestPage;
+@property(nonatomic,strong) UIView *interestSkipBtn;
+@property(nonatomic,strong) UIWindow *interestSkipWin;
+@property(nonatomic,strong) UIView *homeEarnCardLabel;
+@property(nonatomic,strong) UIWindow *homeEarnCardWin;
+@property(nonatomic,assign) BOOL hasNotifyDialogTitle;
+@property(nonatomic,strong) UIView *notifyDenyBtn;
+@property(nonatomic,strong) UIWindow *notifyDenyWin;
+@property(nonatomic,strong) UIView *videoSignLabel;
+@property(nonatomic,strong) UIWindow *videoSignWin;
 @property(nonatomic,assign) BOOL hasReaderView;
+@property(nonatomic,assign) BOOL hasNovelCover;     // #22 图5 小说封面/简介页识别
 @end
 @implementation BDSASScreenScan
 @end
@@ -1319,15 +1352,28 @@ static void BDSASScanViewTreeOnce(UIView *v, UIWindow *w, BDSASScreenScan *scan,
             scan.signPopupWin = w;
         }
 
-        // 2B) 百度 7.30.0 真实 8 类广告视图类直接识别（即使画面无文案也能秒识别）
+        // 2B) 百度 7.30.0 原生视频流广告组件类一刀通杀（#19：无论广告商怎么改按钮文案 100% 秒识别）
+        if (!inBottomAdBar && !scan.hasVideoFeedAd &&
+            box.size.width >= 30 && box.size.height >= 16 &&
+            ([cn containsString:@"BBAFlowVideoAd"] ||
+             [cn containsString:@"BBAFlowVideoAuthorAd"] ||
+             [cn containsString:@"BBAFlowVideoFeedAd"] ||
+             [cn containsString:@"NADFlowVideoConvert"] ||
+             [cn containsString:@"BBAFeedAd"] ||
+             [cn containsString:@"BBAAdVideo"] ||
+             [cn containsString:@"BBADynamicAd"] ||
+             [cn containsString:@"BBAFeedDynamicAd"] ||
+             [cn containsString:@"BBABigPictureImmersionAdView"] ||
+             [cn containsString:@"BBAPlayerAdTailFrameView"] ||
+             [cn containsString:@"BBAFlowVideoFeedTailFrameView"] ||
+             [cn containsString:@"NADPlayerAdTailFrameView"])) {
+            scan.hasVideoFeedAd = YES;
+        }
+
+        // 2C) 百度 7.30.0 全屏插屏/激励视频/小说广告视图类直接识别
         if (!inBottomAdBar && !scan.hasAdPresent &&
             box.size.width >= scr.width * 0.50 && box.size.height >= 120 &&
-            ([cn containsString:@"BBAPlayerAdTailFrameView"] ||
-             [cn containsString:@"BBAFlowVideoFeedTailFrameView"] ||
-             [cn containsString:@"NADPlayerAdTailFrameView"] ||
-             [cn containsString:@"BBAFlowVideoAdFullScreenFloatView"] ||
-             [cn containsString:@"BBAFlowVideoAdIncentiveSignView"] ||
-             [cn containsString:@"BBAVendorAdRewardVideo"] ||
+            ([cn containsString:@"BBAVendorAdRewardVideo"] ||
              [cn containsString:@"NADRewardVideo"] ||
              [cn containsString:@"BNMFullScreenAd"] ||
              [cn containsString:@"BNMFullScreenVideoAd"] ||
@@ -1350,7 +1396,16 @@ static void BDSASScanViewTreeOnce(UIView *v, UIWindow *w, BDSASScreenScan *scan,
                 scan.sensitiveWord = t;
             }
 
-            // 4) 广告倒计时 & 播完态 & 在屏标记（覆盖 7.30.0 全部 8 类广告真实文案，排除小说底部条幅）
+            // 3B) 图5 小说封面/简介页检测（用于小说模式下自动收起菜单并左滑进正文）
+            if (!scan.hasNovelCover && t.length <= 40 &&
+                CGRectGetMinY(box) >= scr.height * 0.25 && CGRectGetMaxY(box) <= scr.height * 0.85 &&
+                ([t hasPrefix:@"简介："] || [t hasPrefix:@"简介:"] ||
+                 [t isEqualToString:@"正在阅读"] || [t isEqualToString:@"已完结"] ||
+                 [t containsString:@"万人评分"])) {
+                scan.hasNovelCover = YES;
+            }
+
+            // 4) 广告倒计时 & 播完态 & 在屏标记（覆盖 7.30.0 全部广告真实文案，排除小说底部条幅）
             if (!inBottomAdBar && !scan.hasAdCountdown && t.length <= 60 &&
                 ([t containsString:@"完成解锁"] || [t containsString:@"秒后可"] ||
                  [t containsString:@"秒后获得"] || [t containsString:@"秒后继续"] ||
@@ -1369,19 +1424,43 @@ static void BDSASScanViewTreeOnce(UIView *v, UIWindow *w, BDSASScreenScan *scan,
                  [t containsString:@"已跳过广告"])) {
                 scan.hasAdFinished = YES;
             }
+            if (!inBottomAdBar && !scan.hasVideoFeedAd && t.length <= 20) {
+                // 视频流广告万能特征：右侧头像胶囊「查看」、整屏「广告/XX广告」标、以及各类广告转换按钮
+                BOOL rightAvatarCheck = ([t isEqualToString:@"查看"] &&
+                                         CGRectGetMidX(box) >= scr.width * 0.78 &&
+                                         CGRectGetMidY(box) >= scr.height * 0.34 &&
+                                         CGRectGetMidY(box) <= scr.height * 0.68);
+                BOOL adBadge = (t.length <= 8 && ([t isEqualToString:@"广告"] || [t hasSuffix:@"广告"]) &&
+                                CGRectGetMinY(box) >= scr.height * 0.05 && CGRectGetMaxY(box) <= scr.height * 0.88);
+                BOOL adCTA = (([t isEqualToString:@"重播"] || [t containsString:@"点击重播"] ||
+                               [t containsString:@"上滑继续观看"] || [t containsString:@"上滑看下一条"] ||
+                               [t containsString:@"上滑关闭"] || [t containsString:@"立即下载"] ||
+                               [t containsString:@"免费下载"] || [t containsString:@"点击下载"] ||
+                               [t containsString:@"去下载"] || [t containsString:@"立即安装"] ||
+                               [t containsString:@"查看详情"] || [t containsString:@"了解详情"] ||
+                               [t containsString:@"了解更多"] || [t containsString:@"立即查看"] ||
+                               [t containsString:@"点击查看"] || [t containsString:@"立即体验"] ||
+                               [t containsString:@"立即打开"] || [t containsString:@"一键查价"] ||
+                               [t containsString:@"立即抽奖"] || [t containsString:@"立即抢购"] ||
+                               [t containsString:@"立即参与"] || [t containsString:@"去抢购"] ||
+                               [t containsString:@"马上抢"] || [t containsString:@"去看看"] ||
+                               [t containsString:@"立即观看"] || [t containsString:@"立即查询"] ||
+                               [t containsString:@"点击获取"] || [t containsString:@"人已咨询"] ||
+                               [t containsString:@"获取报价"] || [t containsString:@"免费咨询"] ||
+                               [t containsString:@"在线咨询"] || [t containsString:@"立即咨询"] ||
+                               [t containsString:@"立即申请"] || [t containsString:@"立即预约"]) &&
+                              CGRectGetMinY(box) < scr.height * 0.90);
+                if (rightAvatarCheck || adBadge || adCTA) {
+                    scan.hasVideoFeedAd = YES;
+                }
+            }
             if (!inBottomAdBar && !scan.hasAdPresent && t.length <= 20) {
-                if (([t isEqualToString:@"广告"] && CGRectGetMinY(box) < scr.height * 0.30) ||
-                    [t containsString:@"点击重播"] || [t containsString:@"跳过广告"] ||
-                    [t containsString:@"上滑继续观看"] || [t containsString:@"上滑看下一条"] ||
-                    [t containsString:@"上滑关闭"] || [t containsString:@"滑动可继续阅读"] ||
-                    (([t containsString:@"立即下载"] || [t containsString:@"查看详情"] ||
-                      [t containsString:@"立即体验"] || [t containsString:@"立即打开"]) &&
-                     CGRectGetMinY(box) < scr.height * 0.86)) {
+                if ([t containsString:@"跳过广告"] || [t containsString:@"滑动可继续阅读"]) {
                     scan.hasAdPresent = YES;
                 }
             }
 
-            // 5) 连续看视频奖励 + 立即领取
+            // 5) 连续看视频奖励 + 立即领取（严格仅匹配精确标题「连续看视频奖励」，绝不与图4签到红卡交叉）
             if (!scan.hasRewardTitle && t.length <= 24 && [t containsString:@"连续看视频奖励"]) {
                 scan.hasRewardTitle = YES;
             }
@@ -1408,12 +1487,52 @@ static void BDSASScanViewTreeOnce(UIView *v, UIWindow *w, BDSASScreenScan *scan,
                 scan.novelPayLabelWin = w;
             }
 
-            // 7B) 首页启动签到/福利弹窗文案识别（只用于找弹窗右上角/下方 × 关闭，绝不点签到按钮）
+            // 7A) #21 图1 始页「选择兴趣」：绝不选任何兴趣，只定位右上角「跳过」
+            if (!scan.hasInterestPage && t.length <= 24 &&
+                ([t isEqualToString:@"选择兴趣"] || [t containsString:@"请至少选择1个"] ||
+                 [t containsString:@"为你推荐更多精彩内容"])) {
+                scan.hasInterestPage = YES;
+            }
+            if (!scan.interestSkipBtn && [t isEqualToString:@"跳过"] &&
+                CGRectGetMidX(box) >= scr.width * 0.65 && CGRectGetMidY(box) <= scr.height * 0.16) {
+                scan.interestSkipBtn = v;
+                scan.interestSkipWin = w;
+            }
+
+            // 7B) #21 图2 首页「累计获得 / 去阅读赚更多」白卡（不匹配中间随机数字，只找右上角 ×）
+            if (!scan.homeEarnCardLabel && t.length <= 20 &&
+                CGRectGetMinY(box) >= scr.height * 0.20 && CGRectGetMaxY(box) <= scr.height * 0.80 &&
+                ([t isEqualToString:@"去阅读赚更多"] || [t isEqualToString:@"累计获得"])) {
+                scan.homeEarnCardLabel = v;
+                scan.homeEarnCardWin = w;
+            }
+
+            // 7C) #21 图3 首页「“百度极速版”想发送通知」弹窗（只点「不允许」，绝不点「允许」）
+            if (!scan.hasNotifyDialogTitle && t.length <= 40 &&
+                ([t containsString:@"想发送通知"] || [t containsString:@"通知”包含兴趣内容"])) {
+                scan.hasNotifyDialogTitle = YES;
+            }
+            if (!scan.notifyDenyBtn && [t isEqualToString:@"不允许"] &&
+                CGRectGetMinY(box) >= scr.height * 0.35 && CGRectGetMaxY(box) <= scr.height * 0.80) {
+                scan.notifyDenyBtn = v;
+                scan.notifyDenyWin = w;
+            }
+
+            // 7D) #21 图4 视频页「30天领...金币 / 已连续签到 / 领取今日奖励」签到红卡（只点右上角 ×，绝不点下方领取）
+            if (!scan.videoSignLabel && t.length <= 24 &&
+                CGRectGetMinY(box) >= scr.height * 0.12 && CGRectGetMaxY(box) <= scr.height * 0.86 &&
+                ([t isEqualToString:@"领取今日奖励"] || [t containsString:@"已连续签到"] ||
+                 ([t containsString:@"30天领"] && [t containsString:@"金币"]))) {
+                scan.videoSignLabel = v;
+                scan.videoSignWin = w;
+            }
+
+            // 7E) 首页其他红底签到/福利弹窗文案识别（只点右上角或下方 ×，绝不点签到按钮）
             if (!scan.signLabelView && t.length <= 24 &&
                 CGRectGetMinY(box) >= scr.height * 0.12 && CGRectGetMaxY(box) <= scr.height * 0.85 &&
                 ([t isEqualToString:@"立即签到"] || [t containsString:@"每日签到"] ||
-                 [t containsString:@"连续签到"] || [t containsString:@"签到领金币"] ||
-                 [t containsString:@"恭喜获得今日奖励"] || [t containsString:@"新人见面礼"])) {
+                 [t containsString:@"签到领金币"] || [t containsString:@"恭喜获得今日奖励"] ||
+                 [t containsString:@"新人见面礼"])) {
                 scan.signLabelView = v;
                 scan.signLabelWin = w;
             }
@@ -1803,6 +1922,37 @@ static void BDSASExecuteNovelPageTurn(BOOL isManualTest, uint64_t gen, void (^co
         return;
     }
     if (!isManualTest && BDSASIsNovelMenuOpenInView(content, content, 0)) {
+        // #22 图5 修复：若停在书籍封面/简介页且顶底菜单栏正展开，先轻点正文安全中部收起菜单，0.5s 后自动左滑进第 1 页正文
+        BOOL isCover = BDSASWalkFindText(content, content, ^BOOL(NSString *t, CGRect box) {
+            CGSize s = content.bounds.size;
+            return t.length <= 40 && CGRectGetMinY(box) >= s.height * 0.25 && CGRectGetMaxY(box) <= s.height * 0.85 &&
+                   ([t hasPrefix:@"简介："] || [t hasPrefix:@"简介:"] || [t isEqualToString:@"正在阅读"] ||
+                    [t isEqualToString:@"已完结"] || [t containsString:@"万人评分"]);
+        }, NULL, 0);
+        if (isCover) {
+            CGSize s = content.bounds.size;
+            CGPoint midPt = CGPointMake(s.width * (0.44 + (CGFloat)arc4random_uniform(120) / 1000.0),
+                                        s.height * (0.36 + (CGFloat)arc4random_uniform(100) / 1000.0));
+            UIView *midHit = [content hitTest:midPt withEvent:nil];
+            if (midHit && midHit.window == content && ![midHit isKindOfClass:UIControl.class]) {
+                UITouch *t = [UITouch new];
+                BDSASSendTouch(t, midHit, midPt, 0, NSProcessInfo.processInfo.systemUptime, YES);
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    BDSASSendTouch(t, midHit, midPt, 3, NSProcessInfo.processInfo.systemUptime, NO);
+                });
+                BDSASLog(@"小说封面页：收起菜单栏，准备左滑进正文");
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    if (gen == g_bdsASGen && g_bdsASRunning && g_bdsASPhase == BDSASPhaseIdle) {
+                        BDSASExecuteNovelPageTurn(YES, gen, completion);
+                    } else if (completion) {
+                        completion();
+                    }
+                });
+                return;
+            }
+        }
         g_bdsASStatSkip++;
         BDSASLog(@"暂停小说翻页：阅读菜单栏展开中");
         if (completion) completion();
@@ -2133,92 +2283,178 @@ static BOOL BDSASTryCloseNovelPayPopup(UIWindow *content, NSArray<UIViewControll
     return NO;
 }
 
-// 规则 E：启动首页红底签到 / 福利弹窗安全关闭（只点右上角或卡片正下方 ×，绝不点「立即签到」）
-static BOOL BDSASTryCloseStartupSignPopup(BDSASScreenScan *scan, NSTimeInterval now) {
-    BOOL hasSign = (scan.signPopupView != nil || scan.signLabelView != nil);
-    if (!hasSign) {
-        g_bdsASSignPopupDue = 0;
-        g_bdsASSignPopupNoted = NO;
-        return NO;
-    }
-    // 每台设备独立随机停 2.5–6.5s 再关，避免多机同步时间戳
-    if (g_bdsASSignPopupDue <= 0) {
-        double waitSec = BDSASRandDelay(2.5, 6.5);
-        g_bdsASSignPopupDue = now + waitSec;
-        if (!g_bdsASSignPopupNoted) {
-            g_bdsASSignPopupNoted = YES;
-            BDSASLog([NSString stringWithFormat:@"发现签到弹窗，随机停 %.1fs 后点 × 关闭", waitSec]);
-        }
-        return NO;
-    }
-    if (now < g_bdsASSignPopupDue) return NO;
-
-    UIView *container = scan.signPopupView;
-    UIWindow *host = scan.signPopupWin;
-    if (!container && scan.signLabelView && scan.signLabelWin) {
-        host = scan.signLabelWin;
-        CGSize scr = host.bounds.size;
-        UIView *card = scan.signLabelView.superview;
-        for (int i = 0; i < 6 && card.superview && card.superview != host; i++) {
-            CGRect cb = [card convertRect:card.bounds toView:host];
-            if (cb.size.width >= scr.width * 0.58 && cb.size.height >= 160) break;
-            card = card.superview;
-        }
-        container = card;
-    }
-    if (!container || !host) return NO;
-
-    // 优先在弹窗容器（及其父级遮罩层，兼容 × 挂在卡片外右上角或卡片正下方）内找安全关闭按钮
+// 公共辅助：在白卡/红卡容器及其父级遮罩中精准定位右上角（或卡片下方）安全 × 图标，绝不点任何领取/赚钱按钮
+static UIView *BDSASFindCardTopRightClose(UIView *container, UIWindow *host, BOOL allowBottomCenter) {
+    if (!container || !host) return nil;
     UIView *searchRoot = (container.superview && container.superview != host) ? container.superview : container;
     CGRect cBox = [container convertRect:container.bounds toView:host];
     UIView *closeBtn = nil;
     int bestScore = 0;
     BDSASFindPayCloseInSubtree(searchRoot, host, cBox, &closeBtn, &bestScore, 0);
+    if (closeBtn) return closeBtn;
 
-    // 若未命中文字/UIButton，再兜底扫描卡片右上角与正下方 14–56pt 的无字关闭图标（UIImageView/UIView）
-    if (!closeBtn) {
-        __block UIView *iconClose = nil;
-        __block CGFloat bestDist = CGFLOAT_MAX;
-        void (^__block scanIcons)(UIView *, int) = ^(UIView *v, int depth) {
-            if (!v || depth > 10 || v.hidden || v.alpha < 0.05) return;
-            if (v != container && v != searchRoot && BDSASOnScreen(v, host)) {
-                NSString *t = BDSASViewText(v) ?: @"";
-                if (!BDSASHasExcludedWord(t) && t.length <= 2) {
-                    CGRect b = [v convertRect:v.bounds toView:host];
-                    if (b.size.width >= 14 && b.size.width <= 56 &&
-                        b.size.height >= 14 && b.size.height <= 56 &&
-                        fabs(b.size.width - b.size.height) <= 14) {
-                        BOOL topRight = (CGRectGetMidX(b) >= CGRectGetMaxX(cBox) - 56 &&
-                                         CGRectGetMidX(b) <= CGRectGetMaxX(cBox) + 28 &&
-                                         CGRectGetMidY(b) >= CGRectGetMinY(cBox) - 48 &&
-                                         CGRectGetMidY(b) <= CGRectGetMinY(cBox) + 56);
-                        BOOL botCenter = (fabs(CGRectGetMidX(b) - CGRectGetMidX(cBox)) <= 40 &&
-                                          CGRectGetMinY(b) >= CGRectGetMaxY(cBox) - 12 &&
-                                          CGRectGetMaxY(b) <= CGRectGetMaxY(cBox) + 84);
-                        if (topRight || botCenter) {
-                            CGFloat d = topRight
-                                ? hypot(CGRectGetMidX(b) - CGRectGetMaxX(cBox), CGRectGetMidY(b) - CGRectGetMinY(cBox))
-                                : fabs(CGRectGetMidX(b) - CGRectGetMidX(cBox));
-                            if (d < bestDist) { bestDist = d; iconClose = v; }
-                        }
+    __block UIView *iconClose = nil;
+    __block CGFloat bestDist = CGFLOAT_MAX;
+    void (^__block scanIcons)(UIView *, int) = ^(UIView *v, int depth) {
+        if (!v || depth > 10 || v.hidden || v.alpha < 0.05) return;
+        if (v != container && v != searchRoot && BDSASOnScreen(v, host)) {
+            NSString *t = BDSASViewText(v) ?: @"";
+            if (!BDSASHasExcludedWord(t) && t.length <= 2) {
+                CGRect b = [v convertRect:v.bounds toView:host];
+                if (b.size.width >= 12 && b.size.width <= 58 &&
+                    b.size.height >= 12 && b.size.height <= 58 &&
+                    fabs(b.size.width - b.size.height) <= 16) {
+                    BOOL topRight = (CGRectGetMidX(b) >= CGRectGetMaxX(cBox) - 62 &&
+                                     CGRectGetMidX(b) <= CGRectGetMaxX(cBox) + 32 &&
+                                     CGRectGetMidY(b) >= CGRectGetMinY(cBox) - 52 &&
+                                     CGRectGetMidY(b) <= CGRectGetMinY(cBox) + 64);
+                    BOOL botCenter = allowBottomCenter &&
+                                     (fabs(CGRectGetMidX(b) - CGRectGetMidX(cBox)) <= 42 &&
+                                      CGRectGetMinY(b) >= CGRectGetMaxY(cBox) - 12 &&
+                                      CGRectGetMaxY(b) <= CGRectGetMaxY(cBox) + 86);
+                    if (topRight || botCenter) {
+                        CGFloat d = topRight
+                            ? hypot(CGRectGetMidX(b) - CGRectGetMaxX(cBox), CGRectGetMidY(b) - CGRectGetMinY(cBox))
+                            : fabs(CGRectGetMidX(b) - CGRectGetMidX(cBox));
+                        if (d < bestDist) { bestDist = d; iconClose = v; }
                     }
                 }
             }
-            for (UIView *sub in v.subviews) scanIcons(sub, depth + 1);
-        };
-        scanIcons(searchRoot, 0);
-        closeBtn = iconClose;
+        }
+        for (UIView *sub in v.subviews) scanIcons(sub, depth + 1);
+    };
+    scanIcons(searchRoot, 0);
+    return iconClose;
+}
+
+static UIView *BDSASResolveCardContainerFromLabel(UIView *labelView, UIWindow *host) {
+    if (!labelView || !host) return nil;
+    CGSize scr = host.bounds.size;
+    UIView *card = labelView.superview;
+    for (int i = 0; i < 6 && card.superview && card.superview != host; i++) {
+        CGRect cb = [card convertRect:card.bounds toView:host];
+        if (cb.size.width >= scr.width * 0.56 && cb.size.height >= 150) break;
+        card = card.superview;
+    }
+    return card;
+}
+
+// 规则 E1（#21 始页弹窗）：图1「选择兴趣」——绝不选任何兴趣，随机 1–3s 后只点右上角「跳过」
+static BOOL BDSASTryCloseSplashInterestPage(BDSASScreenScan *scan, NSTimeInterval now) {
+    if (!scan.hasInterestPage || !scan.interestSkipBtn || !scan.interestSkipWin) {
+        g_bdsASSplashSkipDue = 0;
+        g_bdsASSplashSkipNoted = NO;
+        return NO;
+    }
+    if (g_bdsASSplashSkipDue <= 0) {
+        double waitSec = BDSASRandDelay(1.0, 3.0);
+        g_bdsASSplashSkipDue = now + waitSec;
+        if (!g_bdsASSplashSkipNoted) {
+            g_bdsASSplashSkipNoted = YES;
+            BDSASLog([NSString stringWithFormat:@"始页弹窗：发现「选择兴趣」，%.1fs 后点右上角「跳过」", waitSec]);
+        }
+        return NO;
+    }
+    if (now < g_bdsASSplashSkipDue) return NO;
+    if (BDSASSafeSingleTap(scan.interestSkipBtn, scan.interestSkipWin)) {
+        g_bdsASStatPopupSign++;
+        g_bdsASSplashSkipDue = 0;
+        g_bdsASSplashSkipNoted = NO;
+        BDSASLog(@"始页弹窗：已点右上角「跳过」");
+        return YES;
+    }
+    return NO;
+}
+
+// 规则 E2（#21 首页弹窗）：图2「累计获得/去阅读赚更多」只点右上角 ×；图3「想发送通知」只点「不允许」；均 1–5s 随机错峰
+static BOOL BDSASTryCloseHomePopups(BDSASScreenScan *scan, NSTimeInterval now) {
+    BOOL hasNotify = (scan.hasNotifyDialogTitle && scan.notifyDenyBtn && scan.notifyDenyWin);
+    BOOL hasEarn   = (scan.homeEarnCardLabel != nil && scan.homeEarnCardWin != nil);
+    if (!hasNotify && !hasEarn) {
+        g_bdsASHomePopupDue = 0;
+        g_bdsASHomePopupNoted = NO;
+        return NO;
+    }
+    if (g_bdsASHomePopupDue <= 0) {
+        double waitSec = BDSASRandDelay(1.0, 5.0);
+        g_bdsASHomePopupDue = now + waitSec;
+        if (!g_bdsASHomePopupNoted) {
+            g_bdsASHomePopupNoted = YES;
+            BDSASLog([NSString stringWithFormat:(hasNotify ? @"首页弹窗：发现通知弹框，%.1fs 后点「不允许」" : @"首页弹窗：发现累计获得白卡，%.1fs 后点右上角 ×"), waitSec]);
+        }
+        return NO;
+    }
+    if (now < g_bdsASHomePopupDue) return NO;
+
+    if (hasNotify) {
+        if (BDSASSafeSingleTap(scan.notifyDenyBtn, scan.notifyDenyWin)) {
+            g_bdsASStatPopupSign++;
+            g_bdsASHomePopupDue = 0;
+            g_bdsASHomePopupNoted = NO;
+            BDSASLog(@"首页弹窗：已点「不允许」关闭通知弹框");
+            return YES;
+        }
+        return NO;
     }
 
+    UIView *card = BDSASResolveCardContainerFromLabel(scan.homeEarnCardLabel, scan.homeEarnCardWin);
+    UIView *closeBtn = BDSASFindCardTopRightClose(card, scan.homeEarnCardWin, NO);
+    if (closeBtn && BDSASSafeSingleTap(closeBtn, scan.homeEarnCardWin)) {
+        g_bdsASStatPopupSign++;
+        g_bdsASHomePopupDue = 0;
+        g_bdsASHomePopupNoted = NO;
+        BDSASLog(@"首页弹窗：已点右上角 × 关闭「累计获得」弹窗");
+        return YES;
+    }
+    return NO;
+}
+
+// 规则 E3（#21 首页 & 图4 视频页签到红卡）：只点右上角 ×，绝不点「领取今日奖励 / 立即签到」
+static BOOL BDSASTryCloseSignPopup(BDSASScreenScan *scan, NSTimeInterval now, BOOL onVideo) {
+    BOOL isVideoSign = (scan.videoSignLabel != nil && scan.videoSignWin != nil);
+    BOOL isHomeSign  = (scan.signPopupView != nil || scan.signLabelView != nil);
+    BOOL allowed = (isVideoSign && BDSASPopupVideoOn()) ||
+                   (isHomeSign && (onVideo ? BDSASPopupVideoOn() : BDSASPopupHomeOn()));
+    if (!allowed) {
+        g_bdsASSignPopupDue = 0;
+        g_bdsASSignPopupNoted = NO;
+        return NO;
+    }
+    if (g_bdsASSignPopupDue <= 0) {
+        // 视频页图4签到红卡 1–3s 随机；首页签到弹窗 1–5s 随机
+        double waitSec = (isVideoSign || onVideo) ? BDSASRandDelay(1.0, 3.0) : BDSASRandDelay(1.0, 5.0);
+        g_bdsASSignPopupDue = now + waitSec;
+        if (!g_bdsASSignPopupNoted) {
+            g_bdsASSignPopupNoted = YES;
+            BDSASLog([NSString stringWithFormat:@"发现签到红卡，随机停 %.1fs 后只点右上角 ×", waitSec]);
+        }
+        return NO;
+    }
+    if (now < g_bdsASSignPopupDue) return NO;
+
+    UIView *container = nil;
+    UIWindow *host = nil;
+    if (isVideoSign) {
+        host = scan.videoSignWin;
+        container = BDSASResolveCardContainerFromLabel(scan.videoSignLabel, host);
+    } else if (scan.signPopupView && scan.signPopupWin) {
+        host = scan.signPopupWin;
+        container = scan.signPopupView;
+    } else if (scan.signLabelView && scan.signLabelWin) {
+        host = scan.signLabelWin;
+        container = BDSASResolveCardContainerFromLabel(scan.signLabelView, host);
+    }
+    if (!container || !host) return NO;
+
+    UIView *closeBtn = BDSASFindCardTopRightClose(container, host, !isVideoSign);
     if (closeBtn && BDSASSafeSingleTap(closeBtn, host)) {
         g_bdsASStatPopupSign++;
         g_bdsASSignPopupDue = 0;
         g_bdsASSignPopupNoted = NO;
-        BDSASLog(@"关闭弹窗：已点 × 关闭启动签到弹窗");
+        BDSASLog(isVideoSign ? @"视频页弹窗：已点右上角 × 关闭签到红卡" : @"首页弹窗：已点 × 关闭启动签到弹窗");
         return YES;
     }
 
-    // 类匹配到的已知签到弹窗兜底调用原生关闭方法
     if (scan.signPopupView) {
         for (NSString *sn in @[@"dismiss", @"close", @"hide", @"closeAction", @"dismissView"]) {
             SEL s = NSSelectorFromString(sn);
@@ -2228,7 +2464,7 @@ static BOOL BDSASTryCloseStartupSignPopup(BDSASScreenScan *scan, NSTimeInterval 
                     g_bdsASStatPopupSign++;
                     g_bdsASSignPopupDue = 0;
                     g_bdsASSignPopupNoted = NO;
-                    BDSASLog(@"关闭弹窗：已原生收起启动签到弹窗");
+                    BDSASLog(@"关闭弹窗：已原生收起签到弹窗");
                     return YES;
                 } @catch (NSException *e) { (void)e; }
             }
@@ -2322,10 +2558,12 @@ static void BDSASTickOnce(uint64_t gen) {
     g_bdsASAdCountdownNoted = NO;
 
     // 广告页短暂停留后直接干掉（有 × 点 ×，无 × 直接滑走/翻走）：
-    // - 首页根节点仅响应全屏/带关闭按钮的插屏/开屏广告，忽略首页新闻列表里的普通新闻广告卡！
+    // - 首页根节点仅响应全屏/带关闭按钮的插屏/开屏广告，忽略首页新闻列表里的普通新闻广告卡；
+    // - 视频页信息流原生广告（#19）受独立开关「跳过视频流广告」控制，默认停 8–15 秒后直接滑走！
+    BOOL videoAdTrigger = (onVideo && BDSASAdSkipOn() && scan.hasVideoFeedAd);
     BOOL adVisible = onHomeRoot
         ? (scan.hasAdFinished || scan.adCloseBtn != nil)
-        : (scan.hasAdPresent || scan.hasAdFinished);
+        : (scan.hasAdPresent || scan.hasAdFinished || videoAdTrigger);
     if (!adVisible) {
         g_bdsASAdDwellUntil = 0;
         g_bdsASAdDwellNoted = NO;
@@ -2339,7 +2577,7 @@ static void BDSASTickOnce(uint64_t gen) {
             g_bdsASAdDwellUntil = now + stay;
             if (!g_bdsASAdDwellNoted) {
                 g_bdsASAdDwellNoted = YES;
-                BDSASLog([NSString stringWithFormat:(afterCountdown ? @"广告播完，停 %.1fs 后跳过" : @"发现广告，停 %.1fs 后干掉"), stay]);
+                BDSASLog([NSString stringWithFormat:(afterCountdown ? @"广告播完，停 %.1fs 后跳过" : (videoAdTrigger ? @"发现视频流广告，停 %.1fs 后滑走" : @"发现广告，停 %.1fs 后干掉")), stay]);
             }
         }
         if (now < g_bdsASAdDwellUntil) {
@@ -2348,17 +2586,19 @@ static void BDSASTickOnce(uint64_t gen) {
         }
     }
 
-    // ② 关闭弹窗（第二优先级，带 2.5s 画面冷却；覆盖启动签到、广告、连续奖励、已解锁章节及小说充值/买断弹窗）
+    // ② 分页面安全弹窗关闭（始页 → 首页 → 视频页 → 广告 → 小说页，严格按独立开关执行）
     if (BDSASPopupOn() && now >= g_bdsASPopupCoolUntil) {
-        BOOL closed = (BDSASStartupSignCloseOn() && BDSASTryCloseStartupSignPopup(scan, now)) ||
-                      BDSASTryClaimContinuousVideoReward(scan) ||
+        BOOL closed = (BDSASPopupSplashOn() && BDSASTryCloseSplashInterestPage(scan, now)) ||
+                      (BDSASPopupHomeOn()   && BDSASTryCloseHomePopups(scan, now)) ||
+                      BDSASTryCloseSignPopup(scan, now, onVideo) ||
+                      (BDSASPopupVideoOn()  && BDSASTryClaimContinuousVideoReward(scan)) ||
                       BDSASTryCloseFinishedAd(scan) ||
-                      BDSASTryCloseUnlockedChapter(scan) ||
-                      BDSASTryCloseNovelPayPopup(content, vcs, scan, onNovel);
+                      (BDSASPopupNovelOn()  && BDSASTryCloseUnlockedChapter(scan)) ||
+                      (BDSASPopupNovelOn()  && BDSASTryCloseNovelPayPopup(content, vcs, scan, onNovel));
         if (closed) {
             g_bdsASPhase = BDSASPhaseClosingPopup;
-            g_bdsASPopupCoolUntil = now + 3.0;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)),
+            g_bdsASPopupCoolUntil = now + 2.5;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.2 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
                 if (gen == g_bdsASGen) g_bdsASPhase = BDSASPhaseIdle;
             });
@@ -2367,18 +2607,19 @@ static void BDSASTickOnce(uint64_t gen) {
         }
     }
 
-    // 若签到弹窗正处于 2.5–6.5s 随机等待关闭期，先停手等它关完再进视频
-    if (BDSASStartupSignCloseOn() && g_bdsASSignPopupDue > 0 && now < g_bdsASSignPopupDue) {
+    // 若始页/首页/签到弹窗正处于随机等待关闭期，先停手等它关完再继续后续动作
+    if ((BDSASPopupSplashOn() && g_bdsASSplashSkipDue > 0 && now < g_bdsASSplashSkipDue) ||
+        (BDSASPopupHomeOn()   && g_bdsASHomePopupDue > 0  && now < g_bdsASHomePopupDue) ||
+        (g_bdsASSignPopupDue > 0 && now < g_bdsASSignPopupDue)) {
         BDSASScheduleTick(gen);
         return;
     }
 
-    // 方案 A 自动识别当前所在页面：在小说阅读页则只跑小说翻页（绝不误触视频定时返回）
-    if (onNovel) {
-        g_bdsASStartupEnteredVideo = YES; // 用户已在小说页，不再触发启动自动进视频
-        if (BDSASNovelOn()) {
+    // #22 运行模式二选一（不再自动混猜）：1 = 看小说模式，0 = 刷视频模式（默认）
+    if (BDSASWorkMode() == 1) {
+        g_bdsASStartupEnteredVideo = YES;
+        if (onNovel) {
             if (adVisible && g_bdsASAdDwellUntil > 0 && now >= g_bdsASAdDwellUntil) {
-                // 无 × 的小说整页广告已停留满 8–15s，立刻顺滑翻走并重置广告计时
                 g_bdsASAdDwellUntil = 0;
                 g_bdsASAdDwellNoted = NO;
                 g_bdsASAdCountdownSeen = NO;
@@ -2399,11 +2640,15 @@ static void BDSASTickOnce(uint64_t gen) {
         return;
     }
 
-    // ②B 方案 A 智能冷启进「视频」：
-    //   - 未登录（第 1 天上号/新容器）：绝不乱点底栏「视频」，静待用户手动登录
-    //   - 已登录（第 2/3/4 天或当天重开）：关完签到弹窗后随机停 2–5s 点底栏「视频」，
-    //     且 2.2s 后复查是否真的切到视频页（未切成功最多补点 3 次）；忽略首页新闻广告卡
-    if (BDSASStartupAutoVideoOn() && !g_bdsASStartupEnteredVideo && onHomeRoot && !adVisible) {
+    // 刷视频模式下若用户手动点进小说页，静默等待，不误触发视频上滑与返回
+    if (onNovel) {
+        g_bdsASStartupEnteredVideo = YES;
+        BDSASScheduleTick(gen);
+        return;
+    }
+
+    // ②B 智能冷启进「视频」（仅刷视频模式 + 已登录态；未登录新号上号绝不乱点底栏「视频」）
+    if (BDSASStartupAutoVideoOn() && !g_bdsASStartupEnteredVideo && onHomeRoot && !adVisible && !scan.hasInterestPage) {
         if (!BDSASIsAccountLoggedIn()) {
             if (!g_bdsASStartupUnloggedNoted) {
                 g_bdsASStartupUnloggedNoted = YES;
@@ -2591,10 +2836,12 @@ static NSString *BDSAutoSwipeStatusSummary(void) {
             : @"未找到竖向列表";
     }
     return [NSString stringWithFormat:
-        @"状态：%@ · 账号：%@ · 当前页：%@（%@｜%@）\n"
+        @"模式：%@ · 状态：%@ · 账号：%@\n"
+         "当前页：%@（%@｜%@）\n"
          "容器：%@\n"
          "视频滑：%llu（兜底 %llu） · 回滑 %llu · 小说翻页 %llu · 返回 %llu\n"
-         "关弹窗：广告 %llu / 领取 %llu / 解锁 %llu / 充值买断 %llu / 签到 %llu · 跳过 %llu",
+         "关弹窗：广告 %llu / 领取 %llu / 解锁 %llu / 充值买断 %llu / 始首签到 %llu · 跳过 %llu",
+        BDSASWorkMode() == 1 ? @"看小说" : @"刷视频",
         BDSASPhaseName(g_bdsASPhase),
         BDSASIsAccountLoggedIn() ? @"已登录" : @"未登录",
         displayVC ?: @"未知",

@@ -983,23 +983,27 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
 #pragma mark - 八、辅助工具：视频页自动上滑参数页（BDSSwipeParamsPage，仅插件 M）
 
 @interface BDSSwipeParamsPage : UITableViewController <UITextFieldDelegate>
+@property(nonatomic,assign) NSInteger workMode;   // 0 = 刷视频（默认），1 = 看小说
 @property(nonatomic,assign) BOOL moveOn;
 @property(nonatomic,assign) NSInteger swipeMin;
 @property(nonatomic,assign) NSInteger swipeMax;
 @property(nonatomic,assign) BOOL downOn;
 @property(nonatomic,assign) NSInteger downPct;
-@property(nonatomic,assign) BOOL novelOn;
 @property(nonatomic,assign) NSInteger novelMin;
 @property(nonatomic,assign) NSInteger novelMax;
 @property(nonatomic,assign) BOOL backOn;
 @property(nonatomic,assign) NSInteger backMin;
 @property(nonatomic,assign) NSInteger backMax;
 @property(nonatomic,assign) BOOL popupOn;
-@property(nonatomic,assign) BOOL startupSignCloseOn;
-@property(nonatomic,assign) BOOL startupAutoVideoOn;
+@property(nonatomic,assign) BOOL adSkipOn;
 @property(nonatomic,assign) NSInteger adStayMin;
 @property(nonatomic,assign) NSInteger adStayMax;
 @property(nonatomic,assign) BOOL dockOn;
+@property(nonatomic,assign) BOOL popupSplashOn;
+@property(nonatomic,assign) BOOL popupHomeOn;
+@property(nonatomic,assign) BOOL startupAutoVideoOn;
+@property(nonatomic,assign) BOOL popupVideoOn;
+@property(nonatomic,assign) BOOL popupNovelOn;
 @property(nonatomic,copy) void (^saveConfig)(NSDictionary *changes);
 @property(nonatomic,copy) void (^testSwipeOnce)(void);
 @property(nonatomic,copy) void (^testNovelOnce)(void);
@@ -1063,29 +1067,32 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
     return f;
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 5; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 6; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section == 0) return 4; // 上下滑开关 / 间隔 / 偶发回滑 / 回滑概率
-    if (section == 1) return 2; // 小说翻页开关 / 间隔
+    if (section == 0) return 5; // 运行模式 / 上下滑开关 / 间隔 / 偶发回滑 / 回滑概率
+    if (section == 1) return 1; // 小说翻页间隔（切到看小说生效）
     if (section == 2) return 2; // 定时返回开关 / 间隔
-    if (section == 3) return 5; // 关闭弹窗 / 启动自动关签到 / 已登录自动进视频 / 广告停留秒数 / 左侧悬浮球开关
+    if (section == 3) return 4; // 关闭弹窗总开关 / 跳过视频流广告 / 广告停留 / 左侧悬浮球
+    if (section == 4) return 5; // 始页 / 首页 / 已登录进视频 / 视频页 / 小说页
     return 3;                   // 试滑试翻试返回 / 实时状态 / 最近日志+清空
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    if (section == 0) return @"一、视频页上下滑（拟人手势）";
-    if (section == 1) return @"二、小说页自动翻页（自动识别）";
+    if (section == 0) return @"一、运行模式与视频页上下滑";
+    if (section == 1) return @"二、小说翻页（仅切到「看小说」时生效）";
     if (section == 2) return @"三、定时返回（仅二级视频页）";
     if (section == 3) return @"四、关闭弹窗与悬浮球";
-    return @"五、当场验收与运行日志";
+    if (section == 4) return @"五、无缝启动与分页面弹窗";
+    return @"六、当场验收与运行日志";
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) return @"App 启动默认自动开启（红球「开」），全部参数自动记住；在登录/验证码/提现等敏感页会自动静默暂停，点红球可随时变绿「停」。";
-    if (section == 1) return @"进入小说阅读页自动切到本模式（无需手切，不触发视频定时返回）；兼容左右平移、仿真与上下滚屏，手势严格锁在正文带（16%–66%），绝不点底部广告栏。";
-    if (section == 2) return @"只在二级/多层视频页逐层连续返回，直到回到带底栏根页为止（已在底栏根页或小说页时跳过）；退回首页停 2–4 秒后自动点回「视频」，返回期间自动暂停滑动。";
-    if (section == 3) return @"自动处理启动签到弹窗（只点 × 绝不点立即签到）、已登录态冷启错峰自动进「视频」（未登录新号上号期间绝不乱点）、8 类广告停留 1–5 秒关或滑走、连续奖励「立即领取」、已解锁章节与小说充值/买断弹窗；严格避开高危按钮。长按左侧「开/停」球可直接打开本页。";
+    if (section == 0) return @"默认固定为「刷视频」模式（不再自动混猜），App 启动自动开启（红球「开」）；在登录/验证码/提现等敏感页静默暂停，点红球可随时变绿「停」。";
+    if (section == 1) return @"顶部切到「看小说」后只跑小说翻页（不触发视频滑动与返回）；进入书籍封面/简介页会自动收起菜单并左滑进正文，正文手势锁在 16%–66% 绝不点底部广告。";
+    if (section == 2) return @"只在二级/多层视频页逐层连续返回直到回到带底栏根页为止；退回首页停 2–4 秒后自动点回「视频」，返回期间自动暂停滑动。";
+    if (section == 3) return @"通过百度 7.30.0 原生广告组件类 + 右侧「查看」/整屏「广告」标一刀通杀全部视频流广告，停留满 8–15 秒（可调）后自动避开广告按钮滑走。长按左侧「开/停」球可直达本页。";
+    if (section == 4) return @"按页面独立开关且全部走拟人随机错峰触控：始页「选择兴趣」1–3s 只点右上角跳过；首页「累计获得」只点×、「想发送通知」只点不允许（1–5s）；未登录上号绝不乱点视频；视频页签到红卡 1–3s 只点右上角×（绝不点领取今日奖励）。";
     return nil;
 }
 
@@ -1147,9 +1154,20 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     if (indexPath.section == 0) {
-        if (indexPath.row == 0) return [self bdsSwitchCellWithTitle:@"自动上下滑" on:self.moveOn tag:10];
-        if (indexPath.row == 1) return [self bdsRangeCellWithTitle:@"上滑间隔" lo:self.swipeMin hi:self.swipeMax loTag:1 hiTag:2];
-        if (indexPath.row == 2) return [self bdsSwitchCellWithTitle:@"偶发回滑（看上一条）" on:self.downOn tag:11];
+        if (indexPath.row == 0) {
+            UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            cell.textLabel.text = @"运行模式";
+            cell.textLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+            UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[@"刷视频", @"看小说"]];
+            seg.selectedSegmentIndex = (self.workMode == 1) ? 1 : 0;
+            [seg addTarget:self action:@selector(workModeChanged:) forControlEvents:UIControlEventValueChanged];
+            cell.accessoryView = seg;
+            return cell;
+        }
+        if (indexPath.row == 1) return [self bdsSwitchCellWithTitle:@"视频自动上下滑" on:self.moveOn tag:10];
+        if (indexPath.row == 2) return [self bdsRangeCellWithTitle:@"上滑间隔" lo:self.swipeMin hi:self.swipeMax loTag:1 hiTag:2];
+        if (indexPath.row == 3) return [self bdsSwitchCellWithTitle:@"偶发回滑（看上一条）" on:self.downOn tag:11];
         UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         cell.textLabel.text = @"回滑概率";
@@ -1161,7 +1179,6 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
         return cell;
     }
     if (indexPath.section == 1) {
-        if (indexPath.row == 0) return [self bdsSwitchCellWithTitle:@"小说自动翻页" on:self.novelOn tag:15];
         return [self bdsRangeCellWithTitle:@"翻页间隔" lo:self.novelMin hi:self.novelMax loTag:5 hiTag:6];
     }
     if (indexPath.section == 2) {
@@ -1169,13 +1186,19 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
         return [self bdsRangeCellWithTitle:@"返回间隔" lo:self.backMin hi:self.backMax loTag:3 hiTag:4];
     }
     if (indexPath.section == 3) {
-        if (indexPath.row == 0) return [self bdsSwitchCellWithTitle:@"自动关闭弹窗" on:self.popupOn tag:13];
-        if (indexPath.row == 1) return [self bdsSwitchCellWithTitle:@"启动自动关签到弹窗" on:self.startupSignCloseOn tag:16];
-        if (indexPath.row == 2) return [self bdsSwitchCellWithTitle:@"已登录自动进视频" on:self.startupAutoVideoOn tag:17];
-        if (indexPath.row == 3) return [self bdsRangeCellWithTitle:@"广告停留" lo:self.adStayMin hi:self.adStayMax loTag:7 hiTag:8];
+        if (indexPath.row == 0) return [self bdsSwitchCellWithTitle:@"自动关闭弹窗（总开关）" on:self.popupOn tag:13];
+        if (indexPath.row == 1) return [self bdsSwitchCellWithTitle:@"跳过视频流广告（原生识别）" on:self.adSkipOn tag:18];
+        if (indexPath.row == 2) return [self bdsRangeCellWithTitle:@"广告停留" lo:self.adStayMin hi:self.adStayMax loTag:7 hiTag:8];
         return [self bdsSwitchCellWithTitle:@"显示左侧固定「开/停」球" on:self.dockOn tag:14];
     }
-    // Section 4：验收与日志
+    if (indexPath.section == 4) {
+        if (indexPath.row == 0) return [self bdsSwitchCellWithTitle:@"始页弹窗（选择兴趣→跳过）" on:self.popupSplashOn tag:19];
+        if (indexPath.row == 1) return [self bdsSwitchCellWithTitle:@"首页弹窗（累计获得×/通知不允许）" on:self.popupHomeOn tag:20];
+        if (indexPath.row == 2) return [self bdsSwitchCellWithTitle:@"已登录自动进「视频」" on:self.startupAutoVideoOn tag:17];
+        if (indexPath.row == 3) return [self bdsSwitchCellWithTitle:@"视频页弹窗（签到红卡×/连续奖励）" on:self.popupVideoOn tag:21];
+        return [self bdsSwitchCellWithTitle:@"小说页弹窗（充值/买断/已解锁）" on:self.popupNovelOn tag:22];
+    }
+    // Section 5：验收与日志
     if (indexPath.row == 0) {
         UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
@@ -1254,18 +1277,18 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.section == 4 && indexPath.row == 2) {
+    if (indexPath.section == 5 && indexPath.row == 2) {
         UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"运行日志"
                                                                        message:nil
                                                                 preferredStyle:UIAlertControllerStyleActionSheet];
         [sheet addAction:[UIAlertAction actionWithTitle:@"刷新状态与日志" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
             (void)a;
-            [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:4] withRowAnimation:UITableViewRowAnimationNone];
+            [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:5] withRowAnimation:UITableViewRowAnimationNone];
         }]];
         [sheet addAction:[UIAlertAction actionWithTitle:@"清空日志与计数" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
             (void)a;
             if (self.clearLogs) self.clearLogs();
-            [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:4] withRowAnimation:UITableViewRowAnimationNone];
+            [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:5] withRowAnimation:UITableViewRowAnimationNone];
         }]];
         [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
         if (sheet.popoverPresentationController) {
@@ -1283,10 +1306,19 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
     else if (sw.tag == 12) { self.backOn  = sw.on; chg = @{@"autoSwipeBackOn": @(sw.on)}; }
     else if (sw.tag == 13) { self.popupOn = sw.on; chg = @{@"autoSwipePopupOn": @(sw.on)}; }
     else if (sw.tag == 14) { self.dockOn  = sw.on; chg = @{@"autoSwipeDockOn": @(sw.on)}; }
-    else if (sw.tag == 15) { self.novelOn = sw.on; chg = @{@"autoSwipeNovelOn": @(sw.on)}; }
-    else if (sw.tag == 16) { self.startupSignCloseOn = sw.on; chg = @{@"autoSwipeStartupSignClose": @(sw.on)}; }
     else if (sw.tag == 17) { self.startupAutoVideoOn = sw.on; chg = @{@"autoSwipeStartupAutoVideo": @(sw.on)}; }
+    else if (sw.tag == 18) { self.adSkipOn      = sw.on; chg = @{@"autoSwipeAdSkipOn": @(sw.on)}; }
+    else if (sw.tag == 19) { self.popupSplashOn = sw.on; chg = @{@"autoSwipePopupSplashOn": @(sw.on)}; }
+    else if (sw.tag == 20) { self.popupHomeOn   = sw.on; chg = @{@"autoSwipePopupHomeOn": @(sw.on)}; }
+    else if (sw.tag == 21) { self.popupVideoOn  = sw.on; chg = @{@"autoSwipePopupVideoOn": @(sw.on)}; }
+    else if (sw.tag == 22) { self.popupNovelOn  = sw.on; chg = @{@"autoSwipePopupNovelOn": @(sw.on)}; }
     if (chg && self.saveConfig) self.saveConfig(chg);
+}
+
+- (void)workModeChanged:(UISegmentedControl *)seg {
+    self.workMode = (seg.selectedSegmentIndex == 1) ? 1 : 0;
+    if (self.saveConfig) self.saveConfig(@{@"autoSwipeWorkMode": @(self.workMode)});
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:5] withRowAnimation:UITableViewRowAnimationNone];
 }
 
 - (void)downPctChanged:(UISegmentedControl *)seg {
@@ -1330,8 +1362,8 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
     else if (field.tag == 4) { key = @"autoSwipeBackMaxSec";  slot = &_backMax;  other = self.backMin;  minBound = 10; maxBound = 7200; isMin = NO; }
     else if (field.tag == 5) { key = @"autoSwipeNovelMinSec";  slot = &_novelMin;  other = self.novelMax;  minBound = 2;  maxBound = 3600; }
     else if (field.tag == 6) { key = @"autoSwipeNovelMaxSec";  slot = &_novelMax;  other = self.novelMin;  minBound = 2;  maxBound = 3600; isMin = NO; }
-    else if (field.tag == 7) { key = @"autoSwipeAdStayMinSecV2"; slot = &_adStayMin; other = self.adStayMax; minBound = 1;  maxBound = 120; }
-    else if (field.tag == 8) { key = @"autoSwipeAdStayMaxSecV2"; slot = &_adStayMax; other = self.adStayMin; minBound = 1;  maxBound = 120;  isMin = NO; }
+    else if (field.tag == 7) { key = @"autoSwipeAdStayMinSecV3"; slot = &_adStayMin; other = self.adStayMax; minBound = 1;  maxBound = 120; }
+    else if (field.tag == 8) { key = @"autoSwipeAdStayMaxSecV3"; slot = &_adStayMax; other = self.adStayMin; minBound = 1;  maxBound = 120;  isMin = NO; }
     if (!key || !slot) return;
     BOOL ok = (n >= minBound && n <= maxBound && ((isMin && n < other) || (!isMin && n > other)));
     if (!ok) {
