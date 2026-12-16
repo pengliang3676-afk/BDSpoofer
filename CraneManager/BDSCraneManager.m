@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.16.13：系统后台要用 root 登记。管理器自己调 launchctl 会被拒绝，定时页把拒绝原因写出来。
 //  12.16.12：后台程序跟管理器放在同一目录。RootHide 上 /var/jb 从管理器里看不见，不能只找那一条。
 //  12.16.11：系统后台不再被卸掉。定时页写出「系统后台在跑」才表示息屏和退到桌面也会打开。
 //  12.16.10：定时后台改由系统拉起。管理器退到后台或锁屏后仍会点亮屏幕并打开极速。
@@ -787,7 +788,7 @@ static void BDSStartLaunchTicker(void);
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.16.12";
+    self.title = @"卍解 12.16.13";
     BDSStartLaunchTicker();
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -1307,6 +1308,8 @@ static void BDSWriteLaunchJob(NSString *plistPath, NSString *bin) {
     [job writeToFile:plistPath atomically:YES];
 }
 
+static int BDSSpawnCaptured(const char *path, char *const argv[], BOOL asRoot, NSString **output);
+
 static void BDSEnsureLaunchDaemon(void) {
     NSMutableArray<NSString *> *bins = [NSMutableArray array];
     NSMutableArray<NSString *> *launchers = [NSMutableArray array];
@@ -1339,42 +1342,64 @@ static void BDSEnsureLaunchDaemon(void) {
         return;
     }
     const char *launch = launcher.fileSystemRepresentation;
-    const char *agentPath = agent.fileSystemRepresentation;
     const char *jobPath = job.fileSystemRepresentation;
-    char *dropGui[] = {(char *)launch, "bootout", "gui/501", (char *)agentPath, NULL};
-    char *dropUser[] = {(char *)launch, "bootout", "user/501", (char *)agentPath, NULL};
-    BDSSpawnSimple(launch, dropGui);
-    BDSSpawnSimple(launch, dropUser);
+    NSString *note = nil;
+    char *drop[] = {(char *)launch, "bootout", "system/com.codex.bdspoofer.launch", NULL};
+    BDSSpawnCaptured(launch, drop, YES, &note);
     char *enable[] = {(char *)launch, "enable", "system/com.codex.bdspoofer.launch", NULL};
-    BDSSpawnSimple(launch, enable);
+    BDSSpawnCaptured(launch, enable, YES, &note);
+    char *bootJob[] = {(char *)launch, "bootstrap", "system", (char *)jobPath, NULL};
+    int started = BDSSpawnCaptured(launch, bootJob, YES, &note);
     char *kick[] = {(char *)launch, "kickstart", "-k", "system/com.codex.bdspoofer.launch", NULL};
-    int started = BDSSpawnSimple(launch, kick);
+    int kicked = BDSSpawnCaptured(launch, kick, YES, &note);
+    if (kicked == 0) started = 0;
     if (started != 0) {
-        for (NSString *plist in plists) {
-            if (access(plist.fileSystemRepresentation, R_OK) != 0) continue;
-            char *boot[] = {(char *)launch, "bootstrap", "system", (char *)plist.fileSystemRepresentation, NULL};
-            if (BDSSpawnSimple(launch, boot) == 0) started = 0;
-        }
-        if (started != 0) {
-            char *bootJob[] = {(char *)launch, "bootstrap", "system", (char *)jobPath, NULL};
-            if (BDSSpawnSimple(launch, bootJob) == 0) started = 0;
-        }
-        if (BDSSpawnSimple(launch, kick) == 0) started = 0;
+        NSString *reason = note.length ? note : [NSString stringWithFormat:@"launchctl %d", started];
+        BDSWriteLaunchState(@{@"startDetail": [NSString stringWithFormat:@"系统后台没接上\n%@", reason]});
+        return;
     }
-    if (started != 0) {
-        char *bootGui[] = {(char *)launch, "bootstrap", "gui/501", (char *)agentPath, NULL};
-        char *bootUser[] = {(char *)launch, "bootstrap", "user/501", (char *)agentPath, NULL};
-        int gui = BDSSpawnSimple(launch, bootGui);
-        int user = BDSSpawnSimple(launch, bootUser);
-        char *kickGui[] = {(char *)launch, "kickstart", "-k", "gui/501/com.codex.bdspoofer.launch", NULL};
-        char *kickUser[] = {(char *)launch, "kickstart", "-k", "user/501/com.codex.bdspoofer.launch", NULL};
-        if (BDSSpawnSimple(launch, kickGui) == 0 || BDSSpawnSimple(launch, kickUser) == 0) started = 0;
-        if (started != 0) {
-            BDSWriteLaunchState(@{@"startDetail": [NSString stringWithFormat:@"系统后台没接上\n%@\nlaunchctl %d / %d / %d", bin, started, gui, user]});
-            return;
+    BDSWriteLaunchState(@{@"startDetail": @"已交给系统后台"});
+}
+
+static int BDSSpawnCaptured(const char *path, char *const argv[], BOOL asRoot, NSString **output) {
+    int pipefd[2] = {-1, -1};
+    if (pipe(pipefd) != 0) return -1;
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, pipefd[1], STDOUT_FILENO);
+    posix_spawn_file_actions_adddup2(&actions, pipefd[1], STDERR_FILENO);
+    posix_spawn_file_actions_addclose(&actions, pipefd[0]);
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+    if (asRoot) {
+        int (*setPersona)(void *, uid_t, uint32_t) = (int (*)(void *, uid_t, uint32_t))dlsym(RTLD_DEFAULT, "posix_spawnattr_set_persona_np");
+        int (*setUid)(void *, uid_t) = (int (*)(void *, uid_t))dlsym(RTLD_DEFAULT, "posix_spawnattr_set_persona_uid_np");
+        int (*setGid)(void *, uid_t) = (int (*)(void *, uid_t))dlsym(RTLD_DEFAULT, "posix_spawnattr_set_persona_gid_np");
+        BOOL personaReady = setPersona && setUid && setGid &&
+            setPersona(&attr, 99, 1) == 0 && setUid(&attr, 0) == 0 && setGid(&attr, 0) == 0;
+        if (!personaReady) {
+            posix_spawnattr_destroy(&attr);
+            posix_spawnattr_init(&attr);
         }
     }
-    BDSWriteLaunchState(@{@"startDetail": [NSString stringWithFormat:@"已交给系统后台\n%@", bin]});
+    pid_t pid = 0;
+    int rc = posix_spawn(&pid, path, &actions, &attr, argv, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    posix_spawnattr_destroy(&attr);
+    close(pipefd[1]);
+    NSMutableData *data = [NSMutableData data];
+    char buf[256];
+    ssize_t count = 0;
+    while ((count = read(pipefd[0], buf, sizeof(buf))) > 0) [data appendBytes:buf length:(NSUInteger)count];
+    close(pipefd[0]);
+    int status = 0;
+    if (rc == 0 && waitpid(pid, &status, 0) < 0) rc = -1;
+    NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
+    text = [[text stringByReplacingOccurrencesOfString:@"\n" withString:@" "] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (text.length > 160) text = [text substringToIndex:160];
+    if (output && text.length) *output = text;
+    if (rc != 0) return rc;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
 static void BDSLaunchTick(void) {
