@@ -2541,29 +2541,33 @@ static BOOL BDSASDismissEarnCard(UIView *label, UIWindow *host) {
     };
     scan(searchRoot, 0);
     UIControl *button = [best isKindOfClass:UIControl.class] ? (UIControl *)best : BDSASEarnCloseControl(card, host);
+    BOOL smallButton = button && button.bounds.size.width <= 80 && button.bounds.size.height <= 80;
     NSString *used = nil;
-    if (button && BDSASInvokeControlClose(button, &used)) {
+    if (smallButton && BDSASInvokeControlClose(button, &used)) {
         BDSASLog([NSString stringWithFormat:@"累计获得：已点右上角 × [%@ %@]", NSStringFromClass(button.class), used ?: @""]);
         return YES;
     }
-    UIView *tapTarget = best ?: button;
+    UIView *tapTarget = best ?: (smallButton ? button : nil);
     if (tapTarget && BDSASSafeSingleTap(tapTarget, host)) {
         CGRect b = [tapTarget convertRect:tapTarget.bounds toView:host];
         BDSASLog([NSString stringWithFormat:@"累计获得：已点右上角 × [%@ %.0fx%.0f]",
                   NSStringFromClass(tapTarget.class), b.size.width, b.size.height]);
         return YES;
     }
-    CGPoint corner = CGPointMake(CGRectGetMaxX(cBox) - 20, CGRectGetMinY(cBox) + 20);
+    // 用白卡自己的点坐标。SE2 屏是 375×667 点。投屏截图的像素不算。
+    CGPoint local = CGPointMake(CGRectGetMaxX(card.bounds) - 22.0, CGRectGetMinY(card.bounds) + 22.0);
+    CGPoint corner = [card convertPoint:local toView:host];
     UIView *hit = [host hitTest:corner withEvent:nil];
-    CGRect hBox = hit ? [hit convertRect:hit.bounds toView:host] : CGRectZero;
-    BOOL smallHit = hit && hBox.size.width <= 90 && hBox.size.height <= 90;
-    if (smallHit && BDSASTapWindowPoint(host, corner)) {
-        BDSASLog([NSString stringWithFormat:@"累计获得：已点右上角 × [%@ %.0fx%.0f]",
-                  NSStringFromClass(hit.class), hBox.size.width, hBox.size.height]);
+    if (BDSASTapWindowPoint(host, corner)) {
+        CGRect scr = host.bounds;
+        BDSASLog([NSString stringWithFormat:@"累计获得：已点右上角 ×，白卡 %.0fx%.0f，屏 %.0fx%.0f，碰到 [%@]",
+                  cBox.size.width, cBox.size.height, scr.size.width, scr.size.height,
+                  hit ? NSStringFromClass(hit.class) : @"无"]);
         return YES;
     }
-    BDSASLog([NSString stringWithFormat:@"累计获得：没点到右上角 ×，白卡 %.0fx%.0f，碰到 [%@]",
-              cBox.size.width, cBox.size.height, hit ? NSStringFromClass(hit.class) : @"无"]);
+    BDSASLog([NSString stringWithFormat:@"累计获得：没点到右上角 ×，白卡 %.0fx%.0f，屏 %.0fx%.0f，碰到 [%@]",
+              cBox.size.width, cBox.size.height, host.bounds.size.width, host.bounds.size.height,
+              hit ? NSStringFromClass(hit.class) : @"无"]);
     return NO;
 }
 
