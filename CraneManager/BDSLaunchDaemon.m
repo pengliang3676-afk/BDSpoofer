@@ -8,7 +8,7 @@
 #import <sys/wait.h>
 #import <unistd.h>
 
-// 12.16.13：由 root 登记到系统后台后再拉起。
+// 12.16.14：锁屏后按包名直接打开，不用网址，避免弹出「在百度中打开？」。
 // 12.16.12：程序路径跟管理器同一目录。锁被别的进程占着时写出原因，避免看起来像没启动。
 // 12.16.11：挂在系统后台，单独写 daemonHeartbeat。息屏时先点亮屏幕，再用手机用户打开。
 // 12.16.10：由系统后台拉起，管理器退到后台或锁屏后仍看时间。到点先点亮屏幕再打开。
@@ -96,47 +96,16 @@ static void BDSWakeScreen(void) {
 
 static BOOL BDSLaunchBaidu(NSString **errorOut) {
     BDSWakeScreen();
-    const char *url = "baiduboxlite://";
-    const char *tools[] = {"/var/jb/usr/bin/uiopen", "/usr/bin/uiopen", NULL};
-    const char *launchers[] = {"/var/jb/usr/bin/launchctl", "/var/jb/bin/launchctl", "/sbin/launchctl", "/bin/launchctl", NULL};
-    int lastStatus = -1;
-    BOOL foundTool = NO;
-    const char *uiopen = NULL;
-    for (int i = 0; tools[i]; i++) {
-        if (access(tools[i], X_OK) == 0) { uiopen = tools[i]; break; }
-    }
-    if (uiopen && geteuid() == 0) {
-        foundTool = YES;
-        for (int i = 0; launchers[i]; i++) {
-            if (access(launchers[i], X_OK) != 0) continue;
-            char *args[] = {(char *)launchers[i], "asuser", "501", (char *)uiopen, (char *)url, NULL};
-            lastStatus = BDSSpawn(launchers[i], args, NO);
-            if (lastStatus == 0) return YES;
-        }
-    }
-    for (int i = 0; tools[i]; i++) {
-        if (access(tools[i], X_OK) != 0) continue;
-        foundTool = YES;
-        char *urlArgs[] = {(char *)tools[i], (char *)url, NULL};
-        lastStatus = BDSSpawn(tools[i], urlArgs, YES);
-        if (lastStatus == 0) return YES;
+    void *springboard = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_NOW);
+    if (springboard) {
+        int (*launch)(CFStringRef, Boolean) = dlsym(springboard, "SBSLaunchApplicationWithIdentifier");
+        if (launch && launch((__bridge CFStringRef)BDSLaunchBundleID, false) == 0) return YES;
     }
     dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_NOW);
     Class cls = NSClassFromString(@"LSApplicationWorkspace");
     id workspace = (cls && [cls respondsToSelector:@selector(defaultWorkspace)]) ? [cls performSelector:@selector(defaultWorkspace)] : nil;
     if (BDSCallWorkspaceBool(workspace, @selector(openApplicationWithBundleID:), BDSLaunchBundleID)) return YES;
-    NSURL *openURL = [NSURL URLWithString:@"baiduboxlite://"];
-    if (openURL && BDSCallWorkspaceBool(workspace, @selector(openURL:), openURL)) return YES;
-    void *handle = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_NOW);
-    if (handle) {
-        int (*launch)(CFStringRef, Boolean) = dlsym(handle, "SBSLaunchApplicationWithIdentifier");
-        if (launch && launch((__bridge CFStringRef)BDSLaunchBundleID, false) == 0) return YES;
-    }
-    if (errorOut) {
-        *errorOut = foundTool
-            ? [NSString stringWithFormat:@"没打开，退出码 %d", lastStatus]
-            : @"没打开，手机上没有 uiopen";
-    }
+    if (errorOut) *errorOut = @"没打开，直接打开没被系统收下";
     return NO;
 }
 

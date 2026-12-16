@@ -750,6 +750,26 @@ static BOOL BDSASSafeSingleTap(UIView *target, UIWindow *host) {
     return NO;
 }
 
+static BOOL BDSASTapWindowPoint(UIWindow *host, CGPoint pt) {
+    if (!host) return NO;
+    UIView *hit = [host hitTest:pt withEvent:nil];
+    if (!hit || hit.window != host) return NO;
+    UITouch *touch = [UITouch new];
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (!BDSASSendTouch(touch, hit, pt, 0, now, YES)) return NO;
+    double moveDelay = 0.022 + (double)arc4random_uniform(34) / 1000.0;
+    double endDelay = moveDelay + 0.026 + (double)arc4random_uniform(36) / 1000.0;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(moveDelay * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        BDSASSendTouch(touch, hit, pt, 1, NSProcessInfo.processInfo.systemUptime, NO);
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(endDelay * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        BDSASSendTouch(touch, hit, pt, 3, NSProcessInfo.processInfo.systemUptime, NO);
+    });
+    return YES;
+}
+
 static NSIndexPath *BDSASCurrentIndexPath(UICollectionView *col) {
     NSArray<NSIndexPath *> *vis = col.indexPathsForVisibleItems;
     if (!vis.count) return nil;
@@ -2405,14 +2425,17 @@ static BOOL BDSASTryCloseHomePopups(BDSASScreenScan *scan, NSTimeInterval now) {
     }
 
     UIView *card = BDSASResolveCardContainerFromLabel(scan.homeEarnCardLabel, scan.homeEarnCardWin);
-    UIView *closeBtn = BDSASFindCardTopRightClose(card, scan.homeEarnCardWin, NO);
-    if (closeBtn && BDSASSafeSingleTap(closeBtn, scan.homeEarnCardWin)) {
-        g_bdsASStatPopupSign++;
-        g_bdsASHomePopupDue = 0;
-        g_bdsASHomePopupNoted = NO;
-        BDSASLog(@"首页弹窗：已点右上角 × 关闭「累计获得」弹窗");
-        return YES;
+    UIWindow *host = scan.homeEarnCardWin;
+    if (card && host) {
+        CGRect box = [card convertRect:card.bounds toView:host];
+        CGPoint corner = CGPointMake(CGRectGetMaxX(box) - 28.0, CGRectGetMinY(box) + 28.0);
+        if (BDSASTapWindowPoint(host, corner)) {
+            g_bdsASStatPopupSign++;
+            BDSASLog(@"首页弹窗：点白卡右上角关闭「累计获得」");
+        }
     }
+    UIView *closeBtn = BDSASFindCardTopRightClose(card, host, NO);
+    if (closeBtn) BDSASSafeSingleTap(closeBtn, host);
     return NO;
 }
 
