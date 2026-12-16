@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.17.05：到点由系统后台发 com.bds.wakeopen。亮屏、解锁、打开改到只注入 SpringBoard 的插件里。定时行分开写这四项。
 //  12.17.02：改回手机用户 uiopen 网址。锁屏会亮，并弹出「在百度中打开？」。
 //  12.17.01：先发 HOME 点亮屏幕，再按包名打开。
 //  12.16.16：打开请求改到手机用户里发。12.16.15 只挪了点亮函数，打开仍在 root。
@@ -793,7 +794,7 @@ static void BDSStartLaunchTicker(void);
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.17.04";
+    self.title = @"卍解 12.17.05";
     BDSStartLaunchTicker();
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -1414,7 +1415,12 @@ static void BDSLaunchTick(void) {
     if (!BDSPlanIsDue(config, &token)) return;
     int claim = BDSClaimLock();
     NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath];
-    if ([state[@"lastWindow"] isEqualToString:token]) {
+    if ([state[@"lastWindow"] isEqualToString:token] || [state[@"wakeTried"] isEqualToString:token]) {
+        if (claim >= 0) close(claim);
+        return;
+    }
+    NSDate *daemonBeat = [state[@"daemonHeartbeat"] isKindOfClass:NSDate.class] ? state[@"daemonHeartbeat"] : nil;
+    if (daemonBeat && [NSDate.date timeIntervalSinceDate:daemonBeat] < 30) {
         if (claim >= 0) close(claim);
         return;
     }
@@ -1481,6 +1487,13 @@ static void BDSStartLaunchTicker(void) {
     BOOL daemonAlive = daemonBeat && [NSDate.date timeIntervalSinceDate:daemonBeat] < 30;
     NSString *lastError = [state[@"lastError"] isKindOfClass:NSString.class] ? state[@"lastError"] : @"";
     NSString *startDetail = [state[@"startDetail"] isKindOfClass:NSString.class] ? state[@"startDetail"] : @"";
+    if (planned.length && [state[@"wakeTried"] isEqualToString:planned]) {
+        NSString *heard = [state[@"wakeHeardText"] isKindOfClass:NSString.class] ? state[@"wakeHeardText"] : @"否";
+        NSString *screen = [state[@"wakeScreenText"] isKindOfClass:NSString.class] ? state[@"wakeScreenText"] : @"还不知道";
+        NSString *unlocked = [state[@"wakeUnlockedText"] isKindOfClass:NSString.class] ? state[@"wakeUnlockedText"] : @"还不知道";
+        NSString *open = [state[@"wakeOpenText"] isKindOfClass:NSString.class] ? state[@"wakeOpenText"] : @"还没有结果";
+        return [range stringByAppendingFormat:@"\n插件收到通知：%@\n屏幕：%@\n解锁：%@\n打开极速：%@", heard, screen, unlocked, open];
+    }
     if (planned.length && [state[@"lastWindow"] isEqualToString:planned]) {
         return [range stringByAppendingString:@"\n这次已打开"];
     }
@@ -1527,7 +1540,7 @@ static void BDSStartLaunchTicker(void) {
         UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
         cell.textLabel.text = @"定时启动极速";
         cell.detailTextLabel.text = [self launchScheduleSummary];
-        cell.detailTextLabel.numberOfLines = 4;
+        cell.detailTextLabel.numberOfLines = 0;
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
@@ -2046,6 +2059,13 @@ static void BDSStartLaunchTicker(void) {
             if ([line isKindOfClass:NSString.class]) [text appendFormat:@"\n%@", line];
         }
     }
+    if (planned.length && [state[@"wakeTried"] isEqualToString:planned]) {
+        NSString *heard = [state[@"wakeHeardText"] isKindOfClass:NSString.class] ? state[@"wakeHeardText"] : @"否";
+        NSString *screen = [state[@"wakeScreenText"] isKindOfClass:NSString.class] ? state[@"wakeScreenText"] : @"还不知道";
+        NSString *unlocked = [state[@"wakeUnlockedText"] isKindOfClass:NSString.class] ? state[@"wakeUnlockedText"] : @"还不知道";
+        NSString *open = [state[@"wakeOpenText"] isKindOfClass:NSString.class] ? state[@"wakeOpenText"] : @"还没有结果";
+        [text appendFormat:@"\n\n插件收到通知：%@\n屏幕：%@\n解锁：%@\n打开极速：%@", heard, screen, unlocked, open];
+    }
     NSString *lastError = [state[@"lastError"] isKindOfClass:NSString.class] ? state[@"lastError"] : @"";
     if (lastError.length) [text appendFormat:@"\n\n%@", lastError];
     NSDate *daemonBeat = [state[@"daemonHeartbeat"] isKindOfClass:NSDate.class] ? state[@"daemonHeartbeat"] : nil;
@@ -2148,6 +2168,12 @@ static void BDSStartLaunchTicker(void) {
     NSMutableDictionary *state = [[NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath] mutableCopy] ?: [NSMutableDictionary dictionary];
     [state removeObjectForKey:@"lastWindow"];
     [state removeObjectForKey:@"lastError"];
+    [state removeObjectForKey:@"wakeTried"];
+    [state removeObjectForKey:@"wakePosted"];
+    [state removeObjectForKey:@"wakeHeardText"];
+    [state removeObjectForKey:@"wakeScreenText"];
+    [state removeObjectForKey:@"wakeUnlockedText"];
+    [state removeObjectForKey:@"wakeOpenText"];
     [state writeToFile:BDSLaunchStatePath atomically:YES];
     [self markScheduleSaved];
     [self refreshRecord];

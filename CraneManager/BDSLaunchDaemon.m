@@ -10,7 +10,9 @@
 #import <string.h>
 #import <limits.h>
 #import <mach-o/dyld.h>
+#import <notify.h>
 
+// 12.17.05：到点改为 notify_post("com.bds.wakeopen")，由只注入 SpringBoard 的插件点亮、解锁、打开。
 // 12.17.03：只有手机用户 uiopen 成功才算打开。按包名打开也会被系统收下，但不会点亮屏幕，还会挡住重试。
 // 12.17.02：改回手机用户执行 uiopen baiduboxlite://。这是锁屏会自己亮的那条命令，会带出「在百度中打开？」。
 // 12.16.16：打开请求本身改到手机用户里发。12.16.15 只挪了点亮函数，打开仍在 root，锁屏还是不执行。
@@ -110,50 +112,13 @@ static void BDSWakeScreen(void) {
     if (undim) undim();
 }
 
-static BOOL BDSLaunchBaidu(NSString **errorOut) {
-    BDSWakeScreen();
-    const char *url = "baiduboxlite://";
-    NSMutableArray<NSString *> *tools = [NSMutableArray arrayWithObjects:@"/var/jb/usr/bin/uiopen", @"/usr/bin/uiopen", nil];
-    NSMutableArray<NSString *> *launchers = [NSMutableArray arrayWithObjects:
-        @"/var/jb/usr/bin/launchctl", @"/var/jb/bin/launchctl", @"/sbin/launchctl", @"/bin/launchctl", nil];
-    NSString *selfPath = BDSSelfPath();
-    if (selfPath.length) {
-        NSString *root = selfPath.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent;
-        [tools addObject:[root stringByAppendingPathComponent:@"usr/bin/uiopen"]];
-        [launchers addObject:[root stringByAppendingPathComponent:@"usr/bin/launchctl"]];
-        [launchers addObject:[root stringByAppendingPathComponent:@"bin/launchctl"]];
+static BOOL BDSPostWake(NSString **errorOut) {
+    uint32_t rc = notify_post("com.bds.wakeopen");
+    if (rc != 0) {
+        if (errorOut) *errorOut = [NSString stringWithFormat:@"通知没发出，码 %u", rc];
+        return NO;
     }
-    int lastStatus = -1;
-    BOOL foundTool = NO;
-    NSString *uiopenPath = nil;
-    for (NSString *tool in tools) {
-        if (access(tool.fileSystemRepresentation, X_OK) == 0) { uiopenPath = tool; break; }
-    }
-    if (uiopenPath && geteuid() == 0) {
-        foundTool = YES;
-        for (NSString *launcher in launchers) {
-            if (access(launcher.fileSystemRepresentation, X_OK) != 0) continue;
-            char *args[] = {
-                (char *)launcher.fileSystemRepresentation, "asuser", "501",
-                (char *)uiopenPath.fileSystemRepresentation, (char *)url, NULL
-            };
-            lastStatus = BDSSpawn(launcher.fileSystemRepresentation, args, NO);
-            if (lastStatus == 0) return YES;
-        }
-    }
-    for (NSString *tool in tools) {
-        if (access(tool.fileSystemRepresentation, X_OK) != 0) continue;
-        foundTool = YES;
-        char *urlArgs[] = {(char *)tool.fileSystemRepresentation, (char *)url, NULL};
-        lastStatus = BDSSpawn(tool.fileSystemRepresentation, urlArgs, YES);
-        if (lastStatus == 0) return YES;
-    }
-    if (errorOut) {
-        *errorOut = foundTool
-            ? [NSString stringWithFormat:@"没亮，uiopen退出码 %d", lastStatus]
-            : @"没亮，手机上没有 uiopen";
-    }
-    return NO;
+    return YES;
 }
 
 static NSCalendar *BDSCalendar(void) {
@@ -246,15 +211,23 @@ int main(int argc, char *argv[]) {
                         int claim = open("/var/mobile/Library/Preferences/com.codex.bdspoofer.launch.claim", O_CREAT | O_RDWR, 0666);
                         if (claim >= 0) flock(claim, LOCK_EX);
                         NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath];
-                        if (![state[@"lastWindow"] isEqualToString:token]) {
+                        if (![state[@"wakeTried"] isEqualToString:token]) {
+                            BDSNoteState(@{
+                                @"wakeTried": token,
+                                @"wakePosted": NSDate.date,
+                                @"wakeHeardText": @"否",
+                                @"wakeScreenText": @"还不知道",
+                                @"wakeUnlockedText": @"还不知道",
+                                @"wakeOpenText": @"还没有结果",
+                                @"lastError": @"",
+                            });
                             NSString *error = nil;
-                            if (BDSLaunchBaidu(&error)) {
-                                NSMutableArray *log = [[state[@"launches"] isKindOfClass:NSArray.class] ? state[@"launches"] : @[] mutableCopy];
-                                [log insertObject:BDSClockText(NSDate.date) atIndex:0];
-                                if (log.count > 30) [log removeObjectsInRange:NSMakeRange(30, log.count - 30)];
-                                BDSNoteState(@{@"lastWindow": token, @"lastLaunch": NSDate.date, @"lastError": @"", @"launches": log});
-                            } else if (error.length) {
-                                BDSNoteState(@{@"lastError": error, @"lastAttempt": NSDate.date});
+                            if (!BDSPostWake(&error)) {
+                                BDSNoteState(@{
+                                    @"wakeTried": @"",
+                                    @"lastError": error.length ? error : @"通知没发出",
+                                    @"lastAttempt": NSDate.date,
+                                });
                             }
                         }
                         if (claim >= 0) close(claim);

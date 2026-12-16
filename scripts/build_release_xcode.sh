@@ -7,11 +7,11 @@ BDS_COMMON=(-isysroot "$BDS_SDK" -miphoneos-version-min=15.0 -fobjc-arc -fblocks
 BDS_FRAMEWORKS=(-framework Foundation -framework UIKit -framework CoreGraphics -framework AdSupport -framework CoreTelephony -framework Security -framework WebKit -framework SystemConfiguration -framework CoreLocation -framework Contacts -framework EventKit -framework Photos -framework AVFoundation -framework CoreMedia -framework QuartzCore -framework CoreMotion)
 mkdir -p build-ui1 dist-ui1
 for BDS_ARCH in arm64 arm64e; do
-    xcrun --sdk iphoneos clang -arch "$BDS_ARCH" "${BDS_COMMON[@]}" "${BDS_FRAMEWORKS[@]}" -Wl,-no_fixup_chains -dynamiclib -install_name @rpath/BDSpoofer_1.8.1_UI1.3_12.17.04.dylib BDSpoofer.m -o "build-ui1/BDSpoofer_$BDS_ARCH.dylib"
+    xcrun --sdk iphoneos clang -arch "$BDS_ARCH" "${BDS_COMMON[@]}" "${BDS_FRAMEWORKS[@]}" -Wl,-no_fixup_chains -dynamiclib -install_name @rpath/BDSpoofer_1.8.1_UI1.3_12.17.05.dylib BDSpoofer.m -o "build-ui1/BDSpoofer_$BDS_ARCH.dylib"
     xcrun --sdk iphoneos clang -arch "$BDS_ARCH" "${BDS_COMMON[@]}" -DBDS_MANAGER_BUILD=1 -Wl,-no_fixup_chains -framework Foundation -framework UIKit -framework CoreGraphics CraneManager/BDSCraneManager.m -o "build-ui1/BDSCraneManager_$BDS_ARCH"
 done
-lipo -create build-ui1/BDSpoofer_arm64.dylib build-ui1/BDSpoofer_arm64e.dylib -output dist-ui1/BDSpoofer_1.8.1_UI1.3_12.17.04.dylib
-codesign --force --sign - --timestamp=none dist-ui1/BDSpoofer_1.8.1_UI1.3_12.17.04.dylib
+lipo -create build-ui1/BDSpoofer_arm64.dylib build-ui1/BDSpoofer_arm64e.dylib -output dist-ui1/BDSpoofer_1.8.1_UI1.3_12.17.05.dylib
+codesign --force --sign - --timestamp=none dist-ui1/BDSpoofer_1.8.1_UI1.3_12.17.05.dylib
 BDS_APP=build-ui1/package/Applications/BDSCraneManager.app
 mkdir -p "$BDS_APP" build-ui1/package/Library/libSandy build-ui1/package/Library/LaunchDaemons build-ui1/package/usr/libexec build-ui1/package/DEBIAN build-ui1/deb
 xcrun --sdk iphoneos clang -arch arm64 "${BDS_COMMON[@]}" -Wl,-no_fixup_chains -framework Foundation CraneManager/BDSLaunchDaemon.m -o build-ui1/BDSLaunchDaemon
@@ -28,22 +28,22 @@ codesign --force --sign - --timestamp=none --entitlements CraneManager/BDSCraneM
 printf '2.0\n' > build-ui1/deb/debian-binary
 COPYFILE_DISABLE=1 tar -C build-ui1/package/DEBIAN -czf build-ui1/deb/control.tar.gz .
 COPYFILE_DISABLE=1 tar -C build-ui1/package --exclude='./DEBIAN' -czf build-ui1/deb/data.tar.gz .
-python3 scripts/make_deb_ar.py dist-ui1/BDSpooferCraneManager_1.0.3-ui1_12.17.04_RootHide.deb build-ui1/deb/debian-binary build-ui1/deb/control.tar.gz build-ui1/deb/data.tar.gz
-codesign --verify --strict dist-ui1/BDSpoofer_1.8.1_UI1.3_12.17.04.dylib
+python3 scripts/make_deb_ar.py dist-ui1/BDSpooferCraneManager_1.0.3-ui1_12.17.05_RootHide.deb build-ui1/deb/debian-binary build-ui1/deb/control.tar.gz build-ui1/deb/data.tar.gz
+codesign --verify --strict dist-ui1/BDSpoofer_1.8.1_UI1.3_12.17.05.dylib
 codesign --verify --strict "$BDS_APP"
-lipo -info dist-ui1/BDSpoofer_1.8.1_UI1.3_12.17.04.dylib
+lipo -info dist-ui1/BDSpoofer_1.8.1_UI1.3_12.17.05.dylib
 lipo -info "$BDS_APP/BDSCraneManager"
-otool -hv dist-ui1/BDSpoofer_1.8.1_UI1.3_12.17.04.dylib
-otool -L dist-ui1/BDSpoofer_1.8.1_UI1.3_12.17.04.dylib
-python3 -c 'import sys; b=open(sys.argv[1],"rb").read(); assert b.startswith(b"!<arch>\n") and b"debian-binary" in b and len(b)>10000, len(b)' dist-ui1/BDSpooferCraneManager_1.0.3-ui1_12.17.04_RootHide.deb
+otool -hv dist-ui1/BDSpoofer_1.8.1_UI1.3_12.17.05.dylib
+otool -L dist-ui1/BDSpoofer_1.8.1_UI1.3_12.17.05.dylib
+python3 -c 'import sys; b=open(sys.argv[1],"rb").read(); assert b.startswith(b"!<arch>\n") and b"debian-binary" in b and len(b)>10000, len(b)' dist-ui1/BDSpooferCraneManager_1.0.3-ui1_12.17.05_RootHide.deb
 tar -tzf build-ui1/deb/data.tar.gz
 cp RELEASE_UI1.md bdspoofer_config.plist dist-ui1/
-cp dist-ui1/BDSpoofer_1.8.1_UI1.3_12.17.04.dylib "dist-ui1/鍗愯В_1.8.1_UI1.3_12.17.04.dylib"
-cp dist-ui1/BDSpooferCraneManager_1.0.3-ui1_12.17.04_RootHide.deb "dist-ui1/鍗嶈В_1.0.2_UI1.3_10.17.09_RootHide.deb"
+cp dist-ui1/BDSpoofer_1.8.1_UI1.3_12.17.05.dylib "dist-ui1/鍗愯В_1.8.1_UI1.3_12.17.05.dylib"
+cp dist-ui1/BDSpooferCraneManager_1.0.3-ui1_12.17.05_RootHide.deb "dist-ui1/鍗嶈В_1.0.2_UI1.3_10.17.09_RootHide.deb"
 # 浜や粯鍛藉悕锛歁 = 鎻掍欢 dylib锛孹 = 绠＄悊鍣?deb锛岀増鏈彿閫掑
-cp dist-ui1/BDSpoofer_1.8.1_UI1.3_12.17.04.dylib "dist-ui1/M-12.17.04.dylib"
-cp dist-ui1/BDSpooferCraneManager_1.0.3-ui1_12.17.04_RootHide.deb "dist-ui1/X-12.17.04.deb"
-(cd dist-ui1 && shasum -a 256 M-12.17.04.dylib X-12.17.04.deb BDSpoofer_1.8.1_UI1.3_12.17.04.dylib BDSpooferCraneManager_1.0.3-ui1_12.17.04_RootHide.deb > SHA256SUMS.txt)
+cp dist-ui1/BDSpoofer_1.8.1_UI1.3_12.17.05.dylib "dist-ui1/M-12.17.05.dylib"
+cp dist-ui1/BDSpooferCraneManager_1.0.3-ui1_12.17.05_RootHide.deb "dist-ui1/X-12.17.05.deb"
+(cd dist-ui1 && shasum -a 256 M-12.17.05.dylib X-12.17.05.deb BDSpoofer_1.8.1_UI1.3_12.17.05.dylib BDSpooferCraneManager_1.0.3-ui1_12.17.05_RootHide.deb > SHA256SUMS.txt)
 
 # L2TP看门：只注入 SpringBoard，不进极速。
 GUARD_ROOT=build-ui1/l2tpguard
@@ -69,6 +69,29 @@ COPYFILE_DISABLE=1 tar -C "$GUARD_ROOT/DEBIAN" -czf build-ui1/guarddeb/control.t
 COPYFILE_DISABLE=1 tar -C "$GUARD_ROOT" --exclude='./DEBIAN' -czf build-ui1/guarddeb/data.tar.gz .
 python3 scripts/make_deb_ar.py dist-ui1/L2TPGuard_10.17.09_RootHide.deb build-ui1/guarddeb/debian-binary build-ui1/guarddeb/control.tar.gz build-ui1/guarddeb/data.tar.gz
 (cd dist-ui1 && shasum -a 256 L2TPGuard_10.17.09_RootHide.deb >> SHA256SUMS.txt)
+
+# 亮屏打开：只注入 SpringBoard。安装后 postinst 会重启 SpringBoard。
+WAKE_ROOT=build-ui1/wakeopen
+rm -rf "$WAKE_ROOT"
+mkdir -p "$WAKE_ROOT/var/jb/Library/MobileSubstrate/DynamicLibraries" \
+         "$WAKE_ROOT/DEBIAN" build-ui1/wakedeb
+for BDS_ARCH in arm64 arm64e; do
+    xcrun --sdk iphoneos clang -arch "$BDS_ARCH" "${BDS_COMMON[@]}" \
+        -framework Foundation -framework UIKit \
+        -dynamiclib -install_name @rpath/WakeOpen.dylib \
+        WakeOpen/WakeOpen.m -o "build-ui1/WakeOpen_$BDS_ARCH.dylib"
+done
+lipo -create build-ui1/WakeOpen_arm64.dylib build-ui1/WakeOpen_arm64e.dylib \
+    -output "$WAKE_ROOT/var/jb/Library/MobileSubstrate/DynamicLibraries/WakeOpen.dylib"
+cp WakeOpen/WakeOpen.plist "$WAKE_ROOT/var/jb/Library/MobileSubstrate/DynamicLibraries/WakeOpen.plist"
+cp WakeOpen/control WakeOpen/postinst "$WAKE_ROOT/DEBIAN/"
+chmod 0755 "$WAKE_ROOT/DEBIAN/postinst"
+codesign --force --sign - --timestamp=none "$WAKE_ROOT/var/jb/Library/MobileSubstrate/DynamicLibraries/WakeOpen.dylib"
+printf '2.0\n' > build-ui1/wakedeb/debian-binary
+COPYFILE_DISABLE=1 tar -C "$WAKE_ROOT/DEBIAN" -czf build-ui1/wakedeb/control.tar.gz .
+COPYFILE_DISABLE=1 tar -C "$WAKE_ROOT" --exclude='./DEBIAN' -czf build-ui1/wakedeb/data.tar.gz .
+python3 scripts/make_deb_ar.py dist-ui1/BDSWakeOpen_12.17.05_RootHide.deb build-ui1/wakedeb/debian-binary build-ui1/wakedeb/control.tar.gz build-ui1/wakedeb/data.tar.gz
+(cd dist-ui1 && shasum -a 256 BDSWakeOpen_12.17.05_RootHide.deb >> SHA256SUMS.txt)
 
 # AppData 置顶：只注入 SpringBoard，把长按菜单里的 AppData 放回第一项。
 TOP_ROOT=build-ui1/appdatatop
