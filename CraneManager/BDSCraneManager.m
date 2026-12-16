@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.17.08：确认解锁后再等 2 秒才打开。
 //  12.17.07：亮屏后等 2 秒再解锁，解开后再等 1 秒才打开，避免亮得太快卡住。
 //  12.17.06：定时行改写系统版本、解锁前后的 isUILocked、有没有打开极速。没解锁就不打开。
 //  12.17.05：到点由系统后台发 com.bds.wakeopen。亮屏、解锁、打开改到只注入 SpringBoard 的插件里。定时行分开写这四项。
@@ -796,7 +797,7 @@ static void BDSStartLaunchTicker(void);
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.17.07";
+    self.title = @"卍解 12.17.08";
     BDSStartLaunchTicker();
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
