@@ -12,6 +12,7 @@
 #import <mach-o/dyld.h>
 #import <notify.h>
 
+// 12.17.06：到点仍只发一次通知。状态改成系统版本、解锁前后的 isUILocked、有没有打开。
 // 12.17.05：到点改为 notify_post("com.bds.wakeopen")，由只注入 SpringBoard 的插件点亮、解锁、打开。
 // 12.17.03：只有手机用户 uiopen 成功才算打开。按包名打开也会被系统收下，但不会点亮屏幕，还会挡住重试。
 // 12.17.02：改回手机用户执行 uiopen baiduboxlite://。这是锁屏会自己亮的那条命令，会带出「在百度中打开？」。
@@ -215,9 +216,9 @@ int main(int argc, char *argv[]) {
                             BDSNoteState(@{
                                 @"wakeTried": token,
                                 @"wakePosted": NSDate.date,
-                                @"wakeHeardText": @"否",
-                                @"wakeScreenText": @"还不知道",
-                                @"wakeUnlockedText": @"还不知道",
+                                @"wakeSystemText": @"还不知道",
+                                @"wakeLockedBeforeText": @"还不知道",
+                                @"wakeLockedAfterText": @"还不知道",
                                 @"wakeOpenText": @"还没有结果",
                                 @"lastError": @"",
                             });

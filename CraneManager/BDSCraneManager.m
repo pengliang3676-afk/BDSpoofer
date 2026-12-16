@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.17.06：定时行改写系统版本、解锁前后的 isUILocked、有没有打开极速。没解锁就不打开。
 //  12.17.05：到点由系统后台发 com.bds.wakeopen。亮屏、解锁、打开改到只注入 SpringBoard 的插件里。定时行分开写这四项。
 //  12.17.02：改回手机用户 uiopen 网址。锁屏会亮，并弹出「在百度中打开？」。
 //  12.17.01：先发 HOME 点亮屏幕，再按包名打开。
@@ -794,7 +795,7 @@ static void BDSStartLaunchTicker(void);
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.17.05";
+    self.title = @"卍解 12.17.06";
     BDSStartLaunchTicker();
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -1488,11 +1489,11 @@ static void BDSStartLaunchTicker(void) {
     NSString *lastError = [state[@"lastError"] isKindOfClass:NSString.class] ? state[@"lastError"] : @"";
     NSString *startDetail = [state[@"startDetail"] isKindOfClass:NSString.class] ? state[@"startDetail"] : @"";
     if (planned.length && [state[@"wakeTried"] isEqualToString:planned]) {
-        NSString *heard = [state[@"wakeHeardText"] isKindOfClass:NSString.class] ? state[@"wakeHeardText"] : @"否";
-        NSString *screen = [state[@"wakeScreenText"] isKindOfClass:NSString.class] ? state[@"wakeScreenText"] : @"还不知道";
-        NSString *unlocked = [state[@"wakeUnlockedText"] isKindOfClass:NSString.class] ? state[@"wakeUnlockedText"] : @"还不知道";
+        NSString *system = [state[@"wakeSystemText"] isKindOfClass:NSString.class] ? state[@"wakeSystemText"] : @"还不知道";
+        NSString *before = [state[@"wakeLockedBeforeText"] isKindOfClass:NSString.class] ? state[@"wakeLockedBeforeText"] : @"还不知道";
+        NSString *after = [state[@"wakeLockedAfterText"] isKindOfClass:NSString.class] ? state[@"wakeLockedAfterText"] : @"还不知道";
         NSString *open = [state[@"wakeOpenText"] isKindOfClass:NSString.class] ? state[@"wakeOpenText"] : @"还没有结果";
-        return [range stringByAppendingFormat:@"\n插件收到通知：%@\n屏幕：%@\n解锁：%@\n打开极速：%@", heard, screen, unlocked, open];
+        return [range stringByAppendingFormat:@"\n系统版本：%@\n解锁前 isUILocked：%@\n解锁后 isUILocked：%@\n打开极速：%@", system, before, after, open];
     }
     if (planned.length && [state[@"lastWindow"] isEqualToString:planned]) {
         return [range stringByAppendingString:@"\n这次已打开"];
@@ -2060,11 +2061,11 @@ static void BDSStartLaunchTicker(void) {
         }
     }
     if (planned.length && [state[@"wakeTried"] isEqualToString:planned]) {
-        NSString *heard = [state[@"wakeHeardText"] isKindOfClass:NSString.class] ? state[@"wakeHeardText"] : @"否";
-        NSString *screen = [state[@"wakeScreenText"] isKindOfClass:NSString.class] ? state[@"wakeScreenText"] : @"还不知道";
-        NSString *unlocked = [state[@"wakeUnlockedText"] isKindOfClass:NSString.class] ? state[@"wakeUnlockedText"] : @"还不知道";
+        NSString *system = [state[@"wakeSystemText"] isKindOfClass:NSString.class] ? state[@"wakeSystemText"] : @"还不知道";
+        NSString *before = [state[@"wakeLockedBeforeText"] isKindOfClass:NSString.class] ? state[@"wakeLockedBeforeText"] : @"还不知道";
+        NSString *after = [state[@"wakeLockedAfterText"] isKindOfClass:NSString.class] ? state[@"wakeLockedAfterText"] : @"还不知道";
         NSString *open = [state[@"wakeOpenText"] isKindOfClass:NSString.class] ? state[@"wakeOpenText"] : @"还没有结果";
-        [text appendFormat:@"\n\n插件收到通知：%@\n屏幕：%@\n解锁：%@\n打开极速：%@", heard, screen, unlocked, open];
+        [text appendFormat:@"\n\n系统版本：%@\n解锁前 isUILocked：%@\n解锁后 isUILocked：%@\n打开极速：%@", system, before, after, open];
     }
     NSString *lastError = [state[@"lastError"] isKindOfClass:NSString.class] ? state[@"lastError"] : @"";
     if (lastError.length) [text appendFormat:@"\n\n%@", lastError];
@@ -2173,6 +2174,9 @@ static void BDSStartLaunchTicker(void) {
     [state removeObjectForKey:@"wakeHeardText"];
     [state removeObjectForKey:@"wakeScreenText"];
     [state removeObjectForKey:@"wakeUnlockedText"];
+    [state removeObjectForKey:@"wakeSystemText"];
+    [state removeObjectForKey:@"wakeLockedBeforeText"];
+    [state removeObjectForKey:@"wakeLockedAfterText"];
     [state removeObjectForKey:@"wakeOpenText"];
     [state writeToFile:BDSLaunchStatePath atomically:YES];
     [self markScheduleSaved];
