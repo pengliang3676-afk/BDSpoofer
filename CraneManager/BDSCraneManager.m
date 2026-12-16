@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.17.01：先发 HOME 点亮屏幕，再按包名打开。
 //  12.16.16：打开请求改到手机用户里发。12.16.15 只挪了点亮函数，打开仍在 root。
 //  12.16.15：锁屏点亮改到手机用户里做。root 里点亮，这台手机锁屏时不认。
 //  12.16.03：锁屏到点按包名直接打开极速，不再走会弹出「在百度中打开？」的网址。
@@ -791,7 +792,7 @@ static void BDSStartLaunchTicker(void);
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.16.16";
+    self.title = @"卍解 12.17.01";
     BDSStartLaunchTicker();
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
