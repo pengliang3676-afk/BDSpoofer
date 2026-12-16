@@ -10,9 +10,8 @@
 #import <string.h>
 #import <limits.h>
 #import <mach-o/dyld.h>
-#import <mach/mach_time.h>
 
-// 12.17.01：先单独发 HOME 点亮屏幕，再按包名打开。两步分开。
+// 12.17.02：改回手机用户执行 uiopen baiduboxlite://。这是锁屏会自己亮的那条命令，会带出「在百度中打开？」。
 // 12.16.16：打开请求本身改到手机用户里发。12.16.15 只挪了点亮函数，打开仍在 root，锁屏还是不执行。
 // 12.16.15：点亮屏幕改到手机用户里做。root 里点亮，锁屏时这台手机不认。
 // 12.16.03：锁屏后按包名直接打开，不用网址，避免弹出「在百度中打开？」。
@@ -110,90 +109,59 @@ static void BDSWakeScreen(void) {
     if (undim) undim();
 }
 
-static void BDSSendHomeButton(void) {
+static BOOL BDSLaunchBaidu(NSString **errorOut) {
     BDSWakeScreen();
-    void *iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW);
-    if (!iokit) return;
-    typedef void *EventRef;
-    typedef void *ClientRef;
-    EventRef (*createKey)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, Boolean, uint32_t) =
-        dlsym(iokit, "IOHIDEventCreateKeyboardEvent");
-    ClientRef (*createClient)(CFAllocatorRef) = dlsym(iokit, "IOHIDEventSystemClientCreate");
-    void (*dispatchEvent)(ClientRef, EventRef) = dlsym(iokit, "IOHIDEventSystemClientDispatchEvent");
-    void (*setSender)(EventRef, uint64_t) = dlsym(iokit, "IOHIDEventSetSenderID");
-    if (!createKey || !createClient || !dispatchEvent) return;
-    ClientRef client = createClient(kCFAllocatorDefault);
-    if (!client) return;
-    uint32_t usages[] = {0x40, 0x223};
-    for (int i = 0; i < 2; i++) {
-        uint64_t now = mach_absolute_time();
-        EventRef down = createKey(kCFAllocatorDefault, now, 0x0C, usages[i], true, 0);
-        EventRef up = createKey(kCFAllocatorDefault, now, 0x0C, usages[i], false, 0);
-        if (setSender && down) setSender(down, 0x8000000817319372ULL);
-        if (setSender && up) setSender(up, 0x8000000817319372ULL);
-        if (down) {
-            dispatchEvent(client, down);
-            CFRelease(down);
-        }
-        usleep(40000);
-        if (up) {
-            dispatchEvent(client, up);
-            CFRelease(up);
-        }
-        usleep(40000);
-    }
-    CFRelease(client);
-}
-
-static int BDSRunAsMobile(NSString *flag) {
+    const char *url = "baiduboxlite://";
+    NSMutableArray<NSString *> *tools = [NSMutableArray arrayWithObjects:@"/var/jb/usr/bin/uiopen", @"/usr/bin/uiopen", nil];
+    NSMutableArray<NSString *> *launchers = [NSMutableArray arrayWithObjects:
+        @"/var/jb/usr/bin/launchctl", @"/var/jb/bin/launchctl", @"/sbin/launchctl", @"/bin/launchctl", nil];
     NSString *selfPath = BDSSelfPath();
-    if (!selfPath.length || !flag.length) return -1;
-    NSString *root = selfPath.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent;
-    NSArray<NSString *> *launchers = @[
-        [root stringByAppendingPathComponent:@"usr/bin/launchctl"],
-        [root stringByAppendingPathComponent:@"bin/launchctl"],
-        @"/var/jb/usr/bin/launchctl",
-        @"/var/jb/bin/launchctl",
-        @"/sbin/launchctl",
-        @"/bin/launchctl",
-    ];
-    for (NSString *launcher in launchers) {
-        if (access(launcher.fileSystemRepresentation, X_OK) != 0) continue;
-        char *args[] = {
-            (char *)launcher.fileSystemRepresentation, "asuser", "501",
-            (char *)selfPath.fileSystemRepresentation, (char *)flag.UTF8String, NULL
-        };
-        return BDSSpawn(launcher.fileSystemRepresentation, args, NO);
+    if (selfPath.length) {
+        NSString *root = selfPath.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent;
+        [tools addObject:[root stringByAppendingPathComponent:@"usr/bin/uiopen"]];
+        [launchers addObject:[root stringByAppendingPathComponent:@"usr/bin/launchctl"]];
+        [launchers addObject:[root stringByAppendingPathComponent:@"bin/launchctl"]];
     }
-    return -1;
-}
-
-static int BDSOpenBaiduHere(void) {
-    void *springboard = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_NOW);
-    if (springboard) {
-        int (*launch)(CFStringRef, Boolean) = dlsym(springboard, "SBSLaunchApplicationWithIdentifier");
-        if (launch && launch((__bridge CFStringRef)BDSLaunchBundleID, false) == 0) return 0;
+    int lastStatus = -1;
+    BOOL foundTool = NO;
+    NSString *uiopenPath = nil;
+    for (NSString *tool in tools) {
+        if (access(tool.fileSystemRepresentation, X_OK) == 0) { uiopenPath = tool; break; }
+    }
+    if (uiopenPath && geteuid() == 0) {
+        foundTool = YES;
+        for (NSString *launcher in launchers) {
+            if (access(launcher.fileSystemRepresentation, X_OK) != 0) continue;
+            char *args[] = {
+                (char *)launcher.fileSystemRepresentation, "asuser", "501",
+                (char *)uiopenPath.fileSystemRepresentation, (char *)url, NULL
+            };
+            lastStatus = BDSSpawn(launcher.fileSystemRepresentation, args, NO);
+            if (lastStatus == 0) return YES;
+        }
+    }
+    for (NSString *tool in tools) {
+        if (access(tool.fileSystemRepresentation, X_OK) != 0) continue;
+        foundTool = YES;
+        char *urlArgs[] = {(char *)tool.fileSystemRepresentation, (char *)url, NULL};
+        lastStatus = BDSSpawn(tool.fileSystemRepresentation, urlArgs, YES);
+        if (lastStatus == 0) return YES;
     }
     dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_NOW);
     Class cls = NSClassFromString(@"LSApplicationWorkspace");
     id workspace = (cls && [cls respondsToSelector:@selector(defaultWorkspace)]) ? [cls performSelector:@selector(defaultWorkspace)] : nil;
-    if (BDSCallWorkspaceBool(workspace, @selector(openApplicationWithBundleID:), BDSLaunchBundleID)) return 0;
-    return 1;
-}
-
-static BOOL BDSLaunchBaidu(NSString **errorOut) {
-    int homeStatus = 0;
-    if (geteuid() == 0) {
-        homeStatus = BDSRunAsMobile(@"--home-only");
-        usleep(1000000);
-    } else {
-        BDSSendHomeButton();
+    if (BDSCallWorkspaceBool(workspace, @selector(openApplicationWithBundleID:), BDSLaunchBundleID)) return YES;
+    NSURL *openURL = [NSURL URLWithString:@"baiduboxlite://"];
+    if (openURL && BDSCallWorkspaceBool(workspace, @selector(openURL:), openURL)) return YES;
+    void *handle = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_NOW);
+    if (handle) {
+        int (*launch)(CFStringRef, Boolean) = dlsym(handle, "SBSLaunchApplicationWithIdentifier");
+        if (launch && launch((__bridge CFStringRef)BDSLaunchBundleID, false) == 0) return YES;
     }
-    if (BDSOpenBaiduHere() == 0) return YES;
     if (errorOut) {
-        *errorOut = homeStatus == 0
-            ? @"没打开，包名打开没被系统收下"
-            : [NSString stringWithFormat:@"没打开，HOME退出码 %d", homeStatus];
+        *errorOut = foundTool
+            ? [NSString stringWithFormat:@"没打开，退出码 %d", lastStatus]
+            : @"没打开，手机上没有 uiopen";
     }
     return NO;
 }
@@ -259,12 +227,7 @@ static void BDSWritePlan(NSMutableDictionary *config, NSDate *when) {
 
 int main(int argc, char *argv[]) {
     @autoreleasepool {
-        for (int i = 1; i < argc; i++) {
-            if (strcmp(argv[i], "--home-only") == 0) {
-                BDSSendHomeButton();
-                return 0;
-            }
-        }
+        (void)argc; (void)argv;
         signal(SIGHUP, SIG_IGN);
         int lockfd = open("/var/mobile/Library/Preferences/com.codex.bdspoofer.launch.lock", O_CREAT | O_RDWR, 0666);
         if (lockfd >= 0 && flock(lockfd, LOCK_EX | LOCK_NB) != 0) {
