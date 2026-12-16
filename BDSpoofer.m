@@ -16,7 +16,7 @@
 //    【九、入口构造】constructor 启动装配（只装已开启模块的钩子，禁区关闭零挂钩）
 //  --------------------------------------------------------------------------
 //
-//  12.16.01：补上 12.15.01 没关住的三张弹窗。选择兴趣只点右上角「跳过」；累计获得只点白卡右上角 ×；想发送通知只点「不允许」。这三张不再被广告停留或警告框提前退出挡住。12.15.02 的 Passport 回滚没有改。
+//  12.16.02：登录建档继续用 12.15.01 的 deviceName（某某的iPhone）。不用 12.15.02 把 di[27] 和 device_name 改回单词 iPhone 的回滚。三张弹窗仍按 12.16.01：选择兴趣点跳过，累计获得点 ×，想发送通知点不允许。
 //  12.15.02：紧急止血回滚 Passport di[27] 与 device_name 为纯 ASCII（修复 12.14.04/12.15.01 塞裸中文导致新号显示「未知设备」的回归 Bug），
 //    并在王级自检「百度身份与登录建档」内新增只读 SAPI di 槽位透视（展示 0..30 格明文槽位及 ASCII/裸中文/URL编码 加密结果，零浪费新号定位真实中文设备名槽位）。
 //  12.15.01：完成 #17–#22 六项升级：
@@ -2919,7 +2919,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.16.01）=========="];
+    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.16.02）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -3776,7 +3776,8 @@ static NSDictionary *BDSLoginDeviceDict(void) {
     if (!cfgBool(@"enabled", NO) || !cfgBool(@"spoofBaiduSDK", NO)) return nil;
     NSString *hw = cfgStr(@"hwMachine", @"");
     if (!hw.length) return nil;
-    NSString *name = cfgStr(@"deviceProfileName", @"");
+    NSString *name = cfgStr(@"deviceName", @"");
+    if (!name.length) name = cfgStr(@"deviceProfileName", @"");
     if (!name.length) name = cfgStr(@"marketingModel", @"");
     if (!name.length) name = hw;
     NSMutableDictionary *m = [NSMutableDictionary dictionary];
@@ -4039,7 +4040,7 @@ static NSString *BDSRewriteSapiPlain(NSString *s) {
     NSString *sv = add[@"SystemVersion"];
     if (sv.length && f.count > 4) f[4] = sv;
     if (f.count > 27) {
-        NSString *shown = cfgStr(@"deviceModel", @"iPhone");
+        NSString *shown = cfgStr(@"deviceName", @"iPhone");
         if (!shown.length) shown = @"iPhone";
         f[27] = shown;
     }
@@ -7073,7 +7074,7 @@ static NSString *BDSConfigRest(void) {
     NSString *batText = cfgBool(@"spoofBattery", NO)
         ? [NSString stringWithFormat:@"电量 %ld%%", (long)lroundf(bds_battery_level() * 100.0f)]
         : @"电量真机";
-    return [NSString stringWithFormat:@"IP %@ · %@ · 12.16.01", ipText, batText];
+    return [NSString stringWithFormat:@"IP %@ · %@ · 12.16.02", ipText, batText];
 }
 
 static NSString *BDSConfigSummary(void) {
@@ -7549,7 +7550,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.16.01";
+    page.title=@"卐解 12.16.02";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.tierSummary=BDSTierSummaryLine(g_config);
@@ -9279,7 +9280,7 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
 
     // 导出纯文本报告（复制 / 分享 TXT 共用，严格按六级顺序排版）
     NSMutableString *plain = [NSMutableString string];
-    [plain appendFormat:@"【卐解 12.16.01 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
+    [plain appendFormat:@"【卐解 12.16.02 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
         verdictTitle, verdictSub, BDSConfigRest()];
     for (NSDictionary *sec in sections) {
         [plain appendFormat:@"\n========== %@（%@）==========\n", sec[@"title"], sec[@"badge"]];
