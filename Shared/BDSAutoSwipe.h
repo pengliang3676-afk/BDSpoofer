@@ -2393,7 +2393,116 @@ static BOOL BDSASTryCloseSplashInterestPage(BDSASScreenScan *scan, NSTimeInterva
     return NO;
 }
 
-// 规则 E2（#21 首页弹窗）：图2「累计获得/去阅读赚更多」只点右上角 ×；图3「想发送通知」只点「不允许」；均 1–5s 随机错峰
+static BOOL BDSASInvokeNoArg(id obj, NSArray<NSString *> *names, NSString **usedName) {
+    if (!obj) return NO;
+    for (NSString *name in names) {
+        SEL sel = NSSelectorFromString(name);
+        if (![obj respondsToSelector:sel]) continue;
+        NSMethodSignature *sig = [obj methodSignatureForSelector:sel];
+        if (!sig || sig.numberOfArguments != 2) continue;
+        @try {
+            ((void (*)(id, SEL))objc_msgSend)(obj, sel);
+            if (usedName) *usedName = name;
+            return YES;
+        } @catch (NSException *e) { (void)e; }
+    }
+    return NO;
+}
+
+static BOOL BDSASInvokeControlClose(UIControl *control, NSString **detail) {
+    if (![control isKindOfClass:UIControl.class] || control.allTargets.count == 0) return NO;
+    for (id target in control.allTargets.allObjects) {
+        if (!target || target == (id)[NSNull null]) continue;
+        NSArray<NSString *> *actions = [control actionsForTarget:target forControlEvent:UIControlEventTouchUpInside];
+        for (NSString *name in actions) {
+            SEL sel = NSSelectorFromString(name);
+            if (![target respondsToSelector:sel]) continue;
+            NSMethodSignature *sig = [target methodSignatureForSelector:sel];
+            if (!sig) continue;
+            @try {
+                if (sig.numberOfArguments == 2) {
+                    ((void (*)(id, SEL))objc_msgSend)(target, sel);
+                } else if (sig.numberOfArguments >= 3) {
+                    ((void (*)(id, SEL, id))objc_msgSend)(target, sel, control);
+                } else {
+                    continue;
+                }
+                if (detail) *detail = [NSString stringWithFormat:@"[%@ %@]", NSStringFromClass([target class]), name];
+                return YES;
+            } @catch (NSException *e) { (void)e; }
+        }
+    }
+    return NO;
+}
+
+static UIControl *BDSASEarnCloseControl(UIView *card, UIWindow *host) {
+    if (!card || !host) return nil;
+    UIView *root = (card.superview && card.superview != host) ? card.superview : card;
+    CGRect cBox = [card convertRect:card.bounds toView:host];
+    __block UIControl *best = nil;
+    __block CGFloat bestDist = CGFLOAT_MAX;
+    void (^__block scan)(UIView *, int) = ^(UIView *v, int depth) {
+        if (!v || depth > 14 || v.hidden || v.alpha < 0.05) return;
+        if ([v isKindOfClass:UIControl.class]) {
+            CGRect b = [v convertRect:v.bounds toView:host];
+            BOOL topRight = b.size.width >= 16 && b.size.width <= 96 &&
+                            b.size.height >= 16 && b.size.height <= 96 &&
+                            CGRectGetMidX(b) >= CGRectGetMaxX(cBox) - 80 &&
+                            CGRectGetMidX(b) <= CGRectGetMaxX(cBox) + 40 &&
+                            CGRectGetMidY(b) >= CGRectGetMinY(cBox) - 40 &&
+                            CGRectGetMidY(b) <= CGRectGetMinY(cBox) + 80;
+            if (topRight) {
+                CGFloat d = hypot(CGRectGetMidX(b) - CGRectGetMaxX(cBox), CGRectGetMidY(b) - CGRectGetMinY(cBox));
+                if (d < bestDist) { bestDist = d; best = (UIControl *)v; }
+            }
+        }
+        for (UIView *sub in v.subviews) scan(sub, depth + 1);
+    };
+    scan(root, 0);
+    return best;
+}
+
+// 累计获得白卡：调用弹窗自己的关闭方法。坐标点 × 会打在卡片上，卡片不消失。
+static BOOL BDSASDismissEarnCard(UIView *label, UIWindow *host) {
+    UIView *card = BDSASResolveCardContainerFromLabel(label, host);
+    if (!card) card = label.superview;
+    NSArray<NSString *> *names = @[@"close", @"dismiss", @"hide", @"closeAction", @"dismissView",
+                                   @"closeClick", @"onClose", @"clickClose", @"closeBtnClick",
+                                   @"hideView", @"closePopup", @"dismissPopup", @"hidePopup"];
+    NSString *used = nil;
+    UIControl *button = BDSASEarnCloseControl(card, host);
+    if (BDSASInvokeControlClose(button, &used)) {
+        BDSASLog([NSString stringWithFormat:@"累计获得：调用关闭 %@", used]);
+        return YES;
+    }
+    UIView *view = card;
+    for (int i = 0; i < 8 && view && view != host; i++) {
+        UIViewController *vc = nil;
+        for (UIResponder *r = view; r; r = r.nextResponder) {
+            if ([r isKindOfClass:UIViewController.class]) { vc = (UIViewController *)r; break; }
+        }
+        if (BDSASInvokeNoArg(view, names, &used)) {
+            BDSASLog([NSString stringWithFormat:@"累计获得：调用 [%@ %@]", NSStringFromClass(view.class), used]);
+            return YES;
+        }
+        if (vc) {
+            if (BDSASInvokeNoArg(vc, names, &used)) {
+                BDSASLog([NSString stringWithFormat:@"累计获得：调用 [%@ %@]", NSStringFromClass(vc.class), used]);
+                return YES;
+            }
+            if (vc.presentingViewController && !vc.isBeingDismissed) {
+                [vc dismissViewControllerAnimated:NO completion:nil];
+                BDSASLog([NSString stringWithFormat:@"累计获得：收起 [%@]", NSStringFromClass(vc.class)]);
+                return YES;
+            }
+        }
+        view = view.superview;
+    }
+    BDSASLog([NSString stringWithFormat:@"累计获得：没找到关闭方法 [%@]", NSStringFromClass((card ?: label).class)]);
+    return NO;
+}
+
+// 规则 E2（#21 首页弹窗）：图2「累计获得」调用弹窗自己的关闭；图3「想发送通知」只点「不允许」
 static BOOL BDSASTryCloseHomePopups(BDSASScreenScan *scan, NSTimeInterval now) {
     BOOL hasNotify = (scan.hasNotifyDialogTitle && scan.notifyDenyBtn && scan.notifyDenyWin);
     BOOL hasEarn   = (scan.homeEarnCardLabel != nil && scan.homeEarnCardWin != nil);
@@ -2407,7 +2516,7 @@ static BOOL BDSASTryCloseHomePopups(BDSASScreenScan *scan, NSTimeInterval now) {
         g_bdsASHomePopupDue = now + waitSec;
         if (!g_bdsASHomePopupNoted) {
             g_bdsASHomePopupNoted = YES;
-            BDSASLog([NSString stringWithFormat:(hasNotify ? @"首页弹窗：发现通知弹框，%.1fs 后点「不允许」" : @"首页弹窗：发现累计获得白卡，%.1fs 后点右上角 ×"), waitSec]);
+            BDSASLog([NSString stringWithFormat:(hasNotify ? @"首页弹窗：发现通知弹框，%.1fs 后点「不允许」" : @"首页弹窗：发现累计获得白卡，%.1fs 后调用它自己的关闭"), waitSec]);
         }
         return NO;
     }
@@ -2424,18 +2533,9 @@ static BOOL BDSASTryCloseHomePopups(BDSASScreenScan *scan, NSTimeInterval now) {
         return NO;
     }
 
-    UIView *card = BDSASResolveCardContainerFromLabel(scan.homeEarnCardLabel, scan.homeEarnCardWin);
-    UIWindow *host = scan.homeEarnCardWin;
-    if (card && host) {
-        CGRect box = [card convertRect:card.bounds toView:host];
-        CGPoint corner = CGPointMake(CGRectGetMaxX(box) - 28.0, CGRectGetMinY(box) + 28.0);
-        if (BDSASTapWindowPoint(host, corner)) {
-            g_bdsASStatPopupSign++;
-            BDSASLog(@"首页弹窗：点白卡右上角关闭「累计获得」");
-        }
+    if (BDSASDismissEarnCard(scan.homeEarnCardLabel, scan.homeEarnCardWin)) {
+        g_bdsASStatPopupSign++;
     }
-    UIView *closeBtn = BDSASFindCardTopRightClose(card, host, NO);
-    if (closeBtn) BDSASSafeSingleTap(closeBtn, host);
     return NO;
 }
 

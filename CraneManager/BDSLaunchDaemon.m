@@ -11,6 +11,7 @@
 #import <limits.h>
 #import <mach-o/dyld.h>
 
+// 12.17.03：只有手机用户 uiopen 成功才算打开。按包名打开也会被系统收下，但不会点亮屏幕，还会挡住重试。
 // 12.17.02：改回手机用户执行 uiopen baiduboxlite://。这是锁屏会自己亮的那条命令，会带出「在百度中打开？」。
 // 12.16.16：打开请求本身改到手机用户里发。12.16.15 只挪了点亮函数，打开仍在 root，锁屏还是不执行。
 // 12.16.15：点亮屏幕改到手机用户里做。root 里点亮，锁屏时这台手机不认。
@@ -147,21 +148,10 @@ static BOOL BDSLaunchBaidu(NSString **errorOut) {
         lastStatus = BDSSpawn(tool.fileSystemRepresentation, urlArgs, YES);
         if (lastStatus == 0) return YES;
     }
-    dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_NOW);
-    Class cls = NSClassFromString(@"LSApplicationWorkspace");
-    id workspace = (cls && [cls respondsToSelector:@selector(defaultWorkspace)]) ? [cls performSelector:@selector(defaultWorkspace)] : nil;
-    if (BDSCallWorkspaceBool(workspace, @selector(openApplicationWithBundleID:), BDSLaunchBundleID)) return YES;
-    NSURL *openURL = [NSURL URLWithString:@"baiduboxlite://"];
-    if (openURL && BDSCallWorkspaceBool(workspace, @selector(openURL:), openURL)) return YES;
-    void *handle = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_NOW);
-    if (handle) {
-        int (*launch)(CFStringRef, Boolean) = dlsym(handle, "SBSLaunchApplicationWithIdentifier");
-        if (launch && launch((__bridge CFStringRef)BDSLaunchBundleID, false) == 0) return YES;
-    }
     if (errorOut) {
         *errorOut = foundTool
-            ? [NSString stringWithFormat:@"没打开，退出码 %d", lastStatus]
-            : @"没打开，手机上没有 uiopen";
+            ? [NSString stringWithFormat:@"没亮，uiopen退出码 %d", lastStatus]
+            : @"没亮，手机上没有 uiopen";
     }
     return NO;
 }
