@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.16.03：管理器增加定时启动。打开后设定开始和结束时间，到点由后台打开百度极速，屏幕会亮。结束时间到了不关 App。打开的是当前容器。
 //  12.16.02：同步插件版本号 12.16.02。登录建档继续用 12.15.01 的 deviceName，不用 12.15.02 的回滚。管理器功能没变。
 //  12.15.02：同步插件版本号 12.15.02（紧急止血回滚 Passport di 纯 ASCII + 王级自检新增 SAPI di 槽位透视）。
 //  12.15.01：同步插件版本号 12.15.01（设备名池扩容 5.5 万+、分页面无缝弹窗、原生类名视频广告 8–15s、视频/小说手动切换+封面左滑、上滑回正）。
@@ -68,6 +69,8 @@ typedef NS_ENUM(NSInteger, BDSCraneContainerPathType) {
 - (NSDictionary *)pathsAssociatedToContainerWithIdentifier:(NSString *)containerID
                             ofApplicationWithIdentifier:(NSString *)applicationID;
 @end
+
+@class BDSLaunchSchedulePage;
 
 @interface LSApplicationProxy : NSObject
 + (instancetype)applicationProxyForIdentifier:(NSString *)applicationIdentifier;
@@ -651,6 +654,8 @@ static BOOL BDSCraneChildSurvived(void) {
 - (void)showCuidSettings;
 - (void)restoreSafeSettings;
 - (void)clearPushIdentityForSelectedContainers;
+- (void)showLaunchSchedule;
+- (NSString *)launchScheduleSummary;
 - (BOOL)saveSwitchChanges:(NSDictionary *)changes;
 - (NSDictionary *)selectedSwitchConfiguration;
 - (void)randomizeAdvancedForSelectedContainers;
@@ -759,7 +764,7 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.16.02";
+    self.title = @"卍解 12.16.03";
     self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.selectedContainerIDs = [NSMutableSet set];
     self.targetedSelectionKeys = [NSMutableSet set];
@@ -1002,9 +1007,25 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
     [self.tableView reloadData];
 }
 
+static NSString * const BDSLaunchConfigPath = @"/var/mobile/Library/Preferences/com.codex.bdspoofer.launch.plist";
+static NSString * const BDSLaunchStatePath = @"/var/mobile/Library/Preferences/com.codex.bdspoofer.launch.state.plist";
+
+static NSDictionary *BDSLaunchConfig(void) {
+    NSDictionary *saved = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchConfigPath];
+    NSMutableDictionary *config = [@{
+        @"enabled": @NO,
+        @"startHour": @9,
+        @"startMinute": @0,
+        @"endHour": @12,
+        @"endMinute": @0,
+    } mutableCopy];
+    if ([saved isKindOfClass:NSDictionary.class]) [config addEntriesFromDictionary:saved];
+    return config;
+}
+
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    // 0: Crane 容器列表；1: 橙色总一键随机；2: 六级配置（基础 → 禁区）
-    return 3;
+    // 0: Crane 容器列表；1: 定时启动；2: 橙色总一键随机；3: 六级配置（基础 → 禁区）
+    return 4;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -1013,7 +1034,8 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
                 (unsigned long)self.selectedContainerIDs.count,
                 (unsigned long)self.containers.count];
     }
-    if (section == 2) {
+    if (section == 1) return @"定时启动";
+    if (section == 3) {
         return self.selectedContainerIDs.count
             ? @"六级配置（按选中容器状态汇总）"
             : @"六级配置（请先勾选上方容器）";
@@ -1023,8 +1045,18 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return self.containers.count ? (NSInteger)self.containers.count : 1;
-    if (section == 1) return 1;
+    if (section == 1 || section == 2) return 1;
     return (NSInteger)BDSTierDefinitions().count;
+}
+
+- (NSString *)launchScheduleSummary {
+    NSDictionary *config = BDSLaunchConfig();
+    if (![config[@"enabled"] boolValue]) return @"已关闭";
+    return [NSString stringWithFormat:@"每天 %02ld:%02ld 到 %02ld:%02ld 打开极速",
+            (long)[config[@"startHour"] integerValue],
+            (long)[config[@"startMinute"] integerValue],
+            (long)[config[@"endHour"] integerValue],
+            (long)[config[@"endMinute"] integerValue]];
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -1060,6 +1092,15 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
     }
 
     if (indexPath.section == 1) {
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+        cell.textLabel.text = @"定时启动极速";
+        cell.detailTextLabel.text = [self launchScheduleSummary];
+        cell.detailTextLabel.numberOfLines = 2;
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+
+    if (indexPath.section == 2) {
         UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
         BOOL hasSelection = self.selectedContainerIDs.count > 0;
         cell.backgroundColor = hasSelection ? BDSOrangeTotalColor() : [BDSOrangeTotalColor() colorWithAlphaComponent:0.55];
@@ -1098,6 +1139,10 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
         return;
     }
     if (indexPath.section == 1) {
+        [self showLaunchSchedule];
+        return;
+    }
+    if (indexPath.section == 2) {
         [self randomizeAllForSelectedContainers];
         return;
     }
@@ -1413,6 +1458,112 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)showLaunchSchedule {
+    BDSLaunchSchedulePage *page = [[BDSLaunchSchedulePage alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    [self.navigationController pushViewController:page animated:YES];
+}
+
+@end
+
+@interface BDSLaunchSchedulePage : UITableViewController
+@property(nonatomic, strong) UISwitch *enabledSwitch;
+@property(nonatomic, strong) UIDatePicker *startPicker;
+@property(nonatomic, strong) UIDatePicker *endPicker;
+@end
+
+@implementation BDSLaunchSchedulePage
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"定时启动";
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 56;
+    NSDictionary *config = BDSLaunchConfig();
+    self.enabledSwitch = [[UISwitch alloc] init];
+    self.enabledSwitch.on = [config[@"enabled"] boolValue];
+    self.startPicker = [self pickerWithHour:[config[@"startHour"] integerValue] minute:[config[@"startMinute"] integerValue]];
+    self.endPicker = [self pickerWithHour:[config[@"endHour"] integerValue] minute:[config[@"endMinute"] integerValue]];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"保存" style:UIBarButtonItemStyleDone target:self action:@selector(saveSchedule)];
+}
+
+- (UIDatePicker *)pickerWithHour:(NSInteger)hour minute:(NSInteger)minute {
+    UIDatePicker *picker = [[UIDatePicker alloc] init];
+    picker.datePickerMode = UIDatePickerModeTime;
+    picker.preferredDatePickerStyle = UIDatePickerStyleWheels;
+    picker.locale = [NSLocale localeWithLocaleIdentifier:@"zh_CN"];
+    NSDateComponents *parts = [[NSDateComponents alloc] init];
+    parts.hour = hour;
+    parts.minute = minute;
+    picker.date = [NSCalendar.currentCalendar dateFromComponents:parts] ?: NSDate.date;
+    return picker;
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return 3;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return 1;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    if (section == 1) return @"开始时间";
+    if (section == 2) return @"结束时间";
+    return nil;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (section == 2) return @"到开始时间打开百度极速，屏幕会亮。打开的是当前容器。结束时间只表示这个时段结束，到点不关 App。管理器关掉后仍会按时打开。";
+    return nil;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    if (indexPath.section == 0) {
+        cell.textLabel.text = @"到点启动";
+        cell.accessoryView = self.enabledSwitch;
+        return cell;
+    }
+    UIDatePicker *picker = indexPath.section == 1 ? self.startPicker : self.endPicker;
+    picker.translatesAutoresizingMaskIntoConstraints = NO;
+    [cell.contentView addSubview:picker];
+    [NSLayoutConstraint activateConstraints:@[
+        [picker.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor],
+        [picker.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor],
+        [picker.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor],
+        [picker.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor],
+        [picker.heightAnchor constraintEqualToConstant:160],
+    ]];
+    return cell;
+}
+
+- (void)saveSchedule {
+    NSDateComponents *start = [NSCalendar.currentCalendar components:NSCalendarUnitHour|NSCalendarUnitMinute fromDate:self.startPicker.date];
+    NSDateComponents *end = [NSCalendar.currentCalendar components:NSCalendarUnitHour|NSCalendarUnitMinute fromDate:self.endPicker.date];
+    if (start.hour == end.hour && start.minute == end.minute) {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"时间范围不对" message:@"开始时间和结束时间不能相同。" preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+    NSDictionary *config = @{
+        @"enabled": @(self.enabledSwitch.on),
+        @"startHour": @(start.hour),
+        @"startMinute": @(start.minute),
+        @"endHour": @(end.hour),
+        @"endMinute": @(end.minute),
+    };
+    if (![config writeToFile:BDSLaunchConfigPath atomically:YES]) {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"没有保存" message:@"定时设置没有写进手机。" preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+    [[NSFileManager defaultManager] removeItemAtPath:BDSLaunchStatePath error:nil];
+    [self.navigationController popViewControllerAnimated:YES];
 }
 
 @end
