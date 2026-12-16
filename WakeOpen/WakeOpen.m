@@ -4,7 +4,7 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 
-// 只注入 SpringBoard。亮屏后等 2 秒再解锁，确认解开后再等 2 秒才打开一次极速。
+// 只注入 SpringBoard。亮屏后等 2 秒再解锁，isUILocked 变成 NO 立刻打开一次。
 
 static NSString *const kStatePath = @"/var/mobile/Library/Preferences/com.codex.bdspoofer.launch.state.plist";
 static NSString *const kBundleID = @"com.baidu.BaiduMobileInfo";
@@ -86,12 +86,7 @@ static void BDSWakeOpen(void) {
             if (!armed && !launched && [after isEqualToString:@"NO"]) {
                 armed = YES;
                 poll = nil;
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    NSString *settled = BDSLockedText(lockMgr);
-                    BDSWriteState(@{@"wakeLockedAfterText": settled});
-                    if ([settled isEqualToString:@"NO"]) BDSLaunchBaiduOnce(&launched);
-                    else if (!launched) BDSWriteState(@{@"wakeOpenText": @"没开"});
-                });
+                BDSLaunchBaiduOnce(&launched);
                 return;
             }
             if ([NSDate.date compare:deadline] != NSOrderedAscending) {

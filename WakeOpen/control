@@ -1,6 +1,6 @@
 Package: com.bds.wakeopen
 Name: 亮屏打开
-Version: 1.0.0+12.17.08
+Version: 1.0.0+12.17.09
 Architecture: iphoneos-arm64e
 Description: 只注入 SpringBoard。收到通知后点亮屏幕、解锁并打开百度极速。
 Maintainer: Codex
