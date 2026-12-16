@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.16.05：定时启动改成输入时间范围，范围内随机一个时刻打开，并记下实际启动的年月日时分。
 //  12.16.04：定时启动改为安装后拉起后台，到点用手机用户打开极速。上一版后台经常没启动，时间过了不会补开。
 //  12.16.03：管理器增加定时启动。打开后设定开始和结束时间，到点由后台打开百度极速，屏幕会亮。结束时间到了不关 App。打开的是当前容器。
 //  12.16.02：同步插件版本号 12.16.02。登录建档继续用 12.15.01 的 deviceName，不用 12.15.02 的回滚。管理器功能没变。
@@ -36,6 +37,7 @@
 // ============================================================================
 
 #import <Foundation/Foundation.h>
+#import <stdlib.h>
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
 #import <limits.h>
@@ -73,8 +75,8 @@ typedef NS_ENUM(NSInteger, BDSCraneContainerPathType) {
 
 @interface BDSLaunchSchedulePage : UITableViewController
 @property(nonatomic, strong) UISwitch *enabledSwitch;
-@property(nonatomic, strong) UIDatePicker *startPicker;
-@property(nonatomic, strong) UIDatePicker *endPicker;
+@property(nonatomic, strong) UITextField *rangeField;
+@property(nonatomic, strong) NSTimer *recordTimer;
 @end
 
 @interface LSApplicationProxy : NSObject
@@ -769,7 +771,7 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.16.04";
+    self.title = @"卍解 12.16.05";
     self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.selectedContainerIDs = [NSMutableSet set];
     self.targetedSelectionKeys = [NSMutableSet set];
@@ -1019,6 +1021,7 @@ static NSDictionary *BDSLaunchConfig(void) {
     NSDictionary *saved = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchConfigPath];
     NSMutableDictionary *config = [@{
         @"enabled": @NO,
+        @"rangeText": @"09:00-12:00",
         @"startHour": @9,
         @"startMinute": @0,
         @"endHour": @12,
@@ -1026,6 +1029,67 @@ static NSDictionary *BDSLaunchConfig(void) {
     } mutableCopy];
     if ([saved isKindOfClass:NSDictionary.class]) [config addEntriesFromDictionary:saved];
     return config;
+}
+
+static NSCalendar *BDSLaunchCalendar(void) {
+    NSCalendar *calendar = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
+    calendar.timeZone = NSTimeZone.systemTimeZone;
+    return calendar;
+}
+
+static NSString *BDSLaunchDayKey(NSDate *date) {
+    NSDateComponents *parts = [BDSLaunchCalendar() components:NSCalendarUnitYear|NSCalendarUnitMonth|NSCalendarUnitDay fromDate:date];
+    return [NSString stringWithFormat:@"%04ld-%02ld-%02ld", (long)parts.year, (long)parts.month, (long)parts.day];
+}
+
+static NSString *BDSLaunchClockText(NSDate *date) {
+    NSDateComponents *parts = [BDSLaunchCalendar() components:NSCalendarUnitYear|NSCalendarUnitMonth|NSCalendarUnitDay|NSCalendarUnitHour|NSCalendarUnitMinute fromDate:date];
+    return [NSString stringWithFormat:@"%ld年%02ld月%02ld日 %02ld时%02ld分",
+            (long)parts.year, (long)parts.month, (long)parts.day, (long)parts.hour, (long)parts.minute];
+}
+
+static BOOL BDSParseLaunchRange(NSString *text, NSInteger *startOut, NSInteger *endOut) {
+    NSRegularExpression *pattern = [NSRegularExpression regularExpressionWithPattern:@"(\\d{1,2})\\s*[:：]\\s*(\\d{1,2}).*?(\\d{1,2})\\s*[:：]\\s*(\\d{1,2})" options:0 error:nil];
+    NSTextCheckingResult *match = [pattern firstMatchInString:text ?: @"" options:0 range:NSMakeRange(0, text.length)];
+    if (!match || match.numberOfRanges < 5) return NO;
+    NSInteger startHour = [text substringWithRange:[match rangeAtIndex:1]].integerValue;
+    NSInteger startMinute = [text substringWithRange:[match rangeAtIndex:2]].integerValue;
+    NSInteger endHour = [text substringWithRange:[match rangeAtIndex:3]].integerValue;
+    NSInteger endMinute = [text substringWithRange:[match rangeAtIndex:4]].integerValue;
+    if (startHour > 23 || endHour > 23 || startMinute > 59 || endMinute > 59) return NO;
+    *startOut = startHour * 60 + startMinute;
+    *endOut = endHour * 60 + endMinute;
+    return YES;
+}
+
+static NSDate *BDSDateAtMinute(NSDate *day, NSInteger minute) {
+    NSCalendar *calendar = BDSLaunchCalendar();
+    NSDateComponents *parts = [calendar components:NSCalendarUnitYear|NSCalendarUnitMonth|NSCalendarUnitDay fromDate:day];
+    parts.hour = minute / 60;
+    parts.minute = minute % 60;
+    parts.second = 0;
+    return [calendar dateFromComponents:parts];
+}
+
+static NSDate *BDSPickLaunchDate(NSInteger start, NSInteger end, NSDate *now) {
+    NSCalendar *calendar = BDSLaunchCalendar();
+    NSDate *tomorrow = [calendar dateByAddingUnit:NSCalendarUnitDay value:1 toDate:now options:0];
+    NSMutableArray<NSDate *> *choices = [NSMutableArray array];
+    void (^consider)(NSDate *, NSInteger) = ^(NSDate *day, NSInteger minute) {
+        NSDate *when = BDSDateAtMinute(day, minute);
+        if (when && [when timeIntervalSinceDate:now] >= -59) [choices addObject:when];
+    };
+    if (start <= end) {
+        for (NSInteger minute = start; minute <= end; minute++) consider(now, minute);
+        if (!choices.count) for (NSInteger minute = start; minute <= end; minute++) consider(tomorrow, minute);
+    } else {
+        for (NSInteger minute = start; minute < 24 * 60; minute++) consider(now, minute);
+        for (NSInteger minute = 0; minute <= end; minute++) consider(now, minute);
+        for (NSInteger minute = 0; minute <= end; minute++) consider(tomorrow, minute);
+        if (!choices.count) for (NSInteger minute = start; minute < 24 * 60; minute++) consider(tomorrow, minute);
+    }
+    if (!choices.count) return BDSDateAtMinute(tomorrow, start);
+    return choices[arc4random_uniform((uint32_t)choices.count)];
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
@@ -1057,11 +1121,10 @@ static NSDictionary *BDSLaunchConfig(void) {
 - (NSString *)launchScheduleSummary {
     NSDictionary *config = BDSLaunchConfig();
     if (![config[@"enabled"] boolValue]) return @"已关闭";
-    NSString *range = [NSString stringWithFormat:@"每天 %02ld:%02ld 到 %02ld:%02ld 打开极速",
-            (long)[config[@"startHour"] integerValue],
-            (long)[config[@"startMinute"] integerValue],
-            (long)[config[@"endHour"] integerValue],
-            (long)[config[@"endMinute"] integerValue]];
+    NSString *rangeText = [config[@"rangeText"] isKindOfClass:NSString.class] && [config[@"rangeText"] length] ? config[@"rangeText"] : @"09:00-12:00";
+    NSString *range = [NSString stringWithFormat:@"每天 %@ 之间随机打开", rangeText];
+    NSString *planned = [config[@"plannedText"] isKindOfClass:NSString.class] ? config[@"plannedText"] : @"";
+    if (planned.length) range = [range stringByAppendingFormat:@"\n本次 %@", planned];
     NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath];
     NSDate *beat = [state[@"heartbeat"] isKindOfClass:NSDate.class] ? state[@"heartbeat"] : nil;
     BOOL alive = beat && [NSDate.date timeIntervalSinceDate:beat] < 30;
@@ -1111,7 +1174,7 @@ static NSDictionary *BDSLaunchConfig(void) {
         UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
         cell.textLabel.text = @"定时启动极速";
         cell.detailTextLabel.text = [self launchScheduleSummary];
-        cell.detailTextLabel.numberOfLines = 3;
+        cell.detailTextLabel.numberOfLines = 4;
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
@@ -1490,24 +1553,55 @@ static NSDictionary *BDSLaunchConfig(void) {
     self.title = @"定时启动";
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 56;
+    self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     NSDictionary *config = BDSLaunchConfig();
     self.enabledSwitch = [[UISwitch alloc] init];
     self.enabledSwitch.on = [config[@"enabled"] boolValue];
-    self.startPicker = [self pickerWithHour:[config[@"startHour"] integerValue] minute:[config[@"startMinute"] integerValue]];
-    self.endPicker = [self pickerWithHour:[config[@"endHour"] integerValue] minute:[config[@"endMinute"] integerValue]];
+    self.rangeField = [[UITextField alloc] init];
+    self.rangeField.placeholder = @"08:01-10:02";
+    self.rangeField.text = [config[@"rangeText"] isKindOfClass:NSString.class] ? config[@"rangeText"] : @"09:00-12:00";
+    self.rangeField.font = [UIFont monospacedDigitSystemFontOfSize:20 weight:UIFontWeightRegular];
+    self.rangeField.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
+    self.rangeField.autocorrectionType = UITextAutocorrectionTypeNo;
+    self.rangeField.clearButtonMode = UITextFieldViewModeWhileEditing;
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"保存" style:UIBarButtonItemStyleDone target:self action:@selector(saveSchedule)];
 }
 
-- (UIDatePicker *)pickerWithHour:(NSInteger)hour minute:(NSInteger)minute {
-    UIDatePicker *picker = [[UIDatePicker alloc] init];
-    picker.datePickerMode = UIDatePickerModeTime;
-    picker.preferredDatePickerStyle = UIDatePickerStyleWheels;
-    picker.locale = [NSLocale localeWithLocaleIdentifier:@"zh_CN"];
-    NSDateComponents *parts = [[NSDateComponents alloc] init];
-    parts.hour = hour;
-    parts.minute = minute;
-    picker.date = [NSCalendar.currentCalendar dateFromComponents:parts] ?: NSDate.date;
-    return picker;
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self.recordTimer invalidate];
+    self.recordTimer = [NSTimer scheduledTimerWithTimeInterval:5 target:self selector:@selector(refreshRecord) userInfo:nil repeats:YES];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [self.recordTimer invalidate];
+    self.recordTimer = nil;
+}
+
+- (void)refreshRecord {
+    if (self.tableView.numberOfSections > 2) {
+        [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:2] withRowAnimation:UITableViewRowAnimationNone];
+    }
+}
+
+- (NSString *)recordText {
+    NSDictionary *config = BDSLaunchConfig();
+    NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath];
+    NSString *planned = [config[@"plannedText"] isKindOfClass:NSString.class] && [config[@"plannedText"] length] ? config[@"plannedText"] : @"保存后在这里显示本次随机到的时刻";
+    NSMutableString *text = [NSMutableString stringWithFormat:@"本次启动\n%@", planned];
+    NSArray *log = [state[@"launches"] isKindOfClass:NSArray.class] ? state[@"launches"] : @[];
+    [text appendString:@"\n\n已启动记录"];
+    if (!log.count) {
+        [text appendString:@"\n还没有"];
+    } else {
+        for (id line in log) {
+            if ([line isKindOfClass:NSString.class]) [text appendFormat:@"\n%@", line];
+        }
+    }
+    NSString *lastError = [state[@"lastError"] isKindOfClass:NSString.class] ? state[@"lastError"] : @"";
+    if (lastError.length) [text appendFormat:@"\n\n%@", lastError];
+    return text;
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
@@ -1519,13 +1613,13 @@ static NSDictionary *BDSLaunchConfig(void) {
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    if (section == 1) return @"开始时间";
-    if (section == 2) return @"结束时间";
+    if (section == 1) return @"随机范围";
+    if (section == 2) return @"启动记录";
     return nil;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 2) return @"到开始时间打开百度极速，屏幕会亮。打开的是当前容器。结束时间只表示这个时段结束，到点不关 App。管理器关掉后仍会按时打开。";
+    if (section == 1) return @"写成 08:01-10:02。每天在这两个时刻之间随机一个分钟打开极速，屏幕会亮。打开的是当前容器。到点不关 App。";
     return nil;
 }
 
@@ -1537,34 +1631,59 @@ static NSDictionary *BDSLaunchConfig(void) {
         cell.accessoryView = self.enabledSwitch;
         return cell;
     }
-    UIDatePicker *picker = indexPath.section == 1 ? self.startPicker : self.endPicker;
-    picker.translatesAutoresizingMaskIntoConstraints = NO;
-    [cell.contentView addSubview:picker];
+    if (indexPath.section == 1) {
+        [self.rangeField removeFromSuperview];
+        self.rangeField.translatesAutoresizingMaskIntoConstraints = NO;
+        [cell.contentView addSubview:self.rangeField];
+        [NSLayoutConstraint activateConstraints:@[
+            [self.rangeField.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
+            [self.rangeField.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
+            [self.rangeField.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:12],
+            [self.rangeField.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-12],
+            [self.rangeField.heightAnchor constraintEqualToConstant:32],
+        ]];
+        return cell;
+    }
+    UILabel *record = [[UILabel alloc] init];
+    record.translatesAutoresizingMaskIntoConstraints = NO;
+    record.numberOfLines = 0;
+    record.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightRegular];
+    record.textColor = UIColor.labelColor;
+    record.text = [self recordText];
+    [cell.contentView addSubview:record];
     [NSLayoutConstraint activateConstraints:@[
-        [picker.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor],
-        [picker.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor],
-        [picker.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor],
-        [picker.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor],
-        [picker.heightAnchor constraintEqualToConstant:160],
+        [record.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
+        [record.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
+        [record.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:12],
+        [record.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-12],
     ]];
     return cell;
 }
 
 - (void)saveSchedule {
-    NSDateComponents *start = [NSCalendar.currentCalendar components:NSCalendarUnitHour|NSCalendarUnitMinute fromDate:self.startPicker.date];
-    NSDateComponents *end = [NSCalendar.currentCalendar components:NSCalendarUnitHour|NSCalendarUnitMinute fromDate:self.endPicker.date];
-    if (start.hour == end.hour && start.minute == end.minute) {
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"时间范围不对" message:@"开始时间和结束时间不能相同。" preferredStyle:UIAlertControllerStyleAlert];
+    [self.view endEditing:YES];
+    NSInteger start = 0;
+    NSInteger end = 0;
+    NSString *text = [self.rangeField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!BDSParseLaunchRange(text, &start, &end)) {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"时间范围不对" message:@"写成 08:01-10:02 这样的开始和结束。" preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
         [self presentViewController:alert animated:YES completion:nil];
         return;
     }
+    NSDate *when = BDSPickLaunchDate(start, end, NSDate.date);
+    NSDateComponents *parts = [BDSLaunchCalendar() components:NSCalendarUnitYear|NSCalendarUnitMonth|NSCalendarUnitDay|NSCalendarUnitHour|NSCalendarUnitMinute fromDate:when];
     NSDictionary *config = @{
         @"enabled": @(self.enabledSwitch.on),
-        @"startHour": @(start.hour),
-        @"startMinute": @(start.minute),
-        @"endHour": @(end.hour),
-        @"endMinute": @(end.minute),
+        @"rangeText": text,
+        @"startHour": @(start / 60),
+        @"startMinute": @(start % 60),
+        @"endHour": @(end / 60),
+        @"endMinute": @(end % 60),
+        @"plannedDay": BDSLaunchDayKey(when),
+        @"plannedHour": @(parts.hour),
+        @"plannedMinute": @(parts.minute),
+        @"plannedText": BDSLaunchClockText(when),
     };
     if (![config writeToFile:BDSLaunchConfigPath atomically:YES]) {
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"没有保存" message:@"定时设置没有写进手机。" preferredStyle:UIAlertControllerStyleAlert];
@@ -1572,8 +1691,11 @@ static NSDictionary *BDSLaunchConfig(void) {
         [self presentViewController:alert animated:YES completion:nil];
         return;
     }
-    [[NSFileManager defaultManager] removeItemAtPath:BDSLaunchStatePath error:nil];
-    [self.navigationController popViewControllerAnimated:YES];
+    NSMutableDictionary *state = [[NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath] mutableCopy] ?: [NSMutableDictionary dictionary];
+    [state removeObjectForKey:@"lastWindow"];
+    [state removeObjectForKey:@"lastError"];
+    [state writeToFile:BDSLaunchStatePath atomically:YES];
+    [self refreshRecord];
 }
 
 @end

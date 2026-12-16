@@ -1,12 +1,13 @@
 #import <Foundation/Foundation.h>
+#import <stdlib.h>
 #import <dlfcn.h>
 #import <spawn.h>
 #import <sys/stat.h>
 #import <sys/wait.h>
 #import <unistd.h>
 
+// 12.16.05：按保存时随机到的那一分钟打开，并记下年月日时分。
 // 12.16.04：安装后由 launchd 拉起。到点用手机用户执行 uiopen，屏幕会亮。
-// 只打开当前容器里的极速，到结束时间不关 App。
 
 extern char **environ;
 
@@ -88,19 +89,63 @@ static BOOL BDSLaunchBaidu(NSString **errorOut) {
     return NO;
 }
 
-static NSString *BDSWindowKey(NSDate *now, NSInteger start, NSInteger end) {
+static NSCalendar *BDSCalendar(void) {
     NSCalendar *calendar = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
     calendar.timeZone = NSTimeZone.systemTimeZone;
-    NSDateComponents *parts = [calendar components:NSCalendarUnitYear|NSCalendarUnitMonth|NSCalendarUnitDay|NSCalendarUnitHour|NSCalendarUnitMinute fromDate:now];
-    NSInteger minute = parts.hour * 60 + parts.minute;
-    BOOL overnight = start > end;
-    BOOL inside = overnight ? (minute >= start || minute < end) : (minute >= start && minute < end);
-    if (!inside || start == end) return nil;
-    if (overnight && minute < end) {
-        NSDate *anchor = [calendar dateByAddingUnit:NSCalendarUnitDay value:-1 toDate:now options:0];
-        parts = [calendar components:NSCalendarUnitYear|NSCalendarUnitMonth|NSCalendarUnitDay fromDate:anchor];
-    }
+    return calendar;
+}
+
+static NSString *BDSDayKey(NSDate *date) {
+    NSDateComponents *parts = [BDSCalendar() components:NSCalendarUnitYear|NSCalendarUnitMonth|NSCalendarUnitDay fromDate:date];
     return [NSString stringWithFormat:@"%04ld-%02ld-%02ld", (long)parts.year, (long)parts.month, (long)parts.day];
+}
+
+static NSString *BDSClockText(NSDate *date) {
+    NSDateComponents *parts = [BDSCalendar() components:NSCalendarUnitYear|NSCalendarUnitMonth|NSCalendarUnitDay|NSCalendarUnitHour|NSCalendarUnitMinute fromDate:date];
+    return [NSString stringWithFormat:@"%ld年%02ld月%02ld日 %02ld时%02ld分",
+            (long)parts.year, (long)parts.month, (long)parts.day, (long)parts.hour, (long)parts.minute];
+}
+
+static NSDate *BDSDateAtMinute(NSDate *day, NSInteger minute) {
+    NSCalendar *calendar = BDSCalendar();
+    NSDateComponents *parts = [calendar components:NSCalendarUnitYear|NSCalendarUnitMonth|NSCalendarUnitDay fromDate:day];
+    parts.hour = minute / 60;
+    parts.minute = minute % 60;
+    parts.second = 0;
+    return [calendar dateFromComponents:parts];
+}
+
+static NSDate *BDSPickLaunchDate(NSInteger start, NSInteger end, NSDate *now) {
+    NSCalendar *calendar = BDSCalendar();
+    NSDate *tomorrow = [calendar dateByAddingUnit:NSCalendarUnitDay value:1 toDate:now options:0];
+    NSMutableArray<NSDate *> *choices = [NSMutableArray array];
+    void (^consider)(NSDate *, NSInteger) = ^(NSDate *day, NSInteger minute) {
+        NSDate *when = BDSDateAtMinute(day, minute);
+        if (when && [when timeIntervalSinceDate:now] >= -59) [choices addObject:when];
+    };
+    if (start <= end) {
+        for (NSInteger minute = start; minute <= end; minute++) consider(now, minute);
+        if (!choices.count) for (NSInteger minute = start; minute <= end; minute++) consider(tomorrow, minute);
+    } else {
+        for (NSInteger minute = start; minute < 24 * 60; minute++) consider(now, minute);
+        for (NSInteger minute = 0; minute <= end; minute++) consider(now, minute);
+        for (NSInteger minute = 0; minute <= end; minute++) consider(tomorrow, minute);
+        if (!choices.count) for (NSInteger minute = start; minute < 24 * 60; minute++) consider(tomorrow, minute);
+    }
+    if (!choices.count) return BDSDateAtMinute(tomorrow, start);
+    return choices[arc4random_uniform((uint32_t)choices.count)];
+}
+
+static void BDSWritePlan(NSMutableDictionary *config, NSDate *when) {
+    NSDateComponents *parts = [BDSCalendar() components:NSCalendarUnitHour|NSCalendarUnitMinute fromDate:when];
+    config[@"plannedDay"] = BDSDayKey(when);
+    config[@"plannedHour"] = @(parts.hour);
+    config[@"plannedMinute"] = @(parts.minute);
+    config[@"plannedText"] = BDSClockText(when);
+    [config writeToFile:BDSLaunchConfigPath atomically:YES];
+    const char *path = BDSLaunchConfigPath.fileSystemRepresentation;
+    chmod(path, 0666);
+    chown(path, 501, 501);
 }
 
 int main(int argc, char *argv[]) {
@@ -109,19 +154,31 @@ int main(int argc, char *argv[]) {
         [NSTimeZone resetSystemTimeZone];
         while (1) {
             BDSNoteState(@{@"heartbeat": NSDate.date});
-            NSDictionary *config = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchConfigPath];
+            NSMutableDictionary *config = [[NSDictionary dictionaryWithContentsOfFile:BDSLaunchConfigPath] mutableCopy];
             if ([config[@"enabled"] boolValue]) {
                 NSInteger start = BDSInt(config, @"startHour", 9) * 60 + BDSInt(config, @"startMinute", 0);
                 NSInteger end = BDSInt(config, @"endHour", 12) * 60 + BDSInt(config, @"endMinute", 0);
-                NSString *window = BDSWindowKey(NSDate.date, start, end);
-                if (window.length) {
-                    NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath];
-                    if (![state[@"lastWindow"] isEqualToString:window]) {
-                        NSString *error = nil;
-                        if (BDSLaunchBaidu(&error)) {
-                            BDSNoteState(@{@"lastWindow": window, @"lastLaunch": NSDate.date, @"lastError": @""});
-                        } else if (error.length) {
-                            BDSNoteState(@{@"lastError": error, @"lastAttempt": NSDate.date});
+                NSString *plannedDay = [config[@"plannedDay"] isKindOfClass:NSString.class] ? config[@"plannedDay"] : @"";
+                NSString *today = BDSDayKey(NSDate.date);
+                if (!plannedDay.length || [plannedDay compare:today] == NSOrderedAscending) {
+                    BDSWritePlan(config, BDSPickLaunchDate(start, end, NSDate.date));
+                } else if ([plannedDay isEqualToString:today]) {
+                    NSInteger hour = BDSInt(config, @"plannedHour", -1);
+                    NSInteger minute = BDSInt(config, @"plannedMinute", -1);
+                    NSDateComponents *nowParts = [BDSCalendar() components:NSCalendarUnitHour|NSCalendarUnitMinute fromDate:NSDate.date];
+                    NSString *token = [config[@"plannedText"] isKindOfClass:NSString.class] ? config[@"plannedText"] : @"";
+                    if (nowParts.hour == hour && nowParts.minute == minute && token.length) {
+                        NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath];
+                        if (![state[@"lastWindow"] isEqualToString:token]) {
+                            NSString *error = nil;
+                            if (BDSLaunchBaidu(&error)) {
+                                NSMutableArray *log = [[state[@"launches"] isKindOfClass:NSArray.class] ? state[@"launches"] : @[] mutableCopy];
+                                [log insertObject:BDSClockText(NSDate.date) atIndex:0];
+                                if (log.count > 30) [log removeObjectsInRange:NSMakeRange(30, log.count - 30)];
+                                BDSNoteState(@{@"lastWindow": token, @"lastLaunch": NSDate.date, @"lastError": @"", @"launches": log});
+                            } else if (error.length) {
+                                BDSNoteState(@{@"lastError": error, @"lastAttempt": NSDate.date});
+                            }
                         }
                     }
                 }
