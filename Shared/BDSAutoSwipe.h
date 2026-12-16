@@ -1548,7 +1548,10 @@ static void BDSASScanViewTreeOnce(UIView *v, UIWindow *w, BDSASScreenScan *scan,
                            [safeT isEqualToString:@"跳过广告"] || [safeT isEqualToString:@"跳过"] ||
                            [safeT isEqualToString:@"残忍离开"] || [safeT isEqualToString:@"坚持离开"] ||
                            [safeT isEqualToString:@"放弃"] || [safeT isEqualToString:@"放弃奖励"]);
-            if (byClass || byWord) {
+            // 12.16.01：始页右上角「跳过」只交给选择兴趣，不记成广告关闭按钮。
+            BOOL interestCornerSkip = [safeT isEqualToString:@"跳过"] &&
+                CGRectGetMidX(box) >= scr.width * 0.65 && CGRectGetMidY(box) <= scr.height * 0.16;
+            if ((byClass || byWord) && !interestCornerSkip) {
                 CGFloat maxW = (safeT.length >= 2) ? 140.0 : (byClass ? 100.0 : 68.0);
                 CGFloat maxH = byClass ? 100.0 : 68.0;
                 if (box.size.width >= 12 && box.size.width <= maxW &&
@@ -2301,8 +2304,8 @@ static UIView *BDSASFindCardTopRightClose(UIView *container, UIWindow *host, BOO
             NSString *t = BDSASViewText(v) ?: @"";
             if (!BDSASHasExcludedWord(t) && t.length <= 2) {
                 CGRect b = [v convertRect:v.bounds toView:host];
-                if (b.size.width >= 12 && b.size.width <= 58 &&
-                    b.size.height >= 12 && b.size.height <= 58 &&
+                if (b.size.width >= 12 && b.size.width <= 72 &&
+                    b.size.height >= 12 && b.size.height <= 72 &&
                     fabs(b.size.width - b.size.height) <= 16) {
                     BOOL topRight = (CGRectGetMidX(b) >= CGRectGetMaxX(cBox) - 62 &&
                                      CGRectGetMidX(b) <= CGRectGetMaxX(cBox) + 32 &&
@@ -2331,12 +2334,16 @@ static UIView *BDSASResolveCardContainerFromLabel(UIView *labelView, UIWindow *h
     if (!labelView || !host) return nil;
     CGSize scr = host.bounds.size;
     UIView *card = labelView.superview;
-    for (int i = 0; i < 6 && card.superview && card.superview != host; i++) {
+    UIView *best = nil;
+    for (int i = 0; i < 8 && card && card != host; i++) {
         CGRect cb = [card convertRect:card.bounds toView:host];
-        if (cb.size.width >= scr.width * 0.56 && cb.size.height >= 150) break;
+        BOOL cardSized = cb.size.width >= scr.width * 0.56 && cb.size.width <= scr.width * 0.94 &&
+                         cb.size.height >= 150 && cb.size.height <= scr.height * 0.82;
+        if (cardSized) { best = card; break; }
+        if (!card.superview || card.superview == host) break;
         card = card.superview;
     }
-    return card;
+    return best ?: labelView.superview;
 }
 
 // 规则 E1（#21 始页弹窗）：图1「选择兴趣」——绝不选任何兴趣，随机 1–3s 后只点右上角「跳过」
@@ -2501,8 +2508,14 @@ static void BDSASTickOnce(uint64_t gen) {
     BOOL matchedNovelVC = NO;
     for (UIViewController *vc in [vcs reverseObjectEnumerator]) {
         if ([vc isKindOfClass:UIAlertController.class]) {
-            BDSASScheduleTick(gen);
-            return;
+            UIAlertController *alert = (UIAlertController *)vc;
+            NSString *blob = [NSString stringWithFormat:@"%@ %@", alert.title ?: @"", alert.message ?: @""];
+            BOOL notifyAsk = [blob containsString:@"想发送通知"] || [blob containsString:@"包含兴趣内容"];
+            // 12.16.01：通知询问要留下来点「不允许」。别的警告框仍整轮退出。
+            if (!notifyAsk) {
+                BDSASScheduleTick(gen);
+                return;
+            }
         }
         NSString *cn = NSStringFromClass(vc.class);
         if (!sensReason && BDSASClassIsSensitivePage(cn)) sensReason = cn;
@@ -2564,6 +2577,16 @@ static void BDSASTickOnce(uint64_t gen) {
     BOOL adVisible = onHomeRoot
         ? (scan.hasAdFinished || scan.adCloseBtn != nil)
         : (scan.hasAdPresent || scan.hasAdFinished || videoAdTrigger);
+    // 12.16.01：选择兴趣、累计获得、想发送通知在屏上时，不进广告 8–15 秒停留。
+    BOOL startupPopup = BDSASPopupOn() && (
+        (BDSASPopupSplashOn() && scan.hasInterestPage && scan.interestSkipBtn != nil) ||
+        (BDSASPopupHomeOn() && scan.homeEarnCardLabel != nil) ||
+        (BDSASPopupHomeOn() && scan.hasNotifyDialogTitle && scan.notifyDenyBtn != nil));
+    if (startupPopup) {
+        adVisible = NO;
+        g_bdsASAdDwellUntil = 0;
+        g_bdsASAdDwellNoted = NO;
+    }
     if (!adVisible) {
         g_bdsASAdDwellUntil = 0;
         g_bdsASAdDwellNoted = NO;
