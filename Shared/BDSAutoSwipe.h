@@ -1298,7 +1298,9 @@ static BOOL BDSASWalkFindText(UIView *v, UIWindow *w, BOOL (^match)(NSString *te
 @property(nonatomic,strong) UIWindow *adCloseWin;
 @property(nonatomic,assign) CGFloat adCloseArea;
 @property(nonatomic,assign) BOOL hasRewardTitle;
+@property(nonatomic,strong) UIView *rewardTitleView;
 @property(nonatomic,strong) UIView *rewardClaimBtn;
+@property(nonatomic,strong) UIView *rewardTomorrowBtn;
 @property(nonatomic,strong) UIWindow *rewardWin;
 @property(nonatomic,strong) UIView *unlockedTitleView;
 @property(nonatomic,strong) UIWindow *unlockedWin;
@@ -1480,12 +1482,18 @@ static void BDSASScanViewTreeOnce(UIView *v, UIWindow *w, BDSASScreenScan *scan,
                 }
             }
 
-            // 5) 连续看视频奖励 + 立即领取（严格仅匹配精确标题「连续看视频奖励」，绝不与图4签到红卡交叉）
+            // 5) 连续看视频奖励。有「立即领取」点领取；这张错失卡按钮是「明日一定来」，点卡片下面的 ×
             if (!scan.hasRewardTitle && t.length <= 24 && [t containsString:@"连续看视频奖励"]) {
                 scan.hasRewardTitle = YES;
+                scan.rewardTitleView = v;
+                scan.rewardWin = w;
             }
             if (!scan.rewardClaimBtn && [t isEqualToString:@"立即领取"]) {
                 scan.rewardClaimBtn = v;
+                scan.rewardWin = w;
+            }
+            if (!scan.rewardTomorrowBtn && [t isEqualToString:@"明日一定来"]) {
+                scan.rewardTomorrowBtn = v;
                 scan.rewardWin = w;
             }
 
@@ -1599,12 +1607,29 @@ static BDSASScreenScan *BDSASRunSinglePassScan(void) {
     return scan;
 }
 
-// 规则 B：「连续看视频奖励」+「立即领取」（复用单遍扫描结果）
+static UIView *BDSASFindCardTopRightClose(UIView *container, UIWindow *host, BOOL allowBottomCenter);
+static UIView *BDSASResolveCardContainerFromLabel(UIView *labelView, UIWindow *host);
+
+// 规则 B：「连续看视频奖励」。有「立即领取」就点领取。错失卡没有领取，点卡片正下方的 ×，再没有才点「明日一定来」
 static BOOL BDSASTryClaimContinuousVideoReward(BDSASScreenScan *scan) {
-    if (!scan.hasRewardTitle || !scan.rewardClaimBtn || !scan.rewardWin) return NO;
-    if (BDSASSafeSingleTap(scan.rewardClaimBtn, scan.rewardWin)) {
+    if (!scan.hasRewardTitle || !scan.rewardWin) return NO;
+    if (scan.rewardClaimBtn && BDSASSafeSingleTap(scan.rewardClaimBtn, scan.rewardWin)) {
         g_bdsASStatPopupClaim++;
         BDSASLog(@"关闭弹窗：点击「连续看视频奖励·立即领取」");
+        return YES;
+    }
+    if (scan.rewardTitleView) {
+        UIView *card = BDSASResolveCardContainerFromLabel(scan.rewardTitleView, scan.rewardWin);
+        UIView *closeBtn = BDSASFindCardTopRightClose(card, scan.rewardWin, YES);
+        if (closeBtn && BDSASSafeSingleTap(closeBtn, scan.rewardWin)) {
+            g_bdsASStatPopupClaim++;
+            BDSASLog(@"关闭弹窗：点击「连续看视频奖励」下方 ×");
+            return YES;
+        }
+    }
+    if (scan.rewardTomorrowBtn && BDSASSafeSingleTap(scan.rewardTomorrowBtn, scan.rewardWin)) {
+        g_bdsASStatPopupClaim++;
+        BDSASLog(@"关闭弹窗：点击「连续看视频奖励·明日一定来」");
         return YES;
     }
     return NO;
@@ -2472,44 +2497,19 @@ static UIView *BDSASFindNamedView(UIView *root, NSString *needle, int depth) {
     return nil;
 }
 
-static BOOL BDSASCoversHost(UIView *view, UIWindow *host) {
-    if (!view || !host || view == host) return NO;
-    CGRect frame = [view convertRect:view.bounds toView:host];
-    return frame.size.width >= CGRectGetWidth(host.bounds) * 0.85
-        && frame.size.height >= CGRectGetHeight(host.bounds) * 0.85;
-}
-
-static void BDSASRemoveEarnMask(UIView *start, UIWindow *host) {
-    UIView *root = host.rootViewController.view;
-    UIView *layer = start;
-    for (int i = 0; i < 4 && layer && layer != host && layer != root && ![layer isKindOfClass:UIWindow.class]; i++) {
-        UIView *parent = layer.superview;
-        BOOL cover = BDSASCoversHost(layer, host);
-        if (layer.subviews.count == 0 || cover) {
-            [layer removeFromSuperview];
-            layer = parent;
-            if (!cover) break;
-            continue;
-        }
-        break;
-    }
-    if (!root) return;
-    for (UIView *sib in [root.subviews copy]) {
-        if (sib != root && BDSASCoversHost(sib, host) && sib.subviews.count == 0) {
-            [sib removeFromSuperview];
-        }
-    }
-}
-
 static BOOL BDSASRemoveEarnPopup(UIWindow *host) {
     if (!host) return NO;
     UIView *popup = BDSASFindNamedView(host, @"BDPGrowthSystemWelfarePackageWithdrawalView", 0);
     if (!popup) return NO;
     NSString *cls = NSStringFromClass(popup.class);
     UIView *mask = popup.superview;
+    UIView *root = host.rootViewController.view;
     [popup removeFromSuperview];
-    BDSASRemoveEarnMask(mask, host);
-    BDSASLog([NSString stringWithFormat:@"累计获得：已拿掉白卡和灰层 [%@]", cls]);
+    // 只拿白卡。父层还有别的内容就不动，避免把推荐页一起拆成白屏。
+    if (mask && mask != host && mask != root && ![mask isKindOfClass:UIWindow.class] && mask.subviews.count == 0) {
+        [mask removeFromSuperview];
+    }
+    BDSASLog([NSString stringWithFormat:@"累计获得：已拿掉白卡 [%@]", cls]);
     return YES;
 }
 
@@ -2759,7 +2759,8 @@ static void BDSASTickOnce(uint64_t gen) {
     BOOL startupPopup = BDSASPopupOn() && (
         (BDSASPopupSplashOn() && scan.hasInterestPage && scan.interestSkipBtn != nil) ||
         (BDSASPopupHomeOn() && scan.homeEarnCardLabel != nil) ||
-        (BDSASPopupHomeOn() && scan.hasNotifyDialogTitle && scan.notifyDenyBtn != nil));
+        (BDSASPopupHomeOn() && scan.hasNotifyDialogTitle && scan.notifyDenyBtn != nil) ||
+        (BDSASPopupVideoOn() && scan.hasRewardTitle));
     if (startupPopup) {
         adVisible = NO;
         g_bdsASAdDwellUntil = 0;
