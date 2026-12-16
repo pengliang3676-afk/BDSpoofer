@@ -16,6 +16,7 @@
 //    【九、入口构造】constructor 启动装配（只装已开启模块的钩子，禁区关闭零挂钩）
 //  --------------------------------------------------------------------------
 //
+//  12.16.10：定时后台改由系统拉起，锁屏也会亮屏打开。dylib 行为没变。
 //  12.16.09：定时输入改成四个数字框。dylib 行为没变。
 //  12.16.08：定时启动按这一次保存的时间用 baiduboxlite:// 打开极速。dylib 行为没变。
 //  12.16.07：定时启动保存后有已保存状态。dylib 行为没变。
@@ -2926,7 +2927,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.16.09）=========="];
+    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.16.10）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -7081,7 +7082,7 @@ static NSString *BDSConfigRest(void) {
     NSString *batText = cfgBool(@"spoofBattery", NO)
         ? [NSString stringWithFormat:@"电量 %ld%%", (long)lroundf(bds_battery_level() * 100.0f)]
         : @"电量真机";
-    return [NSString stringWithFormat:@"IP %@ · %@ · 12.16.09", ipText, batText];
+    return [NSString stringWithFormat:@"IP %@ · %@ · 12.16.10", ipText, batText];
 }
 
 static NSString *BDSConfigSummary(void) {
@@ -7557,7 +7558,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.16.09";
+    page.title=@"卐解 12.16.10";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.tierSummary=BDSTierSummaryLine(g_config);
@@ -9287,7 +9288,7 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
 
     // 导出纯文本报告（复制 / 分享 TXT 共用，严格按六级顺序排版）
     NSMutableString *plain = [NSMutableString string];
-    [plain appendFormat:@"【卐解 12.16.09 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
+    [plain appendFormat:@"【卐解 12.16.10 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
         verdictTitle, verdictSub, BDSConfigRest()];
     for (NSDictionary *sec in sections) {
         [plain appendFormat:@"\n========== %@（%@）==========\n", sec[@"title"], sec[@"badge"]];

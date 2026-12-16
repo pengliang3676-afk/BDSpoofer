@@ -18,22 +18,53 @@ fi
 
 DAEMON_BIN="$ROOT_PREFIX/usr/libexec/BDSLaunchDaemon"
 DAEMON_PLIST="$ROOT_PREFIX/Library/LaunchDaemons/com.codex.bdspoofer.launch.plist"
+AGENT_DIR="/var/mobile/Library/LaunchAgents"
+AGENT_PLIST="$AGENT_DIR/com.codex.bdspoofer.launch.plist"
 if [ -f "$DAEMON_BIN" ]; then
     chown root:wheel "$DAEMON_BIN" 2>/dev/null || true
     chmod 0755 "$DAEMON_BIN" 2>/dev/null || true
 fi
-if [ -f "$DAEMON_PLIST" ] && command -v launchctl >/dev/null 2>&1; then
-    chown root:wheel "$DAEMON_PLIST" 2>/dev/null || true
-    chmod 0644 "$DAEMON_PLIST" 2>/dev/null || true
-    launchctl bootout system "$DAEMON_PLIST" >/dev/null 2>&1 || true
-    launchctl unload "$DAEMON_PLIST" >/dev/null 2>&1 || true
-    launchctl bootstrap system "$DAEMON_PLIST" >/dev/null 2>&1 || true
-    launchctl load "$DAEMON_PLIST" >/dev/null 2>&1 || true
-    launchctl enable system/com.codex.bdspoofer.launch >/dev/null 2>&1 || true
-    launchctl kickstart -k system/com.codex.bdspoofer.launch >/dev/null 2>&1 || true
+mkdir -p "$AGENT_DIR"
+cat > "$AGENT_PLIST" << EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.codex.bdspoofer.launch</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>${DAEMON_BIN}</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+</dict>
+</plist>
+EOF
+chown 501:501 "$AGENT_PLIST" 2>/dev/null || true
+chmod 0644 "$AGENT_PLIST" 2>/dev/null || true
+LAUNCHCTL="launchctl"
+if [ -x /var/jb/usr/bin/launchctl ]; then
+    LAUNCHCTL="/var/jb/usr/bin/launchctl"
+elif [ -x /var/jb/bin/launchctl ]; then
+    LAUNCHCTL="/var/jb/bin/launchctl"
 fi
-if [ -x "$DAEMON_BIN" ]; then
-    "$DAEMON_BIN" >/dev/null 2>&1 &
+killall BDSLaunchDaemon >/dev/null 2>&1 || true
+if [ -f "$DAEMON_PLIST" ]; then
+    "$LAUNCHCTL" bootout system "$DAEMON_PLIST" >/dev/null 2>&1 || true
+    "$LAUNCHCTL" unload "$DAEMON_PLIST" >/dev/null 2>&1 || true
 fi
+"$LAUNCHCTL" bootout gui/501 "$AGENT_PLIST" >/dev/null 2>&1 || true
+"$LAUNCHCTL" bootout user/501 "$AGENT_PLIST" >/dev/null 2>&1 || true
+"$LAUNCHCTL" bootstrap gui/501 "$AGENT_PLIST" >/dev/null 2>&1 || true
+"$LAUNCHCTL" bootstrap user/501 "$AGENT_PLIST" >/dev/null 2>&1 || true
+"$LAUNCHCTL" enable gui/501/com.codex.bdspoofer.launch >/dev/null 2>&1 || true
+"$LAUNCHCTL" enable user/501/com.codex.bdspoofer.launch >/dev/null 2>&1 || true
+"$LAUNCHCTL" kickstart -k gui/501/com.codex.bdspoofer.launch >/dev/null 2>&1 || true
+"$LAUNCHCTL" kickstart -k user/501/com.codex.bdspoofer.launch >/dev/null 2>&1 || true
 
 exit 0

@@ -4,11 +4,17 @@ if [ "$(dpkg --print-architecture 2>/dev/null)" = "iphoneos-arm" ]; then
     ROOT_PREFIX=""
 fi
 DAEMON_PLIST="$ROOT_PREFIX/Library/LaunchDaemons/com.codex.bdspoofer.launch.plist"
-if [ -f "$DAEMON_PLIST" ] && command -v launchctl >/dev/null 2>&1; then
+AGENT_PLIST="/var/mobile/Library/LaunchAgents/com.codex.bdspoofer.launch.plist"
+if command -v launchctl >/dev/null 2>&1; then
     launchctl bootout system "$DAEMON_PLIST" >/dev/null 2>&1 || true
     launchctl unload "$DAEMON_PLIST" >/dev/null 2>&1 || true
     launchctl disable system/com.codex.bdspoofer.launch >/dev/null 2>&1 || true
+    launchctl bootout gui/501 "$AGENT_PLIST" >/dev/null 2>&1 || true
+    launchctl bootout user/501 "$AGENT_PLIST" >/dev/null 2>&1 || true
+    launchctl disable gui/501/com.codex.bdspoofer.launch >/dev/null 2>&1 || true
+    launchctl disable user/501/com.codex.bdspoofer.launch >/dev/null 2>&1 || true
 fi
+killall BDSLaunchDaemon >/dev/null 2>&1 || true
 if command -v uicache >/dev/null 2>&1; then
     uicache -u com.codex.bdspoofer.cranemanager >/dev/null 2>&1 || true
 fi

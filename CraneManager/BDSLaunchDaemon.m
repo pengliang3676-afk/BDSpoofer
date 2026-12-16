@@ -8,6 +8,7 @@
 #import <sys/wait.h>
 #import <unistd.h>
 
+// 12.16.10：由系统后台拉起，管理器退到后台或锁屏后仍看时间。到点先点亮屏幕再打开。
 // 12.16.08：到点用 baiduboxlite:// 打开。这一次没打开成功就继续试，同一天再保存一次就按新的时间再开。
 // 12.16.06：管理器打开时也会拉起这一进程。已经有一份在跑就退出。
 // 12.16.05：按保存时随机到的那一分钟打开，并记下年月日时分。
@@ -75,7 +76,15 @@ static BOOL BDSCallWorkspaceBool(id workspace, SEL sel, id arg) {
     return value;
 }
 
+static void BDSWakeScreen(void) {
+    void *handle = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_NOW);
+    if (!handle) return;
+    void (*undim)(void) = dlsym(handle, "SBSUndimScreen");
+    if (undim) undim();
+}
+
 static BOOL BDSLaunchBaidu(NSString **errorOut) {
+    BDSWakeScreen();
     const char *url = "baiduboxlite://";
     const char *tools[] = {"/var/jb/usr/bin/uiopen", "/usr/bin/uiopen", NULL};
     int lastStatus = -1;

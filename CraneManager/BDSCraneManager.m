@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.16.10：定时后台改由系统拉起。管理器退到后台或锁屏后仍会点亮屏幕并打开极速。
 //  12.16.09：定时改成四个数字框，中间只留冒号。保存后可以退到桌面，到点由后台打开。
 //  12.16.08：到点用 baiduboxlite:// 打开极速，命令没成功就不记成已打开。每次保存各开一次，同一天再保存就按新的时间再开。
 //  12.16.07：保存后按钮变成灰色「已保存」。管理器自己每 5 秒看时间并打开极速，不单靠外部后台。
@@ -50,6 +51,7 @@
 #import <spawn.h>
 #import <stdlib.h>
 #import <sys/file.h>
+#import <sys/stat.h>
 #import <sys/wait.h>
 #import <unistd.h>
 extern char **environ;
@@ -783,7 +785,7 @@ static void BDSStartLaunchTicker(void);
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.16.09";
+    self.title = @"卍解 12.16.10";
     BDSStartLaunchTicker();
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -1274,30 +1276,39 @@ static void BDSEnsureLaunchDaemon(void) {
         BDSWriteLaunchState(@{@"startDetail": @"没有找到后台程序"});
         return;
     }
-    posix_spawnattr_t attr;
-    posix_spawnattr_init(&attr);
-    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
-    pid_t pid = 0;
-    char *argv[] = {(char *)bin, NULL};
-    int rc = posix_spawn(&pid, bin, NULL, &attr, argv, environ);
-    posix_spawnattr_destroy(&attr);
-    if (rc != 0) rc = posix_spawn(&pid, bin, NULL, NULL, argv, environ);
-    const char *launchers[] = {"/var/jb/usr/bin/launchctl", "/var/jb/bin/launchctl", "/usr/bin/launchctl", NULL};
-    char domain[32];
-    snprintf(domain, sizeof domain, "gui/%u", getuid());
     NSString *agentPath = @"/var/mobile/Library/LaunchAgents/com.codex.bdspoofer.launch.plist";
     [@{@"Label": @"com.codex.bdspoofer.launch",
        @"ProgramArguments": @[[NSString stringWithUTF8String:bin]],
        @"RunAtLoad": @YES,
-       @"KeepAlive": @YES} writeToFile:agentPath atomically:YES];
+       @"KeepAlive": @YES,
+       @"ThrottleInterval": @10} writeToFile:agentPath atomically:YES];
+    chmod(agentPath.fileSystemRepresentation, 0644);
+    chown(agentPath.fileSystemRepresentation, 501, 501);
+    const char *launchers[] = {"/var/jb/usr/bin/launchctl", "/var/jb/bin/launchctl", "/usr/bin/launchctl", "/sbin/launchctl", NULL};
+    const char *domains[] = {"gui/501", "user/501", NULL};
+    const char *systemPlists[] = {"/var/jb/Library/LaunchDaemons/com.codex.bdspoofer.launch.plist", "/Library/LaunchDaemons/com.codex.bdspoofer.launch.plist", NULL};
+    int started = -1;
     for (int i = 0; launchers[i]; i++) {
         if (access(launchers[i], X_OK) != 0) continue;
-        char *bootout[] = {(char *)launchers[i], "bootout", domain, (char *)agentPath.UTF8String, NULL};
-        BDSSpawnSimple(launchers[i], bootout);
-        char *boot[] = {(char *)launchers[i], "bootstrap", domain, (char *)agentPath.UTF8String, NULL};
-        if (BDSSpawnSimple(launchers[i], boot) == 0) break;
+        for (int p = 0; systemPlists[p]; p++) {
+            char *bootoutSystem[] = {(char *)launchers[i], "bootout", "system", (char *)systemPlists[p], NULL};
+            BDSSpawnSimple(launchers[i], bootoutSystem);
+        }
+        for (int d = 0; domains[d]; d++) {
+            char *bootout[] = {(char *)launchers[i], "bootout", (char *)domains[d], (char *)agentPath.UTF8String, NULL};
+            BDSSpawnSimple(launchers[i], bootout);
+            char *boot[] = {(char *)launchers[i], "bootstrap", (char *)domains[d], (char *)agentPath.UTF8String, NULL};
+            if (BDSSpawnSimple(launchers[i], boot) == 0) started = 0;
+            char service[80];
+            snprintf(service, sizeof service, "%s/com.codex.bdspoofer.launch", domains[d]);
+            char *enable[] = {(char *)launchers[i], "enable", service, NULL};
+            BDSSpawnSimple(launchers[i], enable);
+            char *kick[] = {(char *)launchers[i], "kickstart", "-k", service, NULL};
+            if (BDSSpawnSimple(launchers[i], kick) == 0) started = 0;
+        }
+        if (started == 0) break;
     }
-    if (rc != 0) BDSWriteLaunchState(@{@"startDetail": [NSString stringWithFormat:@"后台启动失败 %d", rc]});
+    if (started != 0) BDSWriteLaunchState(@{@"startDetail": @"后台没交给系统"});
 }
 
 static void BDSLaunchTick(void) {
@@ -1956,7 +1967,7 @@ static void BDSStartLaunchTicker(void) {
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 1) return @"点进格子打数字，比如 20:30。冒号不用打，满两位跳到下一格。每次保存，在这个范围里随机一个分钟打开极速。同一天再保存一次，就按新的时间再打开。保存后可以退到桌面。屏幕会亮。打开的是当前容器。到点不关 App。";
+    if (section == 1) return @"点进格子打数字，比如 20:30。冒号不用打，满两位跳到下一格。每次保存，在这个范围里随机一个分钟打开极速。同一天再保存一次，就按新的时间再打开。保存后可以退到桌面，锁屏也会亮屏打开。打开的是当前容器。到点不关 App。";
     return nil;
 }
 
