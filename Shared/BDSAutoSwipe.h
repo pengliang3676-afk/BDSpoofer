@@ -2462,8 +2462,36 @@ static UIControl *BDSASEarnCloseControl(UIView *card, UIWindow *host) {
     return best;
 }
 
-// 累计获得白卡：调用弹窗自己的关闭方法。坐标点 × 会打在卡片上，卡片不消失。
+static UIView *BDSASFindNamedView(UIView *root, NSString *needle, int depth) {
+    if (!root || !needle.length || depth > 28 || root.hidden || root.alpha < 0.05) return nil;
+    if ([NSStringFromClass(root.class) containsString:needle]) return root;
+    for (UIView *sub in root.subviews) {
+        UIView *found = BDSASFindNamedView(sub, needle, depth + 1);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static BOOL BDSASRemoveEarnPopup(UIWindow *host) {
+    if (!host) return NO;
+    UIView *popup = BDSASFindNamedView(host, @"BDPGrowthSystemWelfarePackageWithdrawalView", 0);
+    if (!popup) return NO;
+    NSString *cls = NSStringFromClass(popup.class);
+    UIView *mask = popup.superview;
+    [popup removeFromSuperview];
+    if (mask && mask != host && ![mask isKindOfClass:UIWindow.class] && mask.subviews.count == 0) {
+        [mask removeFromSuperview];
+    }
+    BDSASLog([NSString stringWithFormat:@"累计获得：已拿掉 [%@]", cls]);
+    return YES;
+}
+
+// 累计获得白卡：这个类没有 close。再弹出来就把它从屏幕上拿掉。
 static BOOL BDSASDismissEarnCard(UIView *label, UIWindow *host) {
+    if (BDSASRemoveEarnPopup(host)) return YES;
+    for (UIWindow *w in BDSASVisibleWindows()) {
+        if (w != host && BDSASRemoveEarnPopup(w)) return YES;
+    }
     UIView *card = BDSASResolveCardContainerFromLabel(label, host);
     if (!card) card = label.superview;
     NSArray<NSString *> *names = @[@"close", @"dismiss", @"hide", @"closeAction", @"dismissView",
@@ -2516,7 +2544,7 @@ static BOOL BDSASTryCloseHomePopups(BDSASScreenScan *scan, NSTimeInterval now) {
         g_bdsASHomePopupDue = now + waitSec;
         if (!g_bdsASHomePopupNoted) {
             g_bdsASHomePopupNoted = YES;
-            BDSASLog([NSString stringWithFormat:(hasNotify ? @"首页弹窗：发现通知弹框，%.1fs 后点「不允许」" : @"首页弹窗：发现累计获得白卡，%.1fs 后调用它自己的关闭"), waitSec]);
+            BDSASLog([NSString stringWithFormat:(hasNotify ? @"首页弹窗：发现通知弹框，%.1fs 后点「不允许」" : @"首页弹窗：发现累计获得白卡，%.1fs 后拿掉"), waitSec]);
         }
         return NO;
     }
