@@ -53,18 +53,24 @@ if [ -x /var/jb/usr/bin/launchctl ]; then
 elif [ -x /var/jb/bin/launchctl ]; then
     LAUNCHCTL="/var/jb/bin/launchctl"
 fi
-killall BDSLaunchDaemon >/dev/null 2>&1 || true
-if [ -f "$DAEMON_PLIST" ]; then
-    "$LAUNCHCTL" bootout system "$DAEMON_PLIST" >/dev/null 2>&1 || true
-    "$LAUNCHCTL" unload "$DAEMON_PLIST" >/dev/null 2>&1 || true
-fi
-"$LAUNCHCTL" bootout gui/501 "$AGENT_PLIST" >/dev/null 2>&1 || true
-"$LAUNCHCTL" bootout user/501 "$AGENT_PLIST" >/dev/null 2>&1 || true
-"$LAUNCHCTL" bootstrap gui/501 "$AGENT_PLIST" >/dev/null 2>&1 || true
-"$LAUNCHCTL" bootstrap user/501 "$AGENT_PLIST" >/dev/null 2>&1 || true
-"$LAUNCHCTL" enable gui/501/com.codex.bdspoofer.launch >/dev/null 2>&1 || true
-"$LAUNCHCTL" enable user/501/com.codex.bdspoofer.launch >/dev/null 2>&1 || true
-"$LAUNCHCTL" kickstart -k gui/501/com.codex.bdspoofer.launch >/dev/null 2>&1 || true
-"$LAUNCHCTL" kickstart -k user/501/com.codex.bdspoofer.launch >/dev/null 2>&1 || true
+LOG="/var/mobile/Library/Preferences/com.codex.bdspoofer.launch.boot.txt"
+{
+    echo "bin=$DAEMON_BIN"
+    echo "plist=$DAEMON_PLIST"
+    echo "launchctl=$LAUNCHCTL"
+    "$LAUNCHCTL" bootout gui/501 "$AGENT_PLIST" || true
+    "$LAUNCHCTL" bootout user/501 "$AGENT_PLIST" || true
+    killall BDSLaunchDaemon || true
+    "$LAUNCHCTL" enable system/com.codex.bdspoofer.launch || true
+    if [ -f "$DAEMON_PLIST" ]; then
+        "$LAUNCHCTL" bootout system "$DAEMON_PLIST" || true
+        "$LAUNCHCTL" unload "$DAEMON_PLIST" || true
+        "$LAUNCHCTL" bootstrap system "$DAEMON_PLIST" && echo "bootstrap system ok" || echo "bootstrap system failed"
+        "$LAUNCHCTL" kickstart -k system/com.codex.bdspoofer.launch && echo "kickstart system ok" || echo "kickstart system failed"
+    else
+        echo "missing plist"
+    fi
+} > "$LOG" 2>&1 || true
+chmod 0666 "$LOG" 2>/dev/null || true
 
 exit 0

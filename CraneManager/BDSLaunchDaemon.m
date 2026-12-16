@@ -8,6 +8,7 @@
 #import <sys/wait.h>
 #import <unistd.h>
 
+// 12.16.11：挂在系统后台，单独写 daemonHeartbeat。息屏时先点亮屏幕，再用手机用户打开。
 // 12.16.10：由系统后台拉起，管理器退到后台或锁屏后仍看时间。到点先点亮屏幕再打开。
 // 12.16.08：到点用 baiduboxlite:// 打开。这一次没打开成功就继续试，同一天再保存一次就按新的时间再开。
 // 12.16.06：管理器打开时也会拉起这一进程。已经有一份在跑就退出。
@@ -77,6 +78,14 @@ static BOOL BDSCallWorkspaceBool(id workspace, SEL sel, id arg) {
 }
 
 static void BDSWakeScreen(void) {
+    void *iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW);
+    if (iokit) {
+        uint32_t (*declareActivity)(CFStringRef, uint32_t, uint32_t *) = dlsym(iokit, "IOPMAssertionDeclareUserActivity");
+        if (declareActivity) {
+            uint32_t assertionID = 0;
+            declareActivity(CFSTR("BDSLaunch"), 0, &assertionID);
+        }
+    }
     void *handle = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_NOW);
     if (!handle) return;
     void (*undim)(void) = dlsym(handle, "SBSUndimScreen");
@@ -87,21 +96,27 @@ static BOOL BDSLaunchBaidu(NSString **errorOut) {
     BDSWakeScreen();
     const char *url = "baiduboxlite://";
     const char *tools[] = {"/var/jb/usr/bin/uiopen", "/usr/bin/uiopen", NULL};
+    const char *launchers[] = {"/var/jb/usr/bin/launchctl", "/var/jb/bin/launchctl", "/sbin/launchctl", "/bin/launchctl", NULL};
     int lastStatus = -1;
     BOOL foundTool = NO;
+    const char *uiopen = NULL;
+    for (int i = 0; tools[i]; i++) {
+        if (access(tools[i], X_OK) == 0) { uiopen = tools[i]; break; }
+    }
+    if (uiopen && geteuid() == 0) {
+        foundTool = YES;
+        for (int i = 0; launchers[i]; i++) {
+            if (access(launchers[i], X_OK) != 0) continue;
+            char *args[] = {(char *)launchers[i], "asuser", "501", (char *)uiopen, (char *)url, NULL};
+            lastStatus = BDSSpawn(launchers[i], args, NO);
+            if (lastStatus == 0) return YES;
+        }
+    }
     for (int i = 0; tools[i]; i++) {
         if (access(tools[i], X_OK) != 0) continue;
         foundTool = YES;
         char *urlArgs[] = {(char *)tools[i], (char *)url, NULL};
         lastStatus = BDSSpawn(tools[i], urlArgs, YES);
-        if (lastStatus == 0) return YES;
-    }
-    const char *launchers[] = {"/var/jb/usr/bin/launchctl", "/var/jb/bin/launchctl", "/sbin/launchctl", "/bin/launchctl", NULL};
-    for (int i = 0; launchers[i] && foundTool; i++) {
-        if (access(launchers[i], X_OK) != 0) continue;
-        const char *uiopen = access("/var/jb/usr/bin/uiopen", X_OK) == 0 ? "/var/jb/usr/bin/uiopen" : "/usr/bin/uiopen";
-        char *args[] = {(char *)launchers[i], "asuser", "501", (char *)uiopen, (char *)url, NULL};
-        lastStatus = BDSSpawn(launchers[i], args, NO);
         if (lastStatus == 0) return YES;
     }
     dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_NOW);
@@ -190,7 +205,7 @@ int main(int argc, char *argv[]) {
         if (lockfd >= 0 && flock(lockfd, LOCK_EX | LOCK_NB) != 0) return 0;
         [NSTimeZone resetSystemTimeZone];
         while (1) {
-            BDSNoteState(@{@"heartbeat": NSDate.date});
+            BDSNoteState(@{@"heartbeat": NSDate.date, @"daemonHeartbeat": NSDate.date});
             NSMutableDictionary *config = [[NSDictionary dictionaryWithContentsOfFile:BDSLaunchConfigPath] mutableCopy];
             if ([config[@"enabled"] boolValue]) {
                 NSInteger start = BDSInt(config, @"startHour", 9) * 60 + BDSInt(config, @"startMinute", 0);

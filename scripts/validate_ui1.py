@@ -55,8 +55,8 @@ assert 'closeApp' not in manager and 'NSSelectorFromString(@"suspend")' not in m
 assert 'config[@"deviceProfileName"] ?: config[@"hwMachine"]' in manager
 assert 'config[@"targetedDeviceProfileName"] ?: config[@"targetedHwMachine"]' in manager
 assert 'NSString *currentSuffix = @"（当前）"' in manager and 'UIColor.systemRedColor' in manager
-assert 'page.title=@"卐解 12.16.10"' in plugin
-# 并入自 inapp-shot 的屏幕网址改写 + 12.16.10 自检对照行 + 全新独立自动上滑引擎
+assert 'page.title=@"卐解 12.16.11"' in plugin
+# 并入自 inapp-shot 的屏幕网址改写 + 12.16.11 自检对照行 + 全新独立自动上滑引擎
 assert 'bds_rewrite_screen_tokens' in plugin and 'bds_install_screen_outer' in plugin
 assert '[0-9]{3,4}_[0-9]{3,4}_iphone_' in plugin
 assert '屏幕网址 ua/cua 像素改写' in plugin
@@ -121,8 +121,8 @@ assert 'y_mission_withdraw' in blocker and 'c_pv_withdraw' in blocker
 assert 'BDSInstallCashTelemetryBlocking();' in plugin
 assert plugin.count('loadConfig();') >= 3
 assert '0.50' not in release and '触发风控' not in release
-assert 'BDSpoofer_1.8.1_UI1.3_12.16.10.dylib' in build and 'UI1.1.dylib' not in build
-assert 'BDSpooferCraneManager_1.0.3-ui1_12.16.10_RootHide.deb' in build
+assert 'BDSpoofer_1.8.1_UI1.3_12.16.11.dylib' in build and 'UI1.1.dylib' not in build
+assert 'BDSpooferCraneManager_1.0.3-ui1_12.16.11_RootHide.deb' in build
 assert build.count('-Wl,-no_fixup_chains') >= 2
 assert 'cp build-ui1/BDSCraneManager_arm64 "$BDS_APP/BDSCraneManager"' in build
 assert 'lipo -create build-ui1/BDSCraneManager_arm64 build-ui1/BDSCraneManager_arm64e' not in build
@@ -142,7 +142,7 @@ assert 'cfgBool(@"cuidIsolation", NO) || !bds_cuidSlotChildActive(slot) || !orig
 assert 'BDSLoginDeviceDict' in plugin and 'ssologin' in plugin
 assert 'BDSPassEncryptedDi' in plugin and 'deviceInfoForLogin' in plugin
 assert 'BDSPassEnsureDVIF' in plugin and 'bds_my_uname' in plugin and '{"uname"' in plugin
-assert 'self.title = @"卍解 12.16.10"' in manager
+assert 'self.title = @"卍解 12.16.11"' in manager
 assert '定时启动极速' in manager and 'showLaunchSchedule' in manager
 assert '20:30' in manager and 'plannedText' in manager and 'BDSEnsureLaunchDaemon' in manager
 assert 'startHourField' in manager and 'digitFieldWithText' in manager
@@ -150,8 +150,10 @@ assert 'launches' in (root/'CraneManager/BDSLaunchDaemon.m').read_text(encoding=
 assert 'BDSLaunchDaemon' in build and 'com.codex.bdspoofer.launch.plist' in build
 assert (root/'CraneManager/BDSLaunchDaemon.m').is_file()
 assert 'SBSLaunchApplicationWithIdentifier' in (root/'CraneManager/BDSLaunchDaemon.m').read_text(encoding='utf-8')
-assert 'bootstrap gui/501' in (root/'CraneManager/postinst').read_text(encoding='utf-8')
-assert 'kickstart -k gui/501' in (root/'CraneManager/postinst').read_text(encoding='utf-8')
+assert 'bootstrap system' in (root/'CraneManager/postinst').read_text(encoding='utf-8')
+assert 'kickstart -k system/com.codex.bdspoofer.launch' in (root/'CraneManager/postinst').read_text(encoding='utf-8')
+assert 'daemonHeartbeat' in (root/'CraneManager/BDSLaunchDaemon.m').read_text(encoding='utf-8')
+assert 'IOPMAssertionDeclareUserActivity' in (root/'CraneManager/BDSLaunchDaemon.m').read_text(encoding='utf-8')
 assert 'SBSUndimScreen' in (root/'CraneManager/BDSLaunchDaemon.m').read_text(encoding='utf-8')
 assert 'posix_spawnattr_set_persona_np' in (root/'CraneManager/BDSLaunchDaemon.m').read_text(encoding='utf-8')
 assert 'baiduboxlite://' in manager and 'baiduboxlite://' in (root/'CraneManager/BDSLaunchDaemon.m').read_text(encoding='utf-8')
@@ -230,7 +232,7 @@ for name in ['bds_my_stat','bds_my_lstat','bds_my_access','bds_my_fopen','bds_my
     assert strip_guards(plugin,name)==strip_guards(base,name),name
 for path in ['bdspoofer_config.plist','CraneManager/Info.plist','CraneManager/BDSCraneManager.entitlements','CraneManager/BDSCraneManager.libSandy.plist']:plistlib.loads((root/path).read_bytes())
 manager_info=plistlib.loads((root/'CraneManager/Info.plist').read_bytes())
-assert manager_info['CFBundleVersion']=='12.16.10' and manager_info['CFBundleShortVersionString']=='1.0.3-12.16.10'
+assert manager_info['CFBundleVersion']=='12.16.11' and manager_info['CFBundleShortVersionString']=='1.0.3-12.16.11'
 assert 'byg.iosios.net.crane-rootless' not in (root/'CraneManager/control').read_text(encoding='utf-8')
 assert 'CPU iPhone OS ' in plugin and 'setCustomUserAgent:' in plugin
 assert 'if (hw.length && f.count > 3) f[3] = hw;' in plugin
@@ -498,4 +500,4 @@ sync=function(plugin,'BDSBaiduScreenSyncValues')
 for bad in ['spoofBaiduTargetedModel','spoofBaiduTargetedSystem',
             'spoofBaiduTargetedPush','spoofBaiduTargeted"']:
     assert bad not in sync, bad
-print('PASS UI1.3 12.16.10: standalone auto-swipe mutex engine + left dock ball + six-tier UI/self-test + screen URL rewrite + 9 baseline jailbreak functions unchanged')
+print('PASS UI1.3 12.16.11: standalone auto-swipe mutex engine + left dock ball + six-tier UI/self-test + screen URL rewrite + 9 baseline jailbreak functions unchanged')
