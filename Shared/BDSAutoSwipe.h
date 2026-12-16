@@ -2497,33 +2497,42 @@ static UIView *BDSASFindNamedView(UIView *root, NSString *needle, int depth) {
     return nil;
 }
 
-// 累计获得白卡：只点右上角 ×。从界面上摘掉会把灰层留下。
+// 累计获得白卡：只点白卡自己的右上角 ×。整层弹窗的右上角是屏幕角，点那里关不掉。
 static BOOL BDSASDismissEarnCard(UIView *label, UIWindow *host) {
-    if (!host) return NO;
+    if (!host || !label) return NO;
+    UIView *white = BDSASResolveCardContainerFromLabel(label, host);
     UIView *popup = BDSASFindNamedView(host, @"BDPGrowthSystemWelfarePackageWithdrawalView", 0);
-    UIView *card = popup ?: BDSASResolveCardContainerFromLabel(label, host);
-    if (!card) card = label.superview;
+    UIView *card = white ?: label.superview;
+    if (popup) {
+        CGRect p = [popup convertRect:popup.bounds toView:host];
+        BOOL popupIsCard = p.size.width <= CGRectGetWidth(host.bounds) * 0.94
+            && p.size.width >= CGRectGetWidth(host.bounds) * 0.50
+            && p.size.height >= 140 && p.size.height <= CGRectGetHeight(host.bounds) * 0.82;
+        if (popupIsCard) card = popup;
+    }
     if (!card) return NO;
-    UIView *searchRoot = (card.superview && card.superview != host) ? card.superview : card;
     CGRect cBox = [card convertRect:card.bounds toView:host];
+    UIView *searchRoot = (card.superview && card.superview != host) ? card.superview : card;
     __block UIView *best = nil;
     __block CGFloat bestDist = CGFLOAT_MAX;
     void (^__block scan)(UIView *, int) = ^(UIView *v, int depth) {
-        if (!v || depth > 14 || v.hidden || v.alpha < 0.05) return;
-        if (v != card && BDSASOnScreen(v, host)) {
-            NSString *t = BDSASViewText(v) ?: @"";
-            if (t.length <= 2 && !BDSASHasExcludedWord(t)) {
-                CGRect b = [v convertRect:v.bounds toView:host];
-                BOOL sizeOK = b.size.width >= 16 && b.size.width <= 88 &&
-                              b.size.height >= 16 && b.size.height <= 88 &&
-                              fabs(b.size.width - b.size.height) <= 24;
-                BOOL topRight = CGRectGetMidX(b) >= CGRectGetMaxX(cBox) - 78 &&
-                                CGRectGetMidX(b) <= CGRectGetMaxX(cBox) + 28 &&
-                                CGRectGetMidY(b) >= CGRectGetMinY(cBox) - 28 &&
-                                CGRectGetMidY(b) <= CGRectGetMinY(cBox) + 78;
-                if (sizeOK && topRight) {
+        if (!v || depth > 16 || v.hidden || v.alpha < 0.05) return;
+        if (v != card && v != searchRoot && BDSASOnScreen(v, host)) {
+            CGRect b = [v convertRect:v.bounds toView:host];
+            BOOL sizeOK = b.size.width >= 18 && b.size.width <= 76 &&
+                          b.size.height >= 18 && b.size.height <= 76;
+            BOOL topRight = CGRectGetMidX(b) >= CGRectGetMaxX(cBox) - 86 &&
+                            CGRectGetMidX(b) <= CGRectGetMaxX(cBox) + 36 &&
+                            CGRectGetMidY(b) >= CGRectGetMinY(cBox) - 36 &&
+                            CGRectGetMidY(b) <= CGRectGetMinY(cBox) + 86;
+            if (sizeOK && topRight) {
+                NSString *t = BDSASViewText(v) ?: @"";
+                NSString *cn = NSStringFromClass(v.class);
+                BOOL closeName = [cn localizedCaseInsensitiveContainsString:@"close"] ||
+                                 [cn localizedCaseInsensitiveContainsString:@"cancel"];
+                if (t.length <= 2 || closeName || [v isKindOfClass:UIControl.class]) {
                     CGFloat d = hypot(CGRectGetMidX(b) - CGRectGetMaxX(cBox), CGRectGetMidY(b) - CGRectGetMinY(cBox));
-                    if (BDSASIsSafeDismissWord(t)) d -= 50;
+                    if ([v isKindOfClass:UIControl.class] || closeName || BDSASIsSafeDismissWord(t)) d -= 40;
                     if (d < bestDist) { bestDist = d; best = v; }
                 }
             }
@@ -2531,21 +2540,30 @@ static BOOL BDSASDismissEarnCard(UIView *label, UIWindow *host) {
         for (UIView *sub in v.subviews) scan(sub, depth + 1);
     };
     scan(searchRoot, 0);
-    if (best && BDSASSafeSingleTap(best, host)) {
-        BDSASLog(@"累计获得：已点右上角 ×");
+    UIControl *button = [best isKindOfClass:UIControl.class] ? (UIControl *)best : BDSASEarnCloseControl(card, host);
+    NSString *used = nil;
+    if (button && BDSASInvokeControlClose(button, &used)) {
+        BDSASLog([NSString stringWithFormat:@"累计获得：已点右上角 × [%@ %@]", NSStringFromClass(button.class), used ?: @""]);
         return YES;
     }
-    UIControl *button = BDSASEarnCloseControl(card, host);
-    if (button && BDSASSafeSingleTap(button, host)) {
-        BDSASLog(@"累计获得：已点右上角 ×");
+    UIView *tapTarget = best ?: button;
+    if (tapTarget && BDSASSafeSingleTap(tapTarget, host)) {
+        CGRect b = [tapTarget convertRect:tapTarget.bounds toView:host];
+        BDSASLog([NSString stringWithFormat:@"累计获得：已点右上角 × [%@ %.0fx%.0f]",
+                  NSStringFromClass(tapTarget.class), b.size.width, b.size.height]);
         return YES;
     }
-    CGPoint corner = CGPointMake(CGRectGetMaxX(cBox) - 22, CGRectGetMinY(cBox) + 22);
-    if (BDSASTapWindowPoint(host, corner)) {
-        BDSASLog(@"累计获得：已点右上角 ×");
+    CGPoint corner = CGPointMake(CGRectGetMaxX(cBox) - 20, CGRectGetMinY(cBox) + 20);
+    UIView *hit = [host hitTest:corner withEvent:nil];
+    CGRect hBox = hit ? [hit convertRect:hit.bounds toView:host] : CGRectZero;
+    BOOL smallHit = hit && hBox.size.width <= 90 && hBox.size.height <= 90;
+    if (smallHit && BDSASTapWindowPoint(host, corner)) {
+        BDSASLog([NSString stringWithFormat:@"累计获得：已点右上角 × [%@ %.0fx%.0f]",
+                  NSStringFromClass(hit.class), hBox.size.width, hBox.size.height]);
         return YES;
     }
-    BDSASLog(@"累计获得：没点到右上角 ×");
+    BDSASLog([NSString stringWithFormat:@"累计获得：没点到右上角 ×，白卡 %.0fx%.0f，碰到 [%@]",
+              cBox.size.width, cBox.size.height, hit ? NSStringFromClass(hit.class) : @"无"]);
     return NO;
 }
 
@@ -2582,6 +2600,9 @@ static BOOL BDSASTryCloseHomePopups(BDSASScreenScan *scan, NSTimeInterval now) {
 
     if (BDSASDismissEarnCard(scan.homeEarnCardLabel, scan.homeEarnCardWin)) {
         g_bdsASStatPopupSign++;
+        g_bdsASHomePopupDue = 0;
+        g_bdsASHomePopupNoted = NO;
+        return YES;
     }
     return NO;
 }
