@@ -8,7 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
-//  12.16.14：锁屏到点按包名直接打开极速，不再走会弹出「在百度中打开？」的网址。
+//  12.16.03：锁屏到点按包名直接打开极速，不再走会弹出「在百度中打开？」的网址。
 //  12.16.13：系统后台要用 root 登记。管理器自己调 launchctl 会被拒绝，定时页把拒绝原因写出来。
 //  12.16.12：后台程序跟管理器放在同一目录。RootHide 上 /var/jb 从管理器里看不见，不能只找那一条。
 //  12.16.11：系统后台不再被卸掉。定时页写出「系统后台在跑」才表示息屏和退到桌面也会打开。
@@ -789,7 +789,7 @@ static void BDSStartLaunchTicker(void);
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.16.14";
+    self.title = @"卍解 12.16.03";
     BDSStartLaunchTicker();
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
