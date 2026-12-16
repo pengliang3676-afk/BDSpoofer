@@ -11,6 +11,7 @@
 #import <limits.h>
 #import <mach-o/dyld.h>
 
+// 12.16.16：打开请求本身改到手机用户里发。12.16.15 只挪了点亮函数，打开仍在 root，锁屏还是不执行。
 // 12.16.15：点亮屏幕改到手机用户里做。root 里点亮，锁屏时这台手机不认。
 // 12.16.03：锁屏后按包名直接打开，不用网址，避免弹出「在百度中打开？」。
 // 12.16.12：程序路径跟管理器同一目录。锁被别的进程占着时写出原因，避免看起来像没启动。
@@ -107,11 +108,23 @@ static void BDSWakeScreen(void) {
     if (undim) undim();
 }
 
-static void BDSWakeForLockScreen(void) {
+static int BDSOpenBaiduHere(void) {
     BDSWakeScreen();
-    if (geteuid() != 0) return;
+    void *springboard = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_NOW);
+    if (springboard) {
+        int (*launch)(CFStringRef, Boolean) = dlsym(springboard, "SBSLaunchApplicationWithIdentifier");
+        if (launch && launch((__bridge CFStringRef)BDSLaunchBundleID, false) == 0) return 0;
+    }
+    dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_NOW);
+    Class cls = NSClassFromString(@"LSApplicationWorkspace");
+    id workspace = (cls && [cls respondsToSelector:@selector(defaultWorkspace)]) ? [cls performSelector:@selector(defaultWorkspace)] : nil;
+    if (BDSCallWorkspaceBool(workspace, @selector(openApplicationWithBundleID:), BDSLaunchBundleID)) return 0;
+    return 1;
+}
+
+static BOOL BDSLaunchBaidu(NSString **errorOut) {
+    if (geteuid() != 0) return BDSOpenBaiduHere() == 0;
     NSString *selfPath = BDSSelfPath();
-    if (!selfPath.length) return;
     NSString *root = selfPath.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent;
     NSArray<NSString *> *launchers = @[
         [root stringByAppendingPathComponent:@"usr/bin/launchctl"],
@@ -121,30 +134,20 @@ static void BDSWakeForLockScreen(void) {
         @"/sbin/launchctl",
         @"/bin/launchctl",
     ];
+    int status = -1;
+    BOOL launched = NO;
     for (NSString *launcher in launchers) {
-        if (access(launcher.fileSystemRepresentation, X_OK) != 0) continue;
+        if (!selfPath.length || access(launcher.fileSystemRepresentation, X_OK) != 0) continue;
         char *args[] = {
             (char *)launcher.fileSystemRepresentation, "asuser", "501",
-            (char *)selfPath.fileSystemRepresentation, "--wake-only", NULL
+            (char *)selfPath.fileSystemRepresentation, "--open-only", NULL
         };
-        BDSSpawn(launcher.fileSystemRepresentation, args, NO);
+        status = BDSSpawn(launcher.fileSystemRepresentation, args, NO);
+        launched = YES;
         break;
     }
-    usleep(600000);
-}
-
-static BOOL BDSLaunchBaidu(NSString **errorOut) {
-    BDSWakeForLockScreen();
-    void *springboard = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_NOW);
-    if (springboard) {
-        int (*launch)(CFStringRef, Boolean) = dlsym(springboard, "SBSLaunchApplicationWithIdentifier");
-        if (launch && launch((__bridge CFStringRef)BDSLaunchBundleID, false) == 0) return YES;
-    }
-    dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_NOW);
-    Class cls = NSClassFromString(@"LSApplicationWorkspace");
-    id workspace = (cls && [cls respondsToSelector:@selector(defaultWorkspace)]) ? [cls performSelector:@selector(defaultWorkspace)] : nil;
-    if (BDSCallWorkspaceBool(workspace, @selector(openApplicationWithBundleID:), BDSLaunchBundleID)) return YES;
-    if (errorOut) *errorOut = @"没打开，直接打开没被系统收下";
+    if (launched && status == 0) return YES;
+    if (errorOut) *errorOut = [NSString stringWithFormat:@"没打开，手机用户打开退出码 %d", status];
     return NO;
 }
 
@@ -210,9 +213,8 @@ static void BDSWritePlan(NSMutableDictionary *config, NSDate *when) {
 int main(int argc, char *argv[]) {
     @autoreleasepool {
         for (int i = 1; i < argc; i++) {
-            if (strcmp(argv[i], "--wake-only") == 0) {
-                BDSWakeScreen();
-                return 0;
+            if (strcmp(argv[i], "--open-only") == 0) {
+                return BDSOpenBaiduHere();
             }
         }
         signal(SIGHUP, SIG_IGN);
