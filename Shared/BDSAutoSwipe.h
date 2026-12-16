@@ -2497,67 +2497,59 @@ static UIView *BDSASFindNamedView(UIView *root, NSString *needle, int depth) {
     return nil;
 }
 
-static BOOL BDSASRemoveEarnPopup(UIWindow *host) {
+// 累计获得白卡：只点右上角 ×。从界面上摘掉会把灰层留下。
+static BOOL BDSASDismissEarnCard(UIView *label, UIWindow *host) {
     if (!host) return NO;
     UIView *popup = BDSASFindNamedView(host, @"BDPGrowthSystemWelfarePackageWithdrawalView", 0);
-    if (!popup) return NO;
-    NSString *cls = NSStringFromClass(popup.class);
-    UIView *mask = popup.superview;
-    UIView *root = host.rootViewController.view;
-    [popup removeFromSuperview];
-    // 只拿白卡。父层还有别的内容就不动，避免把推荐页一起拆成白屏。
-    if (mask && mask != host && mask != root && ![mask isKindOfClass:UIWindow.class] && mask.subviews.count == 0) {
-        [mask removeFromSuperview];
-    }
-    BDSASLog([NSString stringWithFormat:@"累计获得：已拿掉白卡 [%@]", cls]);
-    return YES;
-}
-
-// 累计获得白卡：这个类没有 close。再弹出来就把它从屏幕上拿掉。
-static BOOL BDSASDismissEarnCard(UIView *label, UIWindow *host) {
-    if (BDSASRemoveEarnPopup(host)) return YES;
-    for (UIWindow *w in BDSASVisibleWindows()) {
-        if (w != host && BDSASRemoveEarnPopup(w)) return YES;
-    }
-    UIView *card = BDSASResolveCardContainerFromLabel(label, host);
+    UIView *card = popup ?: BDSASResolveCardContainerFromLabel(label, host);
     if (!card) card = label.superview;
-    NSArray<NSString *> *names = @[@"close", @"dismiss", @"hide", @"closeAction", @"dismissView",
-                                   @"closeClick", @"onClose", @"clickClose", @"closeBtnClick",
-                                   @"hideView", @"closePopup", @"dismissPopup", @"hidePopup"];
-    NSString *used = nil;
-    UIControl *button = BDSASEarnCloseControl(card, host);
-    if (BDSASInvokeControlClose(button, &used)) {
-        BDSASLog([NSString stringWithFormat:@"累计获得：调用关闭 %@", used]);
+    if (!card) return NO;
+    UIView *searchRoot = (card.superview && card.superview != host) ? card.superview : card;
+    CGRect cBox = [card convertRect:card.bounds toView:host];
+    __block UIView *best = nil;
+    __block CGFloat bestDist = CGFLOAT_MAX;
+    void (^__block scan)(UIView *, int) = ^(UIView *v, int depth) {
+        if (!v || depth > 14 || v.hidden || v.alpha < 0.05) return;
+        if (v != card && BDSASOnScreen(v, host)) {
+            NSString *t = BDSASViewText(v) ?: @"";
+            if (t.length <= 2 && !BDSASHasExcludedWord(t)) {
+                CGRect b = [v convertRect:v.bounds toView:host];
+                BOOL sizeOK = b.size.width >= 16 && b.size.width <= 88 &&
+                              b.size.height >= 16 && b.size.height <= 88 &&
+                              fabs(b.size.width - b.size.height) <= 24;
+                BOOL topRight = CGRectGetMidX(b) >= CGRectGetMaxX(cBox) - 78 &&
+                                CGRectGetMidX(b) <= CGRectGetMaxX(cBox) + 28 &&
+                                CGRectGetMidY(b) >= CGRectGetMinY(cBox) - 28 &&
+                                CGRectGetMidY(b) <= CGRectGetMinY(cBox) + 78;
+                if (sizeOK && topRight) {
+                    CGFloat d = hypot(CGRectGetMidX(b) - CGRectGetMaxX(cBox), CGRectGetMidY(b) - CGRectGetMinY(cBox));
+                    if (BDSASIsSafeDismissWord(t)) d -= 50;
+                    if (d < bestDist) { bestDist = d; best = v; }
+                }
+            }
+        }
+        for (UIView *sub in v.subviews) scan(sub, depth + 1);
+    };
+    scan(searchRoot, 0);
+    if (best && BDSASSafeSingleTap(best, host)) {
+        BDSASLog(@"累计获得：已点右上角 ×");
         return YES;
     }
-    UIView *view = card;
-    for (int i = 0; i < 8 && view && view != host; i++) {
-        UIViewController *vc = nil;
-        for (UIResponder *r = view; r; r = r.nextResponder) {
-            if ([r isKindOfClass:UIViewController.class]) { vc = (UIViewController *)r; break; }
-        }
-        if (BDSASInvokeNoArg(view, names, &used)) {
-            BDSASLog([NSString stringWithFormat:@"累计获得：调用 [%@ %@]", NSStringFromClass(view.class), used]);
-            return YES;
-        }
-        if (vc) {
-            if (BDSASInvokeNoArg(vc, names, &used)) {
-                BDSASLog([NSString stringWithFormat:@"累计获得：调用 [%@ %@]", NSStringFromClass(vc.class), used]);
-                return YES;
-            }
-            if (vc.presentingViewController && !vc.isBeingDismissed) {
-                [vc dismissViewControllerAnimated:NO completion:nil];
-                BDSASLog([NSString stringWithFormat:@"累计获得：收起 [%@]", NSStringFromClass(vc.class)]);
-                return YES;
-            }
-        }
-        view = view.superview;
+    UIControl *button = BDSASEarnCloseControl(card, host);
+    if (button && BDSASSafeSingleTap(button, host)) {
+        BDSASLog(@"累计获得：已点右上角 ×");
+        return YES;
     }
-    BDSASLog([NSString stringWithFormat:@"累计获得：没找到关闭方法 [%@]", NSStringFromClass((card ?: label).class)]);
+    CGPoint corner = CGPointMake(CGRectGetMaxX(cBox) - 22, CGRectGetMinY(cBox) + 22);
+    if (BDSASTapWindowPoint(host, corner)) {
+        BDSASLog(@"累计获得：已点右上角 ×");
+        return YES;
+    }
+    BDSASLog(@"累计获得：没点到右上角 ×");
     return NO;
 }
 
-// 规则 E2（#21 首页弹窗）：图2「累计获得」调用弹窗自己的关闭；图3「想发送通知」只点「不允许」
+// 规则 E2（#21 首页弹窗）：图2「累计获得」只点右上角 ×；图3「想发送通知」只点「不允许」
 static BOOL BDSASTryCloseHomePopups(BDSASScreenScan *scan, NSTimeInterval now) {
     BOOL hasNotify = (scan.hasNotifyDialogTitle && scan.notifyDenyBtn && scan.notifyDenyWin);
     BOOL hasEarn   = (scan.homeEarnCardLabel != nil && scan.homeEarnCardWin != nil);
@@ -2571,7 +2563,7 @@ static BOOL BDSASTryCloseHomePopups(BDSASScreenScan *scan, NSTimeInterval now) {
         g_bdsASHomePopupDue = now + waitSec;
         if (!g_bdsASHomePopupNoted) {
             g_bdsASHomePopupNoted = YES;
-            BDSASLog([NSString stringWithFormat:(hasNotify ? @"首页弹窗：发现通知弹框，%.1fs 后点「不允许」" : @"首页弹窗：发现累计获得白卡，%.1fs 后拿掉"), waitSec]);
+            BDSASLog([NSString stringWithFormat:(hasNotify ? @"首页弹窗：发现通知弹框，%.1fs 后点「不允许」" : @"首页弹窗：发现累计获得白卡，%.1fs 后点右上角 ×"), waitSec]);
         }
         return NO;
     }
