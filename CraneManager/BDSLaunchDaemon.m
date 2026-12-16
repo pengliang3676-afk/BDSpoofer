@@ -8,6 +8,7 @@
 #import <sys/wait.h>
 #import <unistd.h>
 
+// 12.16.08：到点用 baiduboxlite:// 打开。这一次没打开成功就继续试，同一天再保存一次就按新的时间再开。
 // 12.16.06：管理器打开时也会拉起这一进程。已经有一份在跑就退出。
 // 12.16.05：按保存时随机到的那一分钟打开，并记下年月日时分。
 // 12.16.04：安装后由 launchd 拉起。到点用手机用户执行 uiopen，屏幕会亮。
@@ -57,29 +58,49 @@ static int BDSSpawn(const char *path, char *const argv[], BOOL asMobile) {
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
+static BOOL BDSCallWorkspaceBool(id workspace, SEL sel, id arg) {
+    if (!workspace || ![workspace respondsToSelector:sel]) return NO;
+    NSMethodSignature *sig = [workspace methodSignatureForSelector:sel];
+    if (!sig || sig.numberOfArguments != 3) return NO;
+    const char *ret = sig.methodReturnType;
+    if (!ret || (ret[0] != 'B' && ret[0] != 'c')) return NO;
+    NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+    inv.selector = sel;
+    inv.target = workspace;
+    __unsafe_unretained id unsafeArg = arg;
+    [inv setArgument:&unsafeArg atIndex:2];
+    [inv invoke];
+    BOOL value = NO;
+    [inv getReturnValue:&value];
+    return value;
+}
+
 static BOOL BDSLaunchBaidu(NSString **errorOut) {
-    const char *bundle = BDSLaunchBundleID.UTF8String;
+    const char *url = "baiduboxlite://";
     const char *tools[] = {"/var/jb/usr/bin/uiopen", "/usr/bin/uiopen", NULL};
     int lastStatus = -1;
     BOOL foundTool = NO;
     for (int i = 0; tools[i]; i++) {
         if (access(tools[i], X_OK) != 0) continue;
         foundTool = YES;
-        char *bundleArgs[] = {(char *)tools[i], "--bundleid", (char *)bundle, NULL};
-        lastStatus = BDSSpawn(tools[i], bundleArgs, YES);
-        if (lastStatus == 0) return YES;
-        char *plainArgs[] = {(char *)tools[i], (char *)bundle, NULL};
-        lastStatus = BDSSpawn(tools[i], plainArgs, YES);
+        char *urlArgs[] = {(char *)tools[i], (char *)url, NULL};
+        lastStatus = BDSSpawn(tools[i], urlArgs, YES);
         if (lastStatus == 0) return YES;
     }
     const char *launchers[] = {"/var/jb/usr/bin/launchctl", "/var/jb/bin/launchctl", "/sbin/launchctl", "/bin/launchctl", NULL};
     for (int i = 0; launchers[i] && foundTool; i++) {
         if (access(launchers[i], X_OK) != 0) continue;
-        char *args[] = {(char *)launchers[i], "asuser", "501", "/var/jb/usr/bin/uiopen", "--bundleid", (char *)bundle, NULL};
-        if (access("/var/jb/usr/bin/uiopen", X_OK) != 0) args[3] = "/usr/bin/uiopen";
+        const char *uiopen = access("/var/jb/usr/bin/uiopen", X_OK) == 0 ? "/var/jb/usr/bin/uiopen" : "/usr/bin/uiopen";
+        char *args[] = {(char *)launchers[i], "asuser", "501", (char *)uiopen, (char *)url, NULL};
         lastStatus = BDSSpawn(launchers[i], args, NO);
         if (lastStatus == 0) return YES;
     }
+    dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_NOW);
+    Class cls = NSClassFromString(@"LSApplicationWorkspace");
+    id workspace = (cls && [cls respondsToSelector:@selector(defaultWorkspace)]) ? [cls performSelector:@selector(defaultWorkspace)] : nil;
+    if (BDSCallWorkspaceBool(workspace, @selector(openApplicationWithBundleID:), BDSLaunchBundleID)) return YES;
+    NSURL *openURL = [NSURL URLWithString:@"baiduboxlite://"];
+    if (openURL && BDSCallWorkspaceBool(workspace, @selector(openURL:), openURL)) return YES;
     void *handle = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_NOW);
     if (handle) {
         int (*launch)(CFStringRef, Boolean) = dlsym(handle, "SBSLaunchApplicationWithIdentifier");
@@ -87,8 +108,8 @@ static BOOL BDSLaunchBaidu(NSString **errorOut) {
     }
     if (errorOut) {
         *errorOut = foundTool
-            ? [NSString stringWithFormat:@"到点了，打开命令退出码 %d", lastStatus]
-            : @"到点了，手机上没有 uiopen";
+            ? [NSString stringWithFormat:@"没打开，退出码 %d", lastStatus]
+            : @"没打开，手机上没有 uiopen";
     }
     return NO;
 }
@@ -174,7 +195,11 @@ int main(int argc, char *argv[]) {
                     NSInteger minute = BDSInt(config, @"plannedMinute", -1);
                     NSDateComponents *nowParts = [BDSCalendar() components:NSCalendarUnitHour|NSCalendarUnitMinute fromDate:NSDate.date];
                     NSString *token = [config[@"plannedText"] isKindOfClass:NSString.class] ? config[@"plannedText"] : @"";
-                    if (nowParts.hour == hour && nowParts.minute == minute && token.length) {
+                    NSInteger nowMin = nowParts.hour * 60 + nowParts.minute;
+                    NSInteger planMin = hour * 60 + minute;
+                    if (hour >= 0 && minute >= 0 && nowMin >= planMin && token.length) {
+                        int claim = open("/var/mobile/Library/Preferences/com.codex.bdspoofer.launch.claim", O_CREAT | O_RDWR, 0666);
+                        if (claim >= 0) flock(claim, LOCK_EX);
                         NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath];
                         if (![state[@"lastWindow"] isEqualToString:token]) {
                             NSString *error = nil;
@@ -187,6 +212,7 @@ int main(int argc, char *argv[]) {
                                 BDSNoteState(@{@"lastError": error, @"lastAttempt": NSDate.date});
                             }
                         }
+                        if (claim >= 0) close(claim);
                     }
                 }
             }

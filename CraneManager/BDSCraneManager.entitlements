@@ -12,5 +12,7 @@
 	<true/>
 	<key>get-task-allow</key>
 	<true/>
+	<key>com.apple.springboard.launchapplications</key>
+	<true/>
 </dict>
 </plist>

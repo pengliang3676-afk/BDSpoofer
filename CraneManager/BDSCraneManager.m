@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.16.08：到点用 baiduboxlite:// 打开极速，命令没成功就不记成已打开。每次保存各开一次，同一天再保存就按新的时间再开。
 //  12.16.07：保存后按钮变成灰色「已保存」。管理器自己每 5 秒看时间并打开极速，不单靠外部后台。
 //  12.16.06：时间打 2030 自动变成 20:30。打开管理器就会拉起后台，不再提示重装。
 //  12.16.05：定时启动改成输入时间范围，范围内随机一个时刻打开，并记下实际启动的年月日时分。
@@ -47,6 +48,7 @@
 #import <signal.h>
 #import <spawn.h>
 #import <stdlib.h>
+#import <sys/file.h>
 #import <sys/wait.h>
 #import <unistd.h>
 extern char **environ;
@@ -777,7 +779,7 @@ static void BDSStartLaunchTicker(void);
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.16.07";
+    self.title = @"卍解 12.16.08";
     BDSStartLaunchTicker();
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -1121,6 +1123,80 @@ static int BDSSpawnSimple(const char *path, char *const argv[]) {
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
+static int BDSSpawnAsUser(const char *path, char *const argv[], BOOL asMobile) {
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+    if (asMobile) {
+        int (*setPersona)(void *, uid_t, uint32_t) = (int (*)(void *, uid_t, uint32_t))dlsym(RTLD_DEFAULT, "posix_spawnattr_set_persona_np");
+        int (*setUid)(void *, uid_t) = (int (*)(void *, uid_t))dlsym(RTLD_DEFAULT, "posix_spawnattr_set_persona_uid_np");
+        int (*setGid)(void *, uid_t) = (int (*)(void *, uid_t))dlsym(RTLD_DEFAULT, "posix_spawnattr_set_persona_gid_np");
+        BOOL personaReady = setPersona && setUid && setGid &&
+            setPersona(&attr, 99, 1) == 0 && setUid(&attr, 501) == 0 && setGid(&attr, 501) == 0;
+        if (!personaReady) {
+            posix_spawnattr_destroy(&attr);
+            posix_spawnattr_init(&attr);
+        }
+    }
+    pid_t pid = 0;
+    int rc = posix_spawn(&pid, path, NULL, &attr, argv, environ);
+    posix_spawnattr_destroy(&attr);
+    if (rc != 0) return rc;
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) return -1;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+static BOOL BDSCallWorkspaceBool(id workspace, SEL sel, id arg) {
+    if (!workspace || ![workspace respondsToSelector:sel]) return NO;
+    NSMethodSignature *sig = [workspace methodSignatureForSelector:sel];
+    if (!sig || sig.numberOfArguments != 3) return NO;
+    const char *ret = sig.methodReturnType;
+    if (!ret || (ret[0] != 'B' && ret[0] != 'c')) return NO;
+    NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+    inv.selector = sel;
+    inv.target = workspace;
+    __unsafe_unretained id unsafeArg = arg;
+    [inv setArgument:&unsafeArg atIndex:2];
+    [inv invoke];
+    BOOL value = NO;
+    [inv getReturnValue:&value];
+    return value;
+}
+
+static BOOL BDSOpenByWorkspace(NSString *bundle, NSString *urlString) {
+    dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_NOW);
+    dlopen("/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_NOW);
+    Class cls = NSClassFromString(@"LSApplicationWorkspace");
+    if (!cls || ![cls respondsToSelector:@selector(defaultWorkspace)]) return NO;
+    id workspace = [cls performSelector:@selector(defaultWorkspace)];
+    if (BDSCallWorkspaceBool(workspace, @selector(openApplicationWithBundleID:), bundle)) return YES;
+    NSURL *url = [NSURL URLWithString:urlString];
+    return url && BDSCallWorkspaceBool(workspace, @selector(openURL:), url);
+}
+
+static BOOL BDSOpenBySpringBoard(NSString *bundle) {
+    void *handle = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_NOW);
+    if (!handle) return NO;
+    int (*launch)(CFStringRef, Boolean) = dlsym(handle, "SBSLaunchApplicationWithIdentifier");
+    return launch && launch((__bridge CFStringRef)bundle, false) == 0;
+}
+
+static BOOL BDSOpenByFrontApp(void) {
+    if ([NSThread isMainThread]) return NO;
+    __block BOOL opened = NO;
+    dispatch_semaphore_t gate = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[UIApplication sharedApplication] openURL:[NSURL URLWithString:@"baiduboxlite://"]
+                                           options:@{}
+                                 completionHandler:^(BOOL success) {
+            opened = success;
+            dispatch_semaphore_signal(gate);
+        }];
+    });
+    if (dispatch_semaphore_wait(gate, dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC)) != 0) return NO;
+    return opened;
+}
+
 static void BDSWriteLaunchState(NSDictionary *patch) {
     NSMutableDictionary *state = [[NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath] mutableCopy];
     if (![state isKindOfClass:NSMutableDictionary.class]) state = [NSMutableDictionary dictionary];
@@ -1128,16 +1204,60 @@ static void BDSWriteLaunchState(NSDictionary *patch) {
     [state writeToFile:BDSLaunchStatePath atomically:YES];
 }
 
-static void BDSOpenBaiduNow(void) {
+static BOOL BDSPlanIsDue(NSDictionary *config, NSString **tokenOut) {
+    if (![config[@"enabled"] boolValue]) return NO;
+    NSString *plannedDay = [config[@"plannedDay"] isKindOfClass:NSString.class] ? config[@"plannedDay"] : @"";
+    if (![plannedDay isEqualToString:BDSLaunchDayKey(NSDate.date)]) return NO;
+    if (![config[@"plannedHour"] respondsToSelector:@selector(integerValue)]) return NO;
+    if (![config[@"plannedMinute"] respondsToSelector:@selector(integerValue)]) return NO;
+    NSInteger hour = [config[@"plannedHour"] integerValue];
+    NSInteger minute = [config[@"plannedMinute"] integerValue];
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return NO;
+    NSString *token = [config[@"plannedText"] isKindOfClass:NSString.class] ? config[@"plannedText"] : @"";
+    if (!token.length) return NO;
+    NSDateComponents *nowParts = [BDSLaunchCalendar() components:NSCalendarUnitHour|NSCalendarUnitMinute fromDate:NSDate.date];
+    if (nowParts.hour * 60 + nowParts.minute < hour * 60 + minute) return NO;
+    if (tokenOut) *tokenOut = token;
+    return YES;
+}
+
+static int BDSClaimLock(void) {
+    int fd = open("/var/mobile/Library/Preferences/com.codex.bdspoofer.launch.claim", O_CREAT | O_RDWR, 0666);
+    if (fd < 0) return -1;
+    if (flock(fd, LOCK_EX) != 0) { close(fd); return -1; }
+    return fd;
+}
+
+static BOOL BDSLaunchBaidu(NSString **errorOut) {
+    const char *url = "baiduboxlite://";
     const char *bundle = "com.baidu.BaiduMobileInfo";
     const char *tools[] = {"/var/jb/usr/bin/uiopen", "/usr/bin/uiopen", NULL};
+    int lastStatus = -1;
+    BOOL foundTool = NO;
     for (int i = 0; tools[i]; i++) {
         if (access(tools[i], X_OK) != 0) continue;
-        char *bundleArgs[] = {(char *)tools[i], "--bundleid", (char *)bundle, NULL};
-        if (BDSSpawnSimple(tools[i], bundleArgs) == 0) return;
-        char *plainArgs[] = {(char *)tools[i], (char *)bundle, NULL};
-        if (BDSSpawnSimple(tools[i], plainArgs) == 0) return;
+        foundTool = YES;
+        char *urlArgs[] = {(char *)tools[i], (char *)url, NULL};
+        lastStatus = BDSSpawnAsUser(tools[i], urlArgs, YES);
+        if (lastStatus == 0) return YES;
     }
+    const char *launchers[] = {"/var/jb/usr/bin/launchctl", "/var/jb/bin/launchctl", "/sbin/launchctl", "/bin/launchctl", NULL};
+    for (int i = 0; launchers[i] && foundTool; i++) {
+        if (access(launchers[i], X_OK) != 0) continue;
+        const char *uiopen = access("/var/jb/usr/bin/uiopen", X_OK) == 0 ? "/var/jb/usr/bin/uiopen" : "/usr/bin/uiopen";
+        char *args[] = {(char *)launchers[i], "asuser", "501", (char *)uiopen, (char *)url, NULL};
+        lastStatus = BDSSpawnAsUser(launchers[i], args, NO);
+        if (lastStatus == 0) return YES;
+    }
+    if (BDSOpenByFrontApp()) return YES;
+    if (BDSOpenByWorkspace(@(bundle), @(url))) return YES;
+    if (BDSOpenBySpringBoard(@(bundle))) return YES;
+    if (errorOut) {
+        *errorOut = foundTool
+            ? [NSString stringWithFormat:@"没打开，退出码 %d", lastStatus]
+            : @"没打开，手机上没有 uiopen";
+    }
+    return NO;
 }
 
 static void BDSEnsureLaunchDaemon(void) {
@@ -1179,21 +1299,24 @@ static void BDSEnsureLaunchDaemon(void) {
 static void BDSLaunchTick(void) {
     BDSWriteLaunchState(@{@"heartbeat": NSDate.date, @"startDetail": @""});
     NSDictionary *config = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchConfigPath];
-    if (![config[@"enabled"] boolValue]) return;
-    NSString *plannedDay = [config[@"plannedDay"] isKindOfClass:NSString.class] ? config[@"plannedDay"] : @"";
-    if (![plannedDay isEqualToString:BDSLaunchDayKey(NSDate.date)]) return;
-    NSInteger hour = [config[@"plannedHour"] respondsToSelector:@selector(integerValue)] ? [config[@"plannedHour"] integerValue] : -1;
-    NSInteger minute = [config[@"plannedMinute"] respondsToSelector:@selector(integerValue)] ? [config[@"plannedMinute"] integerValue] : -1;
-    NSDateComponents *nowParts = [BDSLaunchCalendar() components:NSCalendarUnitHour|NSCalendarUnitMinute fromDate:NSDate.date];
-    NSString *token = [config[@"plannedText"] isKindOfClass:NSString.class] ? config[@"plannedText"] : @"";
-    if (nowParts.hour != hour || nowParts.minute != minute || !token.length) return;
+    NSString *token = nil;
+    if (!BDSPlanIsDue(config, &token)) return;
+    int claim = BDSClaimLock();
     NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath];
-    if ([state[@"lastWindow"] isEqualToString:token]) return;
-    BDSOpenBaiduNow();
-    NSMutableArray *log = [[state[@"launches"] isKindOfClass:NSArray.class] ? state[@"launches"] : @[] mutableCopy];
-    [log insertObject:BDSLaunchClockText(NSDate.date) atIndex:0];
-    if (log.count > 30) [log removeObjectsInRange:NSMakeRange(30, log.count - 30)];
-    BDSWriteLaunchState(@{@"lastWindow": token, @"lastLaunch": NSDate.date, @"lastError": @"", @"launches": log});
+    if ([state[@"lastWindow"] isEqualToString:token]) {
+        if (claim >= 0) close(claim);
+        return;
+    }
+    NSString *error = nil;
+    if (BDSLaunchBaidu(&error)) {
+        NSMutableArray *log = [[state[@"launches"] isKindOfClass:NSArray.class] ? state[@"launches"] : @[] mutableCopy];
+        [log insertObject:BDSLaunchClockText(NSDate.date) atIndex:0];
+        if (log.count > 30) [log removeObjectsInRange:NSMakeRange(30, log.count - 30)];
+        BDSWriteLaunchState(@{@"lastWindow": token, @"lastLaunch": NSDate.date, @"lastError": @"", @"launches": log});
+    } else if (error.length) {
+        BDSWriteLaunchState(@{@"lastError": error, @"lastAttempt": NSDate.date});
+    }
+    if (claim >= 0) close(claim);
 }
 
 static void BDSStartLaunchTicker(void) {
@@ -1245,10 +1368,9 @@ static void BDSStartLaunchTicker(void) {
     NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath];
     NSDate *beat = [state[@"heartbeat"] isKindOfClass:NSDate.class] ? state[@"heartbeat"] : nil;
     BOOL alive = beat && [NSDate.date timeIntervalSinceDate:beat] < 30;
-    NSDate *lastLaunch = [state[@"lastLaunch"] isKindOfClass:NSDate.class] ? state[@"lastLaunch"] : nil;
     NSString *lastError = [state[@"lastError"] isKindOfClass:NSString.class] ? state[@"lastError"] : @"";
-    if (lastLaunch && [NSCalendar.currentCalendar isDateInToday:lastLaunch]) {
-        return [range stringByAppendingString:@"\n今天已打开"];
+    if (planned.length && [state[@"lastWindow"] isEqualToString:planned]) {
+        return [range stringByAppendingString:@"\n这次已打开"];
     }
     if (!alive) return [range stringByAppendingString:@"\n后台没在运行"];
     if (lastError.length) return [range stringByAppendingFormat:@"\n%@", lastError];
@@ -1768,7 +1890,7 @@ static void BDSStartLaunchTicker(void) {
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 1) return @"打 2030，中间自动变成 20:30。每天在这两个时刻之间随机一个分钟打开极速，屏幕会亮。打开的是当前容器。到点不关 App。";
+    if (section == 1) return @"打 2030，中间自动变成 20:30。每次保存，在这个范围里随机一个分钟打开极速。同一天再保存一次，就按新的时间再打开。屏幕会亮。打开的是当前容器。到点不关 App。";
     return nil;
 }
 
