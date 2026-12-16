@@ -70,7 +70,11 @@ typedef NS_ENUM(NSInteger, BDSCraneContainerPathType) {
                             ofApplicationWithIdentifier:(NSString *)applicationID;
 @end
 
-@class BDSLaunchSchedulePage;
+@interface BDSLaunchSchedulePage : UITableViewController
+@property(nonatomic, strong) UISwitch *enabledSwitch;
+@property(nonatomic, strong) UIDatePicker *startPicker;
+@property(nonatomic, strong) UIDatePicker *endPicker;
+@end
 
 @interface LSApplicationProxy : NSObject
 + (instancetype)applicationProxyForIdentifier:(NSString *)applicationIdentifier;
@@ -1465,12 +1469,6 @@ static NSDictionary *BDSLaunchConfig(void) {
     [self.navigationController pushViewController:page animated:YES];
 }
 
-@end
-
-@interface BDSLaunchSchedulePage : UITableViewController
-@property(nonatomic, strong) UISwitch *enabledSwitch;
-@property(nonatomic, strong) UIDatePicker *startPicker;
-@property(nonatomic, strong) UIDatePicker *endPicker;
 @end
 
 @implementation BDSLaunchSchedulePage
