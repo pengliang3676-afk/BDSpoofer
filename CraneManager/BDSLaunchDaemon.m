@@ -12,6 +12,7 @@
 #import <mach-o/dyld.h>
 #import <notify.h>
 
+// 12.17.07：到点仍只发一次通知。亮屏后的等待改在 SpringBoard 插件里。
 // 12.17.06：到点仍只发一次通知。状态改成系统版本、解锁前后的 isUILocked、有没有打开。
 // 12.17.05：到点改为 notify_post("com.bds.wakeopen")，由只注入 SpringBoard 的插件点亮、解锁、打开。
 // 12.17.03：只有手机用户 uiopen 成功才算打开。按包名打开也会被系统收下，但不会点亮屏幕，还会挡住重试。

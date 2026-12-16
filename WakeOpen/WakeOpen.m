@@ -4,7 +4,7 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 
-// 只注入 SpringBoard。亮屏后等 0.5 秒再解锁，确认 isUILocked 变成 NO 才打开一次极速。
+// 只注入 SpringBoard。亮屏后等 2 秒再解锁，确认解开后再等 1 秒才打开一次极速。
 
 static NSString *const kStatePath = @"/var/mobile/Library/Preferences/com.codex.bdspoofer.launch.state.plist";
 static NSString *const kBundleID = @"com.baidu.BaiduMobileInfo";
@@ -64,7 +64,7 @@ static void BDSWakeOpen(void) {
     if (backlight && [backlight respondsToSelector:turnOn]) {
         ((void (*)(id, SEL, long long))objc_msgSend)(backlight, turnOn, 0);
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         BDSWriteState(@{@"wakeLockedBeforeText": BDSLockedText(lockMgr)});
         SEL request = NSSelectorFromString(@"lockScreenViewControllerRequestsUnlock");
         SEL fallback = NSSelectorFromString(@"unlockUIFromSource:withOptions:");
@@ -78,13 +78,20 @@ static void BDSWakeOpen(void) {
         }
         NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5.0];
         __block BOOL launched = NO;
+        __block BOOL armed = NO;
         __block void (^poll)(void) = nil;
         poll = ^{
             NSString *after = BDSLockedText(lockMgr);
             BDSWriteState(@{@"wakeLockedAfterText": after});
-            if (!launched && [after isEqualToString:@"NO"]) {
-                BDSLaunchBaiduOnce(&launched);
+            if (!armed && !launched && [after isEqualToString:@"NO"]) {
+                armed = YES;
                 poll = nil;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    NSString *settled = BDSLockedText(lockMgr);
+                    BDSWriteState(@{@"wakeLockedAfterText": settled});
+                    if ([settled isEqualToString:@"NO"]) BDSLaunchBaiduOnce(&launched);
+                    else if (!launched) BDSWriteState(@{@"wakeOpenText": @"没开"});
+                });
                 return;
             }
             if ([NSDate.date compare:deadline] != NSOrderedAscending) {
