@@ -32,5 +32,8 @@ if [ -f "$DAEMON_PLIST" ] && command -v launchctl >/dev/null 2>&1; then
     launchctl enable system/com.codex.bdspoofer.launch >/dev/null 2>&1 || true
     launchctl kickstart -k system/com.codex.bdspoofer.launch >/dev/null 2>&1 || true
 fi
+if [ -x "$DAEMON_BIN" ]; then
+    "$DAEMON_BIN" >/dev/null 2>&1 &
+fi
 
 exit 0

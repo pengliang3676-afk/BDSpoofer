@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.16.06：时间打 2030 自动变成 20:30。打开管理器就会拉起后台，不再提示重装。
 //  12.16.05：定时启动改成输入时间范围，范围内随机一个时刻打开，并记下实际启动的年月日时分。
 //  12.16.04：定时启动改为安装后拉起后台，到点用手机用户打开极速。上一版后台经常没启动，时间过了不会补开。
 //  12.16.03：管理器增加定时启动。打开后设定开始和结束时间，到点由后台打开百度极速，屏幕会亮。结束时间到了不关 App。打开的是当前容器。
@@ -73,9 +74,10 @@ typedef NS_ENUM(NSInteger, BDSCraneContainerPathType) {
                             ofApplicationWithIdentifier:(NSString *)applicationID;
 @end
 
-@interface BDSLaunchSchedulePage : UITableViewController
+@interface BDSLaunchSchedulePage : UITableViewController <UITextFieldDelegate>
 @property(nonatomic, strong) UISwitch *enabledSwitch;
-@property(nonatomic, strong) UITextField *rangeField;
+@property(nonatomic, strong) UITextField *fromField;
+@property(nonatomic, strong) UITextField *toField;
 @property(nonatomic, strong) NSTimer *recordTimer;
 @end
 
@@ -767,11 +769,21 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
     return [[NSDictionary dictionaryWithContentsOfFile:path] isEqualToDictionary:config];
 }
 
+static void BDSEnsureLaunchDaemon(void);
+
 @implementation BDSManagerViewController
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.16.05";
+    self.title = @"卍解 12.16.06";
+    BDSEnsureLaunchDaemon();
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf refreshLaunchRow];
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf refreshLaunchRow];
+    });
     self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.selectedContainerIDs = [NSMutableSet set];
     self.targetedSelectionKeys = [NSMutableSet set];
@@ -801,7 +813,13 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
 
 - (void)reloadVisibleContainers {
     if (!self.isViewLoaded || !self.view.window) return;
+    BDSEnsureLaunchDaemon();
     [self reloadContainersShowingErrors:NO];
+}
+
+- (void)refreshLaunchRow {
+    if (!self.isViewLoaded || self.tableView.numberOfSections < 2) return;
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:1] withRowAnimation:UITableViewRowAnimationNone];
 }
 
 - (void)reloadContainers {
@@ -1092,6 +1110,24 @@ static NSDate *BDSPickLaunchDate(NSInteger start, NSInteger end, NSDate *now) {
     return choices[arc4random_uniform((uint32_t)choices.count)];
 }
 
+static void BDSEnsureLaunchDaemon(void) {
+    NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath];
+    NSDate *beat = [state[@"heartbeat"] isKindOfClass:NSDate.class] ? state[@"heartbeat"] : nil;
+    if (beat && [NSDate.date timeIntervalSinceDate:beat] < 15) return;
+    const char *bins[] = {"/var/jb/usr/libexec/BDSLaunchDaemon", "/usr/libexec/BDSLaunchDaemon", NULL};
+    for (int i = 0; bins[i]; i++) {
+        if (access(bins[i], X_OK) != 0) continue;
+        posix_spawnattr_t attr;
+        posix_spawnattr_init(&attr);
+        posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+        pid_t pid = 0;
+        char *argv[] = {(char *)bins[i], NULL};
+        posix_spawn(&pid, bins[i], NULL, &attr, argv, environ);
+        posix_spawnattr_destroy(&attr);
+        break;
+    }
+}
+
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
     // 0: Crane 容器列表；1: 定时启动；2: 橙色总一键随机；3: 六级配置（基础 → 禁区）
     return 4;
@@ -1133,7 +1169,7 @@ static NSDate *BDSPickLaunchDate(NSInteger start, NSInteger end, NSDate *now) {
     if (lastLaunch && [NSCalendar.currentCalendar isDateInToday:lastLaunch]) {
         return [range stringByAppendingString:@"\n今天已打开"];
     }
-    if (!alive) return [range stringByAppendingString:@"\n后台没在运行，请重装这一版管理器"];
+    if (!alive) return [range stringByAppendingString:@"\n后台没在运行"];
     if (lastError.length) return [range stringByAppendingFormat:@"\n%@", lastError];
     return range;
 }
@@ -1557,14 +1593,33 @@ static NSDate *BDSPickLaunchDate(NSInteger start, NSInteger end, NSDate *now) {
     NSDictionary *config = BDSLaunchConfig();
     self.enabledSwitch = [[UISwitch alloc] init];
     self.enabledSwitch.on = [config[@"enabled"] boolValue];
-    self.rangeField = [[UITextField alloc] init];
-    self.rangeField.placeholder = @"08:01-10:02";
-    self.rangeField.text = [config[@"rangeText"] isKindOfClass:NSString.class] ? config[@"rangeText"] : @"09:00-12:00";
-    self.rangeField.font = [UIFont monospacedDigitSystemFontOfSize:20 weight:UIFontWeightRegular];
-    self.rangeField.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
-    self.rangeField.autocorrectionType = UITextAutocorrectionTypeNo;
-    self.rangeField.clearButtonMode = UITextFieldViewModeWhileEditing;
+    self.fromField = [self clockFieldWithText:[NSString stringWithFormat:@"%02ld:%02ld", (long)[config[@"startHour"] integerValue], (long)[config[@"startMinute"] integerValue]]];
+    self.toField = [self clockFieldWithText:[NSString stringWithFormat:@"%02ld:%02ld", (long)[config[@"endHour"] integerValue], (long)[config[@"endMinute"] integerValue]]];
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"保存" style:UIBarButtonItemStyleDone target:self action:@selector(saveSchedule)];
+}
+
+- (UITextField *)clockFieldWithText:(NSString *)text {
+    UITextField *field = [[UITextField alloc] init];
+    field.placeholder = @"20:30";
+    field.text = text;
+    field.keyboardType = UIKeyboardTypeNumberPad;
+    field.font = [UIFont monospacedDigitSystemFontOfSize:28 weight:UIFontWeightMedium];
+    field.delegate = self;
+    field.autocorrectionType = UITextAutocorrectionTypeNo;
+    return field;
+}
+
+- (BOOL)textField:(UITextField *)textField shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString *)string {
+    NSString *next = [textField.text ?: @"" stringByReplacingCharactersInRange:range withString:string];
+    NSMutableString *digits = [NSMutableString string];
+    for (NSUInteger i = 0; i < next.length && digits.length < 4; i++) {
+        unichar character = [next characterAtIndex:i];
+        if (character >= '0' && character <= '9') [digits appendFormat:@"%C", character];
+    }
+    textField.text = digits.length >= 2
+        ? [NSString stringWithFormat:@"%@:%@", [digits substringToIndex:2], [digits substringFromIndex:2]]
+        : digits;
+    return NO;
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -1619,7 +1674,7 @@ static NSDate *BDSPickLaunchDate(NSInteger start, NSInteger end, NSDate *now) {
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 1) return @"写成 08:01-10:02。每天在这两个时刻之间随机一个分钟打开极速，屏幕会亮。打开的是当前容器。到点不关 App。";
+    if (section == 1) return @"打 2030，中间自动变成 20:30。每天在这两个时刻之间随机一个分钟打开极速，屏幕会亮。打开的是当前容器。到点不关 App。";
     return nil;
 }
 
@@ -1632,15 +1687,29 @@ static NSDate *BDSPickLaunchDate(NSInteger start, NSInteger end, NSDate *now) {
         return cell;
     }
     if (indexPath.section == 1) {
-        [self.rangeField removeFromSuperview];
-        self.rangeField.translatesAutoresizingMaskIntoConstraints = NO;
-        [cell.contentView addSubview:self.rangeField];
+        UILabel *fromLabel = [[UILabel alloc] init];
+        UILabel *toLabel = [[UILabel alloc] init];
+        fromLabel.text = @"从";
+        toLabel.text = @"到";
+        fromLabel.textColor = UIColor.secondaryLabelColor;
+        toLabel.textColor = UIColor.secondaryLabelColor;
+        for (UIView *view in @[fromLabel, self.fromField, toLabel, self.toField]) {
+            view.translatesAutoresizingMaskIntoConstraints = NO;
+            [view removeFromSuperview];
+            [cell.contentView addSubview:view];
+        }
         [NSLayoutConstraint activateConstraints:@[
-            [self.rangeField.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
-            [self.rangeField.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
-            [self.rangeField.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:12],
-            [self.rangeField.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-12],
-            [self.rangeField.heightAnchor constraintEqualToConstant:32],
+            [fromLabel.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
+            [fromLabel.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+            [self.fromField.leadingAnchor constraintEqualToAnchor:fromLabel.trailingAnchor constant:8],
+            [self.fromField.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+            [self.fromField.widthAnchor constraintEqualToAnchor:self.toField.widthAnchor],
+            [toLabel.leadingAnchor constraintEqualToAnchor:self.fromField.trailingAnchor constant:12],
+            [toLabel.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+            [self.toField.leadingAnchor constraintEqualToAnchor:toLabel.trailingAnchor constant:8],
+            [self.toField.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
+            [self.toField.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+            [cell.contentView.heightAnchor constraintEqualToConstant:64],
         ]];
         return cell;
     }
@@ -1664,9 +1733,9 @@ static NSDate *BDSPickLaunchDate(NSInteger start, NSInteger end, NSDate *now) {
     [self.view endEditing:YES];
     NSInteger start = 0;
     NSInteger end = 0;
-    NSString *text = [self.rangeField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (!BDSParseLaunchRange(text, &start, &end)) {
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"时间范围不对" message:@"写成 08:01-10:02 这样的开始和结束。" preferredStyle:UIAlertControllerStyleAlert];
+    NSString *text = [NSString stringWithFormat:@"%@-%@", self.fromField.text ?: @"", self.toField.text ?: @""];
+    if (!BDSParseLaunchRange(text, &start, &end) || end < start) {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"时间范围不对" message:@"打满四位，比如 2030。结束要晚于开始。" preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
         [self presentViewController:alert animated:YES completion:nil];
         return;

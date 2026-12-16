@@ -2,10 +2,13 @@
 #import <stdlib.h>
 #import <dlfcn.h>
 #import <spawn.h>
+#import <sys/file.h>
 #import <sys/stat.h>
+#import <signal.h>
 #import <sys/wait.h>
 #import <unistd.h>
 
+// 12.16.06：管理器打开时也会拉起这一进程。已经有一份在跑就退出。
 // 12.16.05：按保存时随机到的那一分钟打开，并记下年月日时分。
 // 12.16.04：安装后由 launchd 拉起。到点用手机用户执行 uiopen，屏幕会亮。
 
@@ -38,10 +41,11 @@ static int BDSSpawn(const char *path, char *const argv[], BOOL asMobile) {
         int (*setPersona)(void *, uid_t, uint32_t) = (int (*)(void *, uid_t, uint32_t))dlsym(RTLD_DEFAULT, "posix_spawnattr_set_persona_np");
         int (*setUid)(void *, uid_t) = (int (*)(void *, uid_t))dlsym(RTLD_DEFAULT, "posix_spawnattr_set_persona_uid_np");
         int (*setGid)(void *, uid_t) = (int (*)(void *, uid_t))dlsym(RTLD_DEFAULT, "posix_spawnattr_set_persona_gid_np");
-        if (!setPersona || !setUid || !setGid ||
-            setPersona(&attr, 99, 1) != 0 || setUid(&attr, 501) != 0 || setGid(&attr, 501) != 0) {
+        BOOL personaReady = setPersona && setUid && setGid &&
+            setPersona(&attr, 99, 1) == 0 && setUid(&attr, 501) == 0 && setGid(&attr, 501) == 0;
+        if (!personaReady) {
             posix_spawnattr_destroy(&attr);
-            return -1;
+            posix_spawnattr_init(&attr);
         }
     }
     pid_t pid = 0;
@@ -151,6 +155,9 @@ static void BDSWritePlan(NSMutableDictionary *config, NSDate *when) {
 int main(int argc, char *argv[]) {
     @autoreleasepool {
         (void)argc; (void)argv;
+        signal(SIGHUP, SIG_IGN);
+        int lockfd = open("/var/mobile/Library/Preferences/com.codex.bdspoofer.launch.lock", O_CREAT | O_RDWR, 0666);
+        if (lockfd >= 0 && flock(lockfd, LOCK_EX | LOCK_NB) != 0) return 0;
         [NSTimeZone resetSystemTimeZone];
         while (1) {
             BDSNoteState(@{@"heartbeat": NSDate.date});
