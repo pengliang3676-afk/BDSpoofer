@@ -14,17 +14,17 @@ jobs:
         run: bash scripts/build_release_xcode.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: BDSpoofer-1.8.1-UI1.3-12.17.14
+          name: BDSpoofer-1.8.1-UI1.3-12.17.15
           path: |
-            dist-ui1/M-12.17.14.dylib
-            dist-ui1/X-12.17.14.deb
-            dist-ui1/BDSpoofer_1.8.1_UI1.3_12.17.14.dylib
-            dist-ui1/BDSpooferCraneManager_1.0.3-ui1_12.17.14_RootHide.deb
+            dist-ui1/M-12.17.15.dylib
+            dist-ui1/X-12.17.15.deb
+            dist-ui1/BDSpoofer_1.8.1_UI1.3_12.17.15.dylib
+            dist-ui1/BDSpooferCraneManager_1.0.3-ui1_12.17.15_RootHide.deb
             dist-ui1/RELEASE_UI1.md
             dist-ui1/bdspoofer_config.plist
             dist-ui1/SHA256SUMS.txt
             dist-ui1/L2TPGuard_10.17.09_RootHide.deb
-            dist-ui1/BDSWakeOpen_12.17.14_RootHide.deb
+            dist-ui1/BDSWakeOpen_12.17.15_RootHide.deb
             dist-ui1/AppDataTop_1.0.2_RootHide.deb
             dist-ui1/KSProbe.dylib
             dist-ui1/KSSpoofer.dylib

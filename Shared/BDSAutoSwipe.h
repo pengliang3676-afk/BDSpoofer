@@ -2391,6 +2391,10 @@ static UIView *BDSASResolveCardContainerFromLabel(UIView *labelView, UIWindow *h
     return best ?: labelView.superview;
 }
 
+static BOOL BDSASFireTapGesturesOnView(UIView *start, UIWindow *host, int maxLevels);
+static BOOL BDSASDirectTouch(UIView *view, CGPoint windowPoint);
+static UIControl *BDSASSmallControlFromView(UIView *view, UIWindow *host, CGFloat maxW, CGFloat maxH);
+
 // 规则 E1（#21 始页弹窗）：图1「选择兴趣」——绝不选任何兴趣，随机 1–3s 后只点右上角「跳过」
 static BOOL BDSASTryCloseSplashInterestPage(BDSASScreenScan *scan, NSTimeInterval now) {
     if (!scan.hasInterestPage || !scan.interestSkipBtn || !scan.interestSkipWin) {
@@ -2408,14 +2412,40 @@ static BOOL BDSASTryCloseSplashInterestPage(BDSASScreenScan *scan, NSTimeInterva
         return NO;
     }
     if (now < g_bdsASSplashSkipDue) return NO;
-    if (BDSASSafeSingleTap(scan.interestSkipBtn, scan.interestSkipWin)) {
-        g_bdsASStatPopupSign++;
-        g_bdsASSplashSkipDue = 0;
-        g_bdsASSplashSkipNoted = NO;
-        BDSASLog(@"始页弹窗：已点右上角「跳过」");
-        return YES;
+    UIView *skip = scan.interestSkipBtn;
+    UIWindow *host = scan.interestSkipWin;
+    UIControl *ctrl = BDSASSmallControlFromView(skip, host, 160, 70);
+    BOOL fired = NO;
+    NSString *how = nil;
+    if (ctrl && ctrl.allTargets.count > 0) {
+        [ctrl sendActionsForControlEvents:UIControlEventTouchUpInside];
+        fired = YES;
+        how = [NSString stringWithFormat:@"按钮 %@", NSStringFromClass(ctrl.class)];
     }
-    return NO;
+    if (!fired && BDSASFireTapGesturesOnView(skip, host, 5)) {
+        fired = YES;
+        how = @"手势";
+    }
+    if (!fired) {
+        CGRect box = [skip convertRect:skip.bounds toView:host];
+        CGPoint pt = CGPointMake(CGRectGetMidX(box), CGRectGetMidY(box));
+        UIView *hit = [host hitTest:pt withEvent:nil] ?: skip;
+        UIControl *hitCtrl = [hit isKindOfClass:UIControl.class] ? (UIControl *)hit : ctrl;
+        if (hitCtrl && hitCtrl.bounds.size.width <= 160 && hitCtrl.bounds.size.height <= 70 && hitCtrl.allTargets.count > 0) {
+            [hitCtrl sendActionsForControlEvents:UIControlEventTouchUpInside];
+            fired = YES;
+            how = [NSString stringWithFormat:@"按钮 %@", NSStringFromClass(hitCtrl.class)];
+        } else if (BDSASDirectTouch(hit, pt)) {
+            fired = YES;
+            how = [NSString stringWithFormat:@"按下 %@", NSStringFromClass(hit.class)];
+        }
+    }
+    if (!fired) return NO;
+    g_bdsASStatPopupSign++;
+    g_bdsASSplashSkipDue = 0;
+    g_bdsASSplashSkipNoted = NO;
+    BDSASLog([NSString stringWithFormat:@"始页弹窗：已点右上角「跳过」[%@]", how ?: @""]);
+    return YES;
 }
 
 static BOOL BDSASInvokeNoArg(id obj, NSArray<NSString *> *names, NSString **usedName) {
@@ -2458,6 +2488,99 @@ static BOOL BDSASInvokeControlClose(UIControl *control, NSString **detail) {
         }
     }
     return NO;
+}
+
+static BOOL BDSASFireTapGesture(UIGestureRecognizer *gr) {
+    if (![gr isKindOfClass:UITapGestureRecognizer.class] || !gr.enabled) return NO;
+    Ivar targetsIvar = class_getInstanceVariable([UIGestureRecognizer class], "_targets");
+    if (!targetsIvar) return NO;
+    id targets = object_getIvar(gr, targetsIvar);
+    if (![targets isKindOfClass:NSArray.class]) return NO;
+    BOOL fired = NO;
+    for (id pair in (NSArray *)targets) {
+        if (!pair) continue;
+        Ivar targetIvar = class_getInstanceVariable(object_getClass(pair), "_target");
+        Ivar actionIvar = class_getInstanceVariable(object_getClass(pair), "_action");
+        if (!targetIvar || !actionIvar) continue;
+        id target = object_getIvar(pair, targetIvar);
+        SEL action = *(SEL *)((uint8_t *)(__bridge void *)pair + ivar_getOffset(actionIvar));
+        if (!target || target == (id)[NSNull null] || !action || ![target respondsToSelector:action]) continue;
+        NSMethodSignature *sig = [target methodSignatureForSelector:action];
+        if (!sig) continue;
+        @try {
+            if (sig.numberOfArguments == 2) {
+                ((void (*)(id, SEL))objc_msgSend)(target, action);
+            } else if (sig.numberOfArguments >= 3) {
+                ((void (*)(id, SEL, id))objc_msgSend)(target, action, gr);
+            } else {
+                continue;
+            }
+            fired = YES;
+        } @catch (NSException *e) { (void)e; }
+    }
+    return fired;
+}
+
+static BOOL BDSASFireTapGesturesOnView(UIView *start, UIWindow *host, int maxLevels) {
+    UIView *v = start;
+    for (int level = 0; v && v != host && level < maxLevels; level++, v = v.superview) {
+        CGRect b = [v convertRect:v.bounds toView:host];
+        if (b.size.width > CGRectGetWidth(host.bounds) * 0.55) break;
+        for (UIGestureRecognizer *gr in v.gestureRecognizers) {
+            if (BDSASFireTapGesture(gr)) return YES;
+        }
+    }
+    return NO;
+}
+
+static BOOL BDSASDirectTouch(UIView *view, CGPoint windowPoint) {
+    if (!view || !view.window) return NO;
+    UITouch *touch = [UITouch new];
+    SEL setTs = NSSelectorFromString(@"setTimestamp:");
+    SEL setPh = NSSelectorFromString(@"setPhase:");
+    SEL setCnt = NSSelectorFromString(@"setTapCount:");
+    SEL setWin = NSSelectorFromString(@"setWindow:");
+    SEL setView = NSSelectorFromString(@"setView:");
+    SEL setLoc = NSSelectorFromString(@"_setLocationInWindow:resetPrevious:");
+    if (![touch respondsToSelector:setLoc]) return NO;
+    UIEvent *ev = ((id (*)(id, SEL))objc_msgSend)(UIApplication.sharedApplication, NSSelectorFromString(@"_touchesEvent"));
+    @try {
+        ((void (*)(id, SEL, NSTimeInterval))objc_msgSend)(touch, setTs, NSProcessInfo.processInfo.systemUptime);
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(touch, setPh, 0);
+        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(touch, setCnt, 1);
+        ((void (*)(id, SEL, id))objc_msgSend)(touch, setWin, view.window);
+        ((void (*)(id, SEL, id))objc_msgSend)(touch, setView, view);
+        NSMethodSignature *sig = [touch methodSignatureForSelector:setLoc];
+        if (!sig) return NO;
+        NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+        [inv setSelector:setLoc];
+        CGPoint p = windowPoint;
+        [inv setArgument:&p atIndex:2];
+        BOOL reset = YES;
+        [inv setArgument:&reset atIndex:3];
+        [inv invokeWithTarget:touch];
+        NSSet *set = [NSSet setWithObject:touch];
+        [view touchesBegan:set withEvent:ev];
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(touch, setPh, 3);
+        reset = NO;
+        [inv setArgument:&p atIndex:2];
+        [inv setArgument:&reset atIndex:3];
+        [inv invokeWithTarget:touch];
+        [view touchesEnded:set withEvent:ev];
+        return YES;
+    } @catch (NSException *e) {
+        (void)e;
+        return NO;
+    }
+}
+
+static UIControl *BDSASSmallControlFromView(UIView *view, UIWindow *host, CGFloat maxW, CGFloat maxH) {
+    for (UIView *v = view; v && v != host; v = v.superview) {
+        if (![v isKindOfClass:UIControl.class]) continue;
+        CGRect b = [v convertRect:v.bounds toView:host];
+        if (b.size.width <= maxW && b.size.height <= maxH) return (UIControl *)v;
+    }
+    return nil;
 }
 
 static UIControl *BDSASEarnCloseControl(UIView *card, UIWindow *host) {
@@ -2558,17 +2681,27 @@ static BOOL BDSASDismissEarnCard(UIView *label, UIWindow *host) {
     CGPoint local = CGPointMake(CGRectGetMaxX(card.bounds) - 22.0, CGRectGetMinY(card.bounds) + 22.0);
     CGPoint corner = [card convertPoint:local toView:host];
     UIView *hit = [host hitTest:corner withEvent:nil];
-    if (BDSASTapWindowPoint(host, corner)) {
-        CGRect scr = host.bounds;
-        BDSASLog([NSString stringWithFormat:@"累计获得：已点右上角 ×，白卡 %.0fx%.0f，屏 %.0fx%.0f，碰到 [%@]",
-                  cBox.size.width, cBox.size.height, scr.size.width, scr.size.height,
-                  hit ? NSStringFromClass(hit.class) : @"无"]);
-        return YES;
+    NSString *how = nil;
+    UIControl *cornerCtrl = [hit isKindOfClass:UIControl.class] ? (UIControl *)hit : BDSASSmallControlFromView(hit, host, 120, 120);
+    if (cornerCtrl && cornerCtrl.allTargets.count > 0) {
+        [cornerCtrl sendActionsForControlEvents:UIControlEventTouchUpInside];
+        how = [NSString stringWithFormat:@"按钮 %@ %.0fx%.0f", NSStringFromClass(cornerCtrl.class), cornerCtrl.bounds.size.width, cornerCtrl.bounds.size.height];
+    } else if (hit && BDSASFireTapGesturesOnView(hit, host, 4)) {
+        how = @"手势";
+    } else if (hit && BDSASDirectTouch(hit, corner)) {
+        CGRect hBox = [hit convertRect:hit.bounds toView:host];
+        how = [NSString stringWithFormat:@"按下 %@ %.0fx%.0f", NSStringFromClass(hit.class), hBox.size.width, hBox.size.height];
     }
-    BDSASLog([NSString stringWithFormat:@"累计获得：没点到右上角 ×，白卡 %.0fx%.0f，屏 %.0fx%.0f，碰到 [%@]",
-              cBox.size.width, cBox.size.height, host.bounds.size.width, host.bounds.size.height,
-              hit ? NSStringFromClass(hit.class) : @"无"]);
-    return NO;
+    if (!how) {
+        BDSASLog([NSString stringWithFormat:@"累计获得：没点到右上角 ×，白卡 %.0fx%.0f，屏 %.0fx%.0f，碰到 [%@]",
+                  cBox.size.width, cBox.size.height, host.bounds.size.width, host.bounds.size.height,
+                  hit ? NSStringFromClass(hit.class) : @"无"]);
+        return NO;
+    }
+    CGRect scr = host.bounds;
+    BDSASLog([NSString stringWithFormat:@"累计获得：已点右上角 ×，白卡 %.0fx%.0f，屏 %.0fx%.0f，%@",
+              cBox.size.width, cBox.size.height, scr.size.width, scr.size.height, how]);
+    return YES;
 }
 
 // 规则 E2（#21 首页弹窗）：图2「累计获得」只点右上角 ×；图3「想发送通知」只点「不允许」
