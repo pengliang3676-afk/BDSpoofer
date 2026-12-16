@@ -7,7 +7,11 @@
 #import <signal.h>
 #import <sys/wait.h>
 #import <unistd.h>
+#import <string.h>
+#import <limits.h>
+#import <mach-o/dyld.h>
 
+// 12.16.15：点亮屏幕改到手机用户里做。root 里点亮，锁屏时这台手机不认。
 // 12.16.03：锁屏后按包名直接打开，不用网址，避免弹出「在百度中打开？」。
 // 12.16.12：程序路径跟管理器同一目录。锁被别的进程占着时写出原因，避免看起来像没启动。
 // 12.16.11：挂在系统后台，单独写 daemonHeartbeat。息屏时先点亮屏幕，再用手机用户打开。
@@ -79,6 +83,15 @@ static BOOL BDSCallWorkspaceBool(id workspace, SEL sel, id arg) {
     return value;
 }
 
+static NSString *BDSSelfPath(void) {
+    char buf[PATH_MAX];
+    uint32_t size = sizeof(buf);
+    if (_NSGetExecutablePath(buf, &size) != 0) return nil;
+    char resolved[PATH_MAX];
+    if (realpath(buf, resolved)) return [NSString stringWithUTF8String:resolved];
+    return [NSString stringWithUTF8String:buf];
+}
+
 static void BDSWakeScreen(void) {
     void *iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW);
     if (iokit) {
@@ -94,8 +107,34 @@ static void BDSWakeScreen(void) {
     if (undim) undim();
 }
 
-static BOOL BDSLaunchBaidu(NSString **errorOut) {
+static void BDSWakeForLockScreen(void) {
     BDSWakeScreen();
+    if (geteuid() != 0) return;
+    NSString *selfPath = BDSSelfPath();
+    if (!selfPath.length) return;
+    NSString *root = selfPath.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent;
+    NSArray<NSString *> *launchers = @[
+        [root stringByAppendingPathComponent:@"usr/bin/launchctl"],
+        [root stringByAppendingPathComponent:@"bin/launchctl"],
+        @"/var/jb/usr/bin/launchctl",
+        @"/var/jb/bin/launchctl",
+        @"/sbin/launchctl",
+        @"/bin/launchctl",
+    ];
+    for (NSString *launcher in launchers) {
+        if (access(launcher.fileSystemRepresentation, X_OK) != 0) continue;
+        char *args[] = {
+            (char *)launcher.fileSystemRepresentation, "asuser", "501",
+            (char *)selfPath.fileSystemRepresentation, "--wake-only", NULL
+        };
+        BDSSpawn(launcher.fileSystemRepresentation, args, NO);
+        break;
+    }
+    usleep(600000);
+}
+
+static BOOL BDSLaunchBaidu(NSString **errorOut) {
+    BDSWakeForLockScreen();
     void *springboard = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_NOW);
     if (springboard) {
         int (*launch)(CFStringRef, Boolean) = dlsym(springboard, "SBSLaunchApplicationWithIdentifier");
@@ -170,7 +209,12 @@ static void BDSWritePlan(NSMutableDictionary *config, NSDate *when) {
 
 int main(int argc, char *argv[]) {
     @autoreleasepool {
-        (void)argc; (void)argv;
+        for (int i = 1; i < argc; i++) {
+            if (strcmp(argv[i], "--wake-only") == 0) {
+                BDSWakeScreen();
+                return 0;
+            }
+        }
         signal(SIGHUP, SIG_IGN);
         int lockfd = open("/var/mobile/Library/Preferences/com.codex.bdspoofer.launch.lock", O_CREAT | O_RDWR, 0666);
         if (lockfd >= 0 && flock(lockfd, LOCK_EX | LOCK_NB) != 0) {
