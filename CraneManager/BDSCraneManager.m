@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.16.12：后台程序跟管理器放在同一目录。RootHide 上 /var/jb 从管理器里看不见，不能只找那一条。
 //  12.16.11：系统后台不再被卸掉。定时页写出「系统后台在跑」才表示息屏和退到桌面也会打开。
 //  12.16.10：定时后台改由系统拉起。管理器退到后台或锁屏后仍会点亮屏幕并打开极速。
 //  12.16.09：定时改成四个数字框，中间只留冒号。保存后可以退到桌面，到点由后台打开。
@@ -786,7 +787,7 @@ static void BDSStartLaunchTicker(void);
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.16.11";
+    self.title = @"卍解 12.16.12";
     BDSStartLaunchTicker();
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -1267,39 +1268,113 @@ static BOOL BDSLaunchBaidu(NSString **errorOut) {
     return NO;
 }
 
-static void BDSEnsureLaunchDaemon(void) {
-    const char *bins[] = {"/var/jb/usr/libexec/BDSLaunchDaemon", "/usr/libexec/BDSLaunchDaemon", NULL};
-    const char *bin = NULL;
-    for (int i = 0; bins[i]; i++) {
-        if (access(bins[i], X_OK) == 0) { bin = bins[i]; break; }
+static void BDSAddJailbreakRoot(NSMutableOrderedSet<NSString *> *roots, NSString *appPath) {
+    if (!appPath.length) return;
+    NSRange marker = [appPath rangeOfString:@"/Applications/" options:NSBackwardsSearch];
+    if (marker.location == NSNotFound) return;
+    NSString *root = [appPath substringToIndex:marker.location];
+    if (root.length) [roots addObject:root];
+}
+
+static NSArray<NSString *> *BDSJailbreakRoots(void) {
+    NSMutableOrderedSet<NSString *> *roots = [NSMutableOrderedSet orderedSet];
+    NSString *bundlePath = NSBundle.mainBundle.bundlePath;
+    BDSAddJailbreakRoot(roots, bundlePath);
+    char resolved[PATH_MAX] = {0};
+    if (bundlePath.length && realpath(bundlePath.fileSystemRepresentation, resolved)) {
+        BDSAddJailbreakRoot(roots, [NSString stringWithUTF8String:resolved]);
     }
+    [roots addObject:@"/var/jb"];
+    [roots addObject:@""];
+    return roots.array;
+}
+
+static NSString *BDSFirstExecutable(NSArray<NSString *> *paths) {
+    for (NSString *path in paths) {
+        if (path.length && access(path.fileSystemRepresentation, X_OK) == 0) return path;
+    }
+    return nil;
+}
+
+static void BDSWriteLaunchJob(NSString *plistPath, NSString *bin) {
+    NSDictionary *job = @{
+        @"Label": @"com.codex.bdspoofer.launch",
+        @"ProgramArguments": @[bin],
+        @"RunAtLoad": @YES,
+        @"KeepAlive": @YES,
+        @"ThrottleInterval": @10,
+    };
+    [job writeToFile:plistPath atomically:YES];
+}
+
+static void BDSEnsureLaunchDaemon(void) {
+    NSMutableArray<NSString *> *bins = [NSMutableArray array];
+    NSMutableArray<NSString *> *launchers = [NSMutableArray array];
+    NSMutableArray<NSString *> *plists = [NSMutableArray array];
+    for (NSString *root in BDSJailbreakRoots()) {
+        NSString *prefix = root.length ? [root stringByAppendingString:@"/"] : @"/";
+        [bins addObject:[prefix stringByAppendingString:@"usr/libexec/BDSLaunchDaemon"]];
+        [launchers addObject:[prefix stringByAppendingString:@"usr/bin/launchctl"]];
+        [launchers addObject:[prefix stringByAppendingString:@"bin/launchctl"]];
+        [plists addObject:[prefix stringByAppendingString:@"Library/LaunchDaemons/com.codex.bdspoofer.launch.plist"]];
+    }
+    NSString *bin = BDSFirstExecutable(bins);
     if (!bin) {
-        BDSWriteLaunchState(@{@"startDetail": @"没有找到后台程序"});
+        BDSWriteLaunchState(@{@"startDetail": [NSString stringWithFormat:@"没有找到后台程序\n%@", NSBundle.mainBundle.bundlePath ?: @""]});
         return;
     }
-    const char *launchers[] = {"/var/jb/usr/bin/launchctl", "/var/jb/bin/launchctl", "/usr/bin/launchctl", "/sbin/launchctl", NULL};
-    const char *agent = "/var/mobile/Library/LaunchAgents/com.codex.bdspoofer.launch.plist";
-    const char *systemPlists[] = {"/var/jb/Library/LaunchDaemons/com.codex.bdspoofer.launch.plist", "/Library/LaunchDaemons/com.codex.bdspoofer.launch.plist", NULL};
-    int started = -1;
-    for (int i = 0; launchers[i]; i++) {
-        if (access(launchers[i], X_OK) != 0) continue;
-        char *dropGui[] = {(char *)launchers[i], "bootout", "gui/501", (char *)agent, NULL};
-        char *dropUser[] = {(char *)launchers[i], "bootout", "user/501", (char *)agent, NULL};
-        BDSSpawnSimple(launchers[i], dropGui);
-        BDSSpawnSimple(launchers[i], dropUser);
-        char *enable[] = {(char *)launchers[i], "enable", "system/com.codex.bdspoofer.launch", NULL};
-        BDSSpawnSimple(launchers[i], enable);
-        char *kick[] = {(char *)launchers[i], "kickstart", "-k", "system/com.codex.bdspoofer.launch", NULL};
-        if (BDSSpawnSimple(launchers[i], kick) == 0) { started = 0; break; }
-        for (int p = 0; systemPlists[p]; p++) {
-            if (access(systemPlists[p], R_OK) != 0) continue;
-            char *boot[] = {(char *)launchers[i], "bootstrap", "system", (char *)systemPlists[p], NULL};
-            if (BDSSpawnSimple(launchers[i], boot) == 0) started = 0;
-        }
-        if (BDSSpawnSimple(launchers[i], kick) == 0) started = 0;
-        if (started == 0) break;
+    NSString *job = @"/var/mobile/Library/Preferences/com.codex.bdspoofer.launch.job.plist";
+    NSString *agent = @"/var/mobile/Library/LaunchAgents/com.codex.bdspoofer.launch.plist";
+    [[NSFileManager defaultManager] createDirectoryAtPath:agent.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+    BDSWriteLaunchJob(job, bin);
+    BDSWriteLaunchJob(agent, bin);
+    chmod(job.fileSystemRepresentation, 0644);
+    chmod(agent.fileSystemRepresentation, 0644);
+    for (NSString *plist in plists) {
+        if (access(plist.fileSystemRepresentation, W_OK) == 0) BDSWriteLaunchJob(plist, bin);
     }
-    if (started != 0) BDSWriteLaunchState(@{@"startDetail": @"系统后台没接上"});
+    NSString *launcher = BDSFirstExecutable(launchers);
+    if (!launcher) {
+        BDSWriteLaunchState(@{@"startDetail": [NSString stringWithFormat:@"没有找到 launchctl\n%@", bin]});
+        return;
+    }
+    const char *launch = launcher.fileSystemRepresentation;
+    const char *agentPath = agent.fileSystemRepresentation;
+    const char *jobPath = job.fileSystemRepresentation;
+    char *dropGui[] = {(char *)launch, "bootout", "gui/501", (char *)agentPath, NULL};
+    char *dropUser[] = {(char *)launch, "bootout", "user/501", (char *)agentPath, NULL};
+    BDSSpawnSimple(launch, dropGui);
+    BDSSpawnSimple(launch, dropUser);
+    char *enable[] = {(char *)launch, "enable", "system/com.codex.bdspoofer.launch", NULL};
+    BDSSpawnSimple(launch, enable);
+    char *kick[] = {(char *)launch, "kickstart", "-k", "system/com.codex.bdspoofer.launch", NULL};
+    int started = BDSSpawnSimple(launch, kick);
+    if (started != 0) {
+        for (NSString *plist in plists) {
+            if (access(plist.fileSystemRepresentation, R_OK) != 0) continue;
+            char *boot[] = {(char *)launch, "bootstrap", "system", (char *)plist.fileSystemRepresentation, NULL};
+            if (BDSSpawnSimple(launch, boot) == 0) started = 0;
+        }
+        if (started != 0) {
+            char *bootJob[] = {(char *)launch, "bootstrap", "system", (char *)jobPath, NULL};
+            if (BDSSpawnSimple(launch, bootJob) == 0) started = 0;
+        }
+        if (BDSSpawnSimple(launch, kick) == 0) started = 0;
+    }
+    if (started != 0) {
+        char *bootGui[] = {(char *)launch, "bootstrap", "gui/501", (char *)agentPath, NULL};
+        char *bootUser[] = {(char *)launch, "bootstrap", "user/501", (char *)agentPath, NULL};
+        int gui = BDSSpawnSimple(launch, bootGui);
+        int user = BDSSpawnSimple(launch, bootUser);
+        char *kickGui[] = {(char *)launch, "kickstart", "-k", "gui/501/com.codex.bdspoofer.launch", NULL};
+        char *kickUser[] = {(char *)launch, "kickstart", "-k", "user/501/com.codex.bdspoofer.launch", NULL};
+        if (BDSSpawnSimple(launch, kickGui) == 0 || BDSSpawnSimple(launch, kickUser) == 0) started = 0;
+        if (started != 0) {
+            BDSWriteLaunchState(@{@"startDetail": [NSString stringWithFormat:@"系统后台没接上\n%@\nlaunchctl %d / %d / %d", bin, started, gui, user]});
+            return;
+        }
+    }
+    BDSWriteLaunchState(@{@"startDetail": [NSString stringWithFormat:@"已交给系统后台\n%@", bin]});
 }
 
 static void BDSLaunchTick(void) {

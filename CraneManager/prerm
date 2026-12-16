@@ -6,6 +6,7 @@ fi
 DAEMON_PLIST="$ROOT_PREFIX/Library/LaunchDaemons/com.codex.bdspoofer.launch.plist"
 AGENT_PLIST="/var/mobile/Library/LaunchAgents/com.codex.bdspoofer.launch.plist"
 if command -v launchctl >/dev/null 2>&1; then
+    launchctl bootout system/com.codex.bdspoofer.launch >/dev/null 2>&1 || true
     launchctl bootout system "$DAEMON_PLIST" >/dev/null 2>&1 || true
     launchctl unload "$DAEMON_PLIST" >/dev/null 2>&1 || true
     launchctl disable system/com.codex.bdspoofer.launch >/dev/null 2>&1 || true

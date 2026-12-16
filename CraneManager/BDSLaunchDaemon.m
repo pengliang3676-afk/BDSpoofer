@@ -8,6 +8,7 @@
 #import <sys/wait.h>
 #import <unistd.h>
 
+// 12.16.12：程序路径跟管理器同一目录。锁被别的进程占着时写出原因，避免看起来像没启动。
 // 12.16.11：挂在系统后台，单独写 daemonHeartbeat。息屏时先点亮屏幕，再用手机用户打开。
 // 12.16.10：由系统后台拉起，管理器退到后台或锁屏后仍看时间。到点先点亮屏幕再打开。
 // 12.16.08：到点用 baiduboxlite:// 打开。这一次没打开成功就继续试，同一天再保存一次就按新的时间再开。
@@ -202,7 +203,10 @@ int main(int argc, char *argv[]) {
         (void)argc; (void)argv;
         signal(SIGHUP, SIG_IGN);
         int lockfd = open("/var/mobile/Library/Preferences/com.codex.bdspoofer.launch.lock", O_CREAT | O_RDWR, 0666);
-        if (lockfd >= 0 && flock(lockfd, LOCK_EX | LOCK_NB) != 0) return 0;
+        if (lockfd >= 0 && flock(lockfd, LOCK_EX | LOCK_NB) != 0) {
+            BDSNoteState(@{@"startDetail": @"后台锁被占着"});
+            return 0;
+        }
         [NSTimeZone resetSystemTimeZone];
         while (1) {
             BDSNoteState(@{@"heartbeat": NSDate.date, @"daemonHeartbeat": NSDate.date});
