@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.16.04：定时启动改为安装后拉起后台，到点用手机用户打开极速。上一版后台经常没启动，时间过了不会补开。
 //  12.16.03：管理器增加定时启动。打开后设定开始和结束时间，到点由后台打开百度极速，屏幕会亮。结束时间到了不关 App。打开的是当前容器。
 //  12.16.02：同步插件版本号 12.16.02。登录建档继续用 12.15.01 的 deviceName，不用 12.15.02 的回滚。管理器功能没变。
 //  12.15.02：同步插件版本号 12.15.02（紧急止血回滚 Passport di 纯 ASCII + 王级自检新增 SAPI di 槽位透视）。
@@ -768,7 +769,7 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.16.03";
+    self.title = @"卍解 12.16.04";
     self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.selectedContainerIDs = [NSMutableSet set];
     self.targetedSelectionKeys = [NSMutableSet set];
@@ -1056,11 +1057,22 @@ static NSDictionary *BDSLaunchConfig(void) {
 - (NSString *)launchScheduleSummary {
     NSDictionary *config = BDSLaunchConfig();
     if (![config[@"enabled"] boolValue]) return @"已关闭";
-    return [NSString stringWithFormat:@"每天 %02ld:%02ld 到 %02ld:%02ld 打开极速",
+    NSString *range = [NSString stringWithFormat:@"每天 %02ld:%02ld 到 %02ld:%02ld 打开极速",
             (long)[config[@"startHour"] integerValue],
             (long)[config[@"startMinute"] integerValue],
             (long)[config[@"endHour"] integerValue],
             (long)[config[@"endMinute"] integerValue]];
+    NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath];
+    NSDate *beat = [state[@"heartbeat"] isKindOfClass:NSDate.class] ? state[@"heartbeat"] : nil;
+    BOOL alive = beat && [NSDate.date timeIntervalSinceDate:beat] < 30;
+    NSDate *lastLaunch = [state[@"lastLaunch"] isKindOfClass:NSDate.class] ? state[@"lastLaunch"] : nil;
+    NSString *lastError = [state[@"lastError"] isKindOfClass:NSString.class] ? state[@"lastError"] : @"";
+    if (lastLaunch && [NSCalendar.currentCalendar isDateInToday:lastLaunch]) {
+        return [range stringByAppendingString:@"\n今天已打开"];
+    }
+    if (!alive) return [range stringByAppendingString:@"\n后台没在运行，请重装这一版管理器"];
+    if (lastError.length) return [range stringByAppendingFormat:@"\n%@", lastError];
+    return range;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -1099,7 +1111,7 @@ static NSDictionary *BDSLaunchConfig(void) {
         UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
         cell.textLabel.text = @"定时启动极速";
         cell.detailTextLabel.text = [self launchScheduleSummary];
-        cell.detailTextLabel.numberOfLines = 2;
+        cell.detailTextLabel.numberOfLines = 3;
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }

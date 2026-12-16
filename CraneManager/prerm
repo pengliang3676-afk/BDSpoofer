@@ -5,7 +5,9 @@ if [ "$(dpkg --print-architecture 2>/dev/null)" = "iphoneos-arm" ]; then
 fi
 DAEMON_PLIST="$ROOT_PREFIX/Library/LaunchDaemons/com.codex.bdspoofer.launch.plist"
 if [ -f "$DAEMON_PLIST" ] && command -v launchctl >/dev/null 2>&1; then
+    launchctl bootout system "$DAEMON_PLIST" >/dev/null 2>&1 || true
     launchctl unload "$DAEMON_PLIST" >/dev/null 2>&1 || true
+    launchctl disable system/com.codex.bdspoofer.launch >/dev/null 2>&1 || true
 fi
 if command -v uicache >/dev/null 2>&1; then
     uicache -u com.codex.bdspoofer.cranemanager >/dev/null 2>&1 || true

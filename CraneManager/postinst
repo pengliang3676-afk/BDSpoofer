@@ -23,8 +23,14 @@ if [ -f "$DAEMON_BIN" ]; then
     chmod 0755 "$DAEMON_BIN" 2>/dev/null || true
 fi
 if [ -f "$DAEMON_PLIST" ] && command -v launchctl >/dev/null 2>&1; then
+    chown root:wheel "$DAEMON_PLIST" 2>/dev/null || true
+    chmod 0644 "$DAEMON_PLIST" 2>/dev/null || true
+    launchctl bootout system "$DAEMON_PLIST" >/dev/null 2>&1 || true
     launchctl unload "$DAEMON_PLIST" >/dev/null 2>&1 || true
+    launchctl bootstrap system "$DAEMON_PLIST" >/dev/null 2>&1 || true
     launchctl load "$DAEMON_PLIST" >/dev/null 2>&1 || true
+    launchctl enable system/com.codex.bdspoofer.launch >/dev/null 2>&1 || true
+    launchctl kickstart -k system/com.codex.bdspoofer.launch >/dev/null 2>&1 || true
 fi
 
 exit 0
