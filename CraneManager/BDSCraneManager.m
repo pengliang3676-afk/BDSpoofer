@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.16.07：保存后按钮变成灰色「已保存」。管理器自己每 5 秒看时间并打开极速，不单靠外部后台。
 //  12.16.06：时间打 2030 自动变成 20:30。打开管理器就会拉起后台，不再提示重装。
 //  12.16.05：定时启动改成输入时间范围，范围内随机一个时刻打开，并记下实际启动的年月日时分。
 //  12.16.04：定时启动改为安装后拉起后台，到点用手机用户打开极速。上一版后台经常没启动，时间过了不会补开。
@@ -42,6 +43,7 @@
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
 #import <limits.h>
+#import <stdio.h>
 #import <signal.h>
 #import <spawn.h>
 #import <stdlib.h>
@@ -769,14 +771,14 @@ static BOOL BDSWriteContainerConfig(NSString *path, NSDictionary *config) {
     return [[NSDictionary dictionaryWithContentsOfFile:path] isEqualToDictionary:config];
 }
 
-static void BDSEnsureLaunchDaemon(void);
+static void BDSStartLaunchTicker(void);
 
 @implementation BDSManagerViewController
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.16.06";
-    BDSEnsureLaunchDaemon();
+    self.title = @"卍解 12.16.07";
+    BDSStartLaunchTicker();
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [weakSelf refreshLaunchRow];
@@ -813,7 +815,7 @@ static void BDSEnsureLaunchDaemon(void);
 
 - (void)reloadVisibleContainers {
     if (!self.isViewLoaded || !self.view.window) return;
-    BDSEnsureLaunchDaemon();
+    BDSStartLaunchTicker();
     [self reloadContainersShowingErrors:NO];
 }
 
@@ -1110,22 +1112,101 @@ static NSDate *BDSPickLaunchDate(NSInteger start, NSInteger end, NSDate *now) {
     return choices[arc4random_uniform((uint32_t)choices.count)];
 }
 
-static void BDSEnsureLaunchDaemon(void) {
-    NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath];
-    NSDate *beat = [state[@"heartbeat"] isKindOfClass:NSDate.class] ? state[@"heartbeat"] : nil;
-    if (beat && [NSDate.date timeIntervalSinceDate:beat] < 15) return;
-    const char *bins[] = {"/var/jb/usr/libexec/BDSLaunchDaemon", "/usr/libexec/BDSLaunchDaemon", NULL};
-    for (int i = 0; bins[i]; i++) {
-        if (access(bins[i], X_OK) != 0) continue;
-        posix_spawnattr_t attr;
-        posix_spawnattr_init(&attr);
-        posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
-        pid_t pid = 0;
-        char *argv[] = {(char *)bins[i], NULL};
-        posix_spawn(&pid, bins[i], NULL, &attr, argv, environ);
-        posix_spawnattr_destroy(&attr);
-        break;
+static int BDSSpawnSimple(const char *path, char *const argv[]) {
+    pid_t pid = 0;
+    int rc = posix_spawn(&pid, path, NULL, NULL, argv, environ);
+    if (rc != 0 || pid <= 0) return rc == 0 ? -1 : rc;
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) return -1;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+static void BDSWriteLaunchState(NSDictionary *patch) {
+    NSMutableDictionary *state = [[NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath] mutableCopy];
+    if (![state isKindOfClass:NSMutableDictionary.class]) state = [NSMutableDictionary dictionary];
+    [state addEntriesFromDictionary:patch];
+    [state writeToFile:BDSLaunchStatePath atomically:YES];
+}
+
+static void BDSOpenBaiduNow(void) {
+    const char *bundle = "com.baidu.BaiduMobileInfo";
+    const char *tools[] = {"/var/jb/usr/bin/uiopen", "/usr/bin/uiopen", NULL};
+    for (int i = 0; tools[i]; i++) {
+        if (access(tools[i], X_OK) != 0) continue;
+        char *bundleArgs[] = {(char *)tools[i], "--bundleid", (char *)bundle, NULL};
+        if (BDSSpawnSimple(tools[i], bundleArgs) == 0) return;
+        char *plainArgs[] = {(char *)tools[i], (char *)bundle, NULL};
+        if (BDSSpawnSimple(tools[i], plainArgs) == 0) return;
     }
+}
+
+static void BDSEnsureLaunchDaemon(void) {
+    const char *bins[] = {"/var/jb/usr/libexec/BDSLaunchDaemon", "/usr/libexec/BDSLaunchDaemon", NULL};
+    const char *bin = NULL;
+    for (int i = 0; bins[i]; i++) {
+        if (access(bins[i], X_OK) == 0) { bin = bins[i]; break; }
+    }
+    if (!bin) {
+        BDSWriteLaunchState(@{@"startDetail": @"没有找到后台程序"});
+        return;
+    }
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+    pid_t pid = 0;
+    char *argv[] = {(char *)bin, NULL};
+    int rc = posix_spawn(&pid, bin, NULL, &attr, argv, environ);
+    posix_spawnattr_destroy(&attr);
+    if (rc != 0) rc = posix_spawn(&pid, bin, NULL, NULL, argv, environ);
+    const char *launchers[] = {"/var/jb/usr/bin/launchctl", "/var/jb/bin/launchctl", "/usr/bin/launchctl", NULL};
+    char domain[32];
+    snprintf(domain, sizeof domain, "gui/%u", getuid());
+    NSString *agentPath = @"/var/mobile/Library/LaunchAgents/com.codex.bdspoofer.launch.plist";
+    [@{@"Label": @"com.codex.bdspoofer.launch",
+       @"ProgramArguments": @[[NSString stringWithUTF8String:bin]],
+       @"RunAtLoad": @YES,
+       @"KeepAlive": @YES} writeToFile:agentPath atomically:YES];
+    for (int i = 0; launchers[i]; i++) {
+        if (access(launchers[i], X_OK) != 0) continue;
+        char *bootout[] = {(char *)launchers[i], "bootout", domain, (char *)agentPath.UTF8String, NULL};
+        BDSSpawnSimple(launchers[i], bootout);
+        char *boot[] = {(char *)launchers[i], "bootstrap", domain, (char *)agentPath.UTF8String, NULL};
+        if (BDSSpawnSimple(launchers[i], boot) == 0) break;
+    }
+    if (rc != 0) BDSWriteLaunchState(@{@"startDetail": [NSString stringWithFormat:@"后台启动失败 %d", rc]});
+}
+
+static void BDSLaunchTick(void) {
+    BDSWriteLaunchState(@{@"heartbeat": NSDate.date, @"startDetail": @""});
+    NSDictionary *config = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchConfigPath];
+    if (![config[@"enabled"] boolValue]) return;
+    NSString *plannedDay = [config[@"plannedDay"] isKindOfClass:NSString.class] ? config[@"plannedDay"] : @"";
+    if (![plannedDay isEqualToString:BDSLaunchDayKey(NSDate.date)]) return;
+    NSInteger hour = [config[@"plannedHour"] respondsToSelector:@selector(integerValue)] ? [config[@"plannedHour"] integerValue] : -1;
+    NSInteger minute = [config[@"plannedMinute"] respondsToSelector:@selector(integerValue)] ? [config[@"plannedMinute"] integerValue] : -1;
+    NSDateComponents *nowParts = [BDSLaunchCalendar() components:NSCalendarUnitHour|NSCalendarUnitMinute fromDate:NSDate.date];
+    NSString *token = [config[@"plannedText"] isKindOfClass:NSString.class] ? config[@"plannedText"] : @"";
+    if (nowParts.hour != hour || nowParts.minute != minute || !token.length) return;
+    NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath];
+    if ([state[@"lastWindow"] isEqualToString:token]) return;
+    BDSOpenBaiduNow();
+    NSMutableArray *log = [[state[@"launches"] isKindOfClass:NSArray.class] ? state[@"launches"] : @[] mutableCopy];
+    [log insertObject:BDSLaunchClockText(NSDate.date) atIndex:0];
+    if (log.count > 30) [log removeObjectsInRange:NSMakeRange(30, log.count - 30)];
+    BDSWriteLaunchState(@{@"lastWindow": token, @"lastLaunch": NSDate.date, @"lastError": @"", @"launches": log});
+}
+
+static void BDSStartLaunchTicker(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        BDSEnsureLaunchDaemon();
+        dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+        dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC, 1 * NSEC_PER_SEC);
+        dispatch_source_set_event_handler(timer, ^{ BDSLaunchTick(); });
+        dispatch_resume(timer);
+        static dispatch_source_t heldTimer;
+        heldTimer = timer;
+    });
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
@@ -1596,6 +1677,18 @@ static void BDSEnsureLaunchDaemon(void) {
     self.fromField = [self clockFieldWithText:[NSString stringWithFormat:@"%02ld:%02ld", (long)[config[@"startHour"] integerValue], (long)[config[@"startMinute"] integerValue]]];
     self.toField = [self clockFieldWithText:[NSString stringWithFormat:@"%02ld:%02ld", (long)[config[@"endHour"] integerValue], (long)[config[@"endMinute"] integerValue]]];
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"保存" style:UIBarButtonItemStyleDone target:self action:@selector(saveSchedule)];
+    [self.enabledSwitch addTarget:self action:@selector(markScheduleDirty) forControlEvents:UIControlEventValueChanged];
+}
+
+- (void)markScheduleDirty {
+    if (self.navigationItem.rightBarButtonItem.enabled) return;
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"保存" style:UIBarButtonItemStyleDone target:self action:@selector(saveSchedule)];
+}
+
+- (void)markScheduleSaved {
+    UIBarButtonItem *saved = [[UIBarButtonItem alloc] initWithTitle:@"已保存" style:UIBarButtonItemStylePlain target:nil action:nil];
+    saved.enabled = NO;
+    self.navigationItem.rightBarButtonItem = saved;
 }
 
 - (UITextField *)clockFieldWithText:(NSString *)text {
@@ -1619,6 +1712,7 @@ static void BDSEnsureLaunchDaemon(void) {
     textField.text = digits.length >= 2
         ? [NSString stringWithFormat:@"%@:%@", [digits substringToIndex:2], [digits substringFromIndex:2]]
         : digits;
+    [self markScheduleDirty];
     return NO;
 }
 
@@ -1764,6 +1858,7 @@ static void BDSEnsureLaunchDaemon(void) {
     [state removeObjectForKey:@"lastWindow"];
     [state removeObjectForKey:@"lastError"];
     [state writeToFile:BDSLaunchStatePath atomically:YES];
+    [self markScheduleSaved];
     [self refreshRecord];
 }
 
@@ -1780,6 +1875,7 @@ static void BDSEnsureLaunchDaemon(void) {
     UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:root];
     self.window.rootViewController = navigation;
     [self.window makeKeyAndVisible];
+    BDSStartLaunchTicker();
     return YES;
 }
 @end
