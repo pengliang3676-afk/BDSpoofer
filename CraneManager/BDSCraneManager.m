@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.16.09：定时改成四个数字框，中间只留冒号。保存后可以退到桌面，到点由后台打开。
 //  12.16.08：到点用 baiduboxlite:// 打开极速，命令没成功就不记成已打开。每次保存各开一次，同一天再保存就按新的时间再开。
 //  12.16.07：保存后按钮变成灰色「已保存」。管理器自己每 5 秒看时间并打开极速，不单靠外部后台。
 //  12.16.06：时间打 2030 自动变成 20:30。打开管理器就会拉起后台，不再提示重装。
@@ -80,8 +81,11 @@ typedef NS_ENUM(NSInteger, BDSCraneContainerPathType) {
 
 @interface BDSLaunchSchedulePage : UITableViewController <UITextFieldDelegate>
 @property(nonatomic, strong) UISwitch *enabledSwitch;
-@property(nonatomic, strong) UITextField *fromField;
-@property(nonatomic, strong) UITextField *toField;
+@property(nonatomic, strong) UITextField *startHourField;
+@property(nonatomic, strong) UITextField *startMinuteField;
+@property(nonatomic, strong) UITextField *endHourField;
+@property(nonatomic, strong) UITextField *endMinuteField;
+@property(nonatomic, strong) UIView *clockRow;
 @property(nonatomic, strong) NSTimer *recordTimer;
 @end
 
@@ -779,7 +783,7 @@ static void BDSStartLaunchTicker(void);
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.16.08";
+    self.title = @"卍解 12.16.09";
     BDSStartLaunchTicker();
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -1796,10 +1800,73 @@ static void BDSStartLaunchTicker(void) {
     NSDictionary *config = BDSLaunchConfig();
     self.enabledSwitch = [[UISwitch alloc] init];
     self.enabledSwitch.on = [config[@"enabled"] boolValue];
-    self.fromField = [self clockFieldWithText:[NSString stringWithFormat:@"%02ld:%02ld", (long)[config[@"startHour"] integerValue], (long)[config[@"startMinute"] integerValue]]];
-    self.toField = [self clockFieldWithText:[NSString stringWithFormat:@"%02ld:%02ld", (long)[config[@"endHour"] integerValue], (long)[config[@"endMinute"] integerValue]]];
+    self.startHourField = [self digitFieldWithText:[NSString stringWithFormat:@"%02ld", (long)[config[@"startHour"] integerValue]]];
+    self.startMinuteField = [self digitFieldWithText:[NSString stringWithFormat:@"%02ld", (long)[config[@"startMinute"] integerValue]]];
+    self.endHourField = [self digitFieldWithText:[NSString stringWithFormat:@"%02ld", (long)[config[@"endHour"] integerValue]]];
+    self.endMinuteField = [self digitFieldWithText:[NSString stringWithFormat:@"%02ld", (long)[config[@"endMinute"] integerValue]]];
+    [self buildClockRow];
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"保存" style:UIBarButtonItemStyleDone target:self action:@selector(saveSchedule)];
     [self.enabledSwitch addTarget:self action:@selector(markScheduleDirty) forControlEvents:UIControlEventValueChanged];
+}
+
+- (UITextField *)digitFieldWithText:(NSString *)text {
+    UITextField *field = [[UITextField alloc] init];
+    field.translatesAutoresizingMaskIntoConstraints = NO;
+    field.text = text;
+    field.keyboardType = UIKeyboardTypeNumberPad;
+    field.textAlignment = NSTextAlignmentCenter;
+    field.font = [UIFont monospacedDigitSystemFontOfSize:28 weight:UIFontWeightMedium];
+    field.delegate = self;
+    field.autocorrectionType = UITextAutocorrectionTypeNo;
+    field.layer.cornerRadius = 10;
+    field.layer.borderWidth = 1;
+    field.layer.borderColor = UIColor.separatorColor.CGColor;
+    [field.widthAnchor constraintEqualToConstant:56].active = YES;
+    [field.heightAnchor constraintEqualToConstant:48].active = YES;
+    return field;
+}
+
+- (UILabel *)clockMark:(NSString *)text muted:(BOOL)muted {
+    UILabel *label = [[UILabel alloc] init];
+    label.translatesAutoresizingMaskIntoConstraints = NO;
+    label.text = text;
+    label.font = [UIFont monospacedDigitSystemFontOfSize:28 weight:UIFontWeightMedium];
+    label.textColor = muted ? UIColor.secondaryLabelColor : UIColor.labelColor;
+    return label;
+}
+
+- (void)buildClockRow {
+    UIView *row = [[UIView alloc] init];
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    NSArray<UIView *> *views = @[
+        self.startHourField, [self clockMark:@":" muted:NO], self.startMinuteField,
+        [self clockMark:@"–" muted:YES],
+        self.endHourField, [self clockMark:@":" muted:NO], self.endMinuteField,
+    ];
+    UIView *previous = nil;
+    for (UIView *view in views) {
+        [row addSubview:view];
+        [view.centerYAnchor constraintEqualToAnchor:row.centerYAnchor].active = YES;
+        if (previous) [view.leadingAnchor constraintEqualToAnchor:previous.trailingAnchor constant:6].active = YES;
+        else [view.leadingAnchor constraintEqualToAnchor:row.leadingAnchor].active = YES;
+        previous = view;
+    }
+    [previous.trailingAnchor constraintEqualToAnchor:row.trailingAnchor].active = YES;
+    [row.heightAnchor constraintEqualToConstant:48].active = YES;
+    self.clockRow = row;
+}
+
+- (NSArray<UITextField *> *)clockBoxes {
+    return @[self.startHourField, self.startMinuteField, self.endHourField, self.endMinuteField];
+}
+
+- (void)focusClockBox:(UITextField *)field delta:(NSInteger)delta {
+    NSArray<UITextField *> *boxes = [self clockBoxes];
+    NSInteger index = [boxes indexOfObject:field];
+    if (index == NSNotFound) return;
+    NSInteger next = index + delta;
+    if (next < 0 || next >= (NSInteger)boxes.count) return;
+    [boxes[next] becomeFirstResponder];
 }
 
 - (void)markScheduleDirty {
@@ -1813,29 +1880,28 @@ static void BDSStartLaunchTicker(void) {
     self.navigationItem.rightBarButtonItem = saved;
 }
 
-- (UITextField *)clockFieldWithText:(NSString *)text {
-    UITextField *field = [[UITextField alloc] init];
-    field.placeholder = @"20:30";
-    field.text = text;
-    field.keyboardType = UIKeyboardTypeNumberPad;
-    field.font = [UIFont monospacedDigitSystemFontOfSize:28 weight:UIFontWeightMedium];
-    field.delegate = self;
-    field.autocorrectionType = UITextAutocorrectionTypeNo;
-    return field;
-}
-
 - (BOOL)textField:(UITextField *)textField shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString *)string {
-    NSString *next = [textField.text ?: @"" stringByReplacingCharactersInRange:range withString:string];
-    NSMutableString *digits = [NSMutableString string];
-    for (NSUInteger i = 0; i < next.length && digits.length < 4; i++) {
-        unichar character = [next characterAtIndex:i];
-        if (character >= '0' && character <= '9') [digits appendFormat:@"%C", character];
+    if (!string.length && range.length == textField.text.length && range.location == 0 && !textField.text.length) {
+        [self focusClockBox:textField delta:-1];
+        return NO;
     }
-    textField.text = digits.length >= 2
-        ? [NSString stringWithFormat:@"%@:%@", [digits substringToIndex:2], [digits substringFromIndex:2]]
-        : digits;
+    if (!string.length && !textField.text.length) {
+        [self focusClockBox:textField delta:-1];
+        return NO;
+    }
+    for (NSUInteger i = 0; i < string.length; i++) {
+        unichar character = [string characterAtIndex:i];
+        if (character < '0' || character > '9') return NO;
+    }
+    NSString *next = [textField.text ?: @"" stringByReplacingCharactersInRange:range withString:string];
+    if (next.length > 2) return NO;
     [self markScheduleDirty];
-    return NO;
+    if (next.length == 2) {
+        textField.text = next;
+        [self focusClockBox:textField delta:1];
+        return NO;
+    }
+    return YES;
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -1890,7 +1956,7 @@ static void BDSStartLaunchTicker(void) {
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 1) return @"打 2030，中间自动变成 20:30。每次保存，在这个范围里随机一个分钟打开极速。同一天再保存一次，就按新的时间再打开。屏幕会亮。打开的是当前容器。到点不关 App。";
+    if (section == 1) return @"点进格子打数字，比如 20:30。冒号不用打，满两位跳到下一格。每次保存，在这个范围里随机一个分钟打开极速。同一天再保存一次，就按新的时间再打开。保存后可以退到桌面。屏幕会亮。打开的是当前容器。到点不关 App。";
     return nil;
 }
 
@@ -1903,29 +1969,12 @@ static void BDSStartLaunchTicker(void) {
         return cell;
     }
     if (indexPath.section == 1) {
-        UILabel *fromLabel = [[UILabel alloc] init];
-        UILabel *toLabel = [[UILabel alloc] init];
-        fromLabel.text = @"从";
-        toLabel.text = @"到";
-        fromLabel.textColor = UIColor.secondaryLabelColor;
-        toLabel.textColor = UIColor.secondaryLabelColor;
-        for (UIView *view in @[fromLabel, self.fromField, toLabel, self.toField]) {
-            view.translatesAutoresizingMaskIntoConstraints = NO;
-            [view removeFromSuperview];
-            [cell.contentView addSubview:view];
-        }
+        [self.clockRow removeFromSuperview];
+        [cell.contentView addSubview:self.clockRow];
         [NSLayoutConstraint activateConstraints:@[
-            [fromLabel.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
-            [fromLabel.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
-            [self.fromField.leadingAnchor constraintEqualToAnchor:fromLabel.trailingAnchor constant:8],
-            [self.fromField.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
-            [self.fromField.widthAnchor constraintEqualToAnchor:self.toField.widthAnchor],
-            [toLabel.leadingAnchor constraintEqualToAnchor:self.fromField.trailingAnchor constant:12],
-            [toLabel.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
-            [self.toField.leadingAnchor constraintEqualToAnchor:toLabel.trailingAnchor constant:8],
-            [self.toField.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
-            [self.toField.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
-            [cell.contentView.heightAnchor constraintEqualToConstant:64],
+            [self.clockRow.centerXAnchor constraintEqualToAnchor:cell.contentView.centerXAnchor],
+            [self.clockRow.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+            [cell.contentView.heightAnchor constraintEqualToConstant:72],
         ]];
         return cell;
     }
@@ -1949,9 +1998,13 @@ static void BDSStartLaunchTicker(void) {
     [self.view endEditing:YES];
     NSInteger start = 0;
     NSInteger end = 0;
-    NSString *text = [NSString stringWithFormat:@"%@-%@", self.fromField.text ?: @"", self.toField.text ?: @""];
-    if (!BDSParseLaunchRange(text, &start, &end) || end < start) {
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"时间范围不对" message:@"打满四位，比如 2030。结束要晚于开始。" preferredStyle:UIAlertControllerStyleAlert];
+    BOOL complete = self.startHourField.text.length == 2 && self.startMinuteField.text.length == 2
+        && self.endHourField.text.length == 2 && self.endMinuteField.text.length == 2;
+    NSString *text = [NSString stringWithFormat:@"%@:%@-%@:%@",
+                      self.startHourField.text ?: @"", self.startMinuteField.text ?: @"",
+                      self.endHourField.text ?: @"", self.endMinuteField.text ?: @""];
+    if (!complete || !BDSParseLaunchRange(text, &start, &end) || end < start) {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"时间范围不对" message:@"每格打满两位，比如 20 和 30。结束要晚于开始。" preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
         [self presentViewController:alert animated:YES completion:nil];
         return;
