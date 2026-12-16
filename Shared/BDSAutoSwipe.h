@@ -1522,7 +1522,7 @@ static void BDSASScanViewTreeOnce(UIView *v, UIWindow *w, BDSASScreenScan *scan,
             // 7B) #21 图2 首页「累计获得 / 去阅读赚更多」白卡（不匹配中间随机数字，只找右上角 ×）
             if (!scan.homeEarnCardLabel && t.length <= 20 &&
                 CGRectGetMinY(box) >= scr.height * 0.20 && CGRectGetMaxY(box) <= scr.height * 0.80 &&
-                ([t isEqualToString:@"去阅读赚更多"] || [t isEqualToString:@"累计获得"])) {
+                ([t isEqualToString:@"去阅读赚更多"] || [t isEqualToString:@"累计获得"] || [t isEqualToString:@"累计收益"])) {
                 scan.homeEarnCardLabel = v;
                 scan.homeEarnCardWin = w;
             }
@@ -2472,6 +2472,35 @@ static UIView *BDSASFindNamedView(UIView *root, NSString *needle, int depth) {
     return nil;
 }
 
+static BOOL BDSASCoversHost(UIView *view, UIWindow *host) {
+    if (!view || !host || view == host) return NO;
+    CGRect frame = [view convertRect:view.bounds toView:host];
+    return frame.size.width >= CGRectGetWidth(host.bounds) * 0.85
+        && frame.size.height >= CGRectGetHeight(host.bounds) * 0.85;
+}
+
+static void BDSASRemoveEarnMask(UIView *start, UIWindow *host) {
+    UIView *root = host.rootViewController.view;
+    UIView *layer = start;
+    for (int i = 0; i < 4 && layer && layer != host && layer != root && ![layer isKindOfClass:UIWindow.class]; i++) {
+        UIView *parent = layer.superview;
+        BOOL cover = BDSASCoversHost(layer, host);
+        if (layer.subviews.count == 0 || cover) {
+            [layer removeFromSuperview];
+            layer = parent;
+            if (!cover) break;
+            continue;
+        }
+        break;
+    }
+    if (!root) return;
+    for (UIView *sib in [root.subviews copy]) {
+        if (sib != root && BDSASCoversHost(sib, host) && sib.subviews.count == 0) {
+            [sib removeFromSuperview];
+        }
+    }
+}
+
 static BOOL BDSASRemoveEarnPopup(UIWindow *host) {
     if (!host) return NO;
     UIView *popup = BDSASFindNamedView(host, @"BDPGrowthSystemWelfarePackageWithdrawalView", 0);
@@ -2479,10 +2508,8 @@ static BOOL BDSASRemoveEarnPopup(UIWindow *host) {
     NSString *cls = NSStringFromClass(popup.class);
     UIView *mask = popup.superview;
     [popup removeFromSuperview];
-    if (mask && mask != host && ![mask isKindOfClass:UIWindow.class] && mask.subviews.count == 0) {
-        [mask removeFromSuperview];
-    }
-    BDSASLog([NSString stringWithFormat:@"累计获得：已拿掉 [%@]", cls]);
+    BDSASRemoveEarnMask(mask, host);
+    BDSASLog([NSString stringWithFormat:@"累计获得：已拿掉白卡和灰层 [%@]", cls]);
     return YES;
 }
 

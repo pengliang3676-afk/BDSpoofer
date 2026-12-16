@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.17.10：版本号跟着插件。灰层在插件里拿掉。解开后仍等 2 秒再打开。
 //  12.17.09：解开后立刻打开，不再多等那 2 秒。
 //  12.17.08：确认解锁后再等 2 秒才打开。
 //  12.17.07：亮屏后等 2 秒再解锁，解开后再等 1 秒才打开，避免亮得太快卡住。
@@ -798,7 +799,7 @@ static void BDSStartLaunchTicker(void);
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.17.09";
+    self.title = @"卍解 12.17.10";
     BDSStartLaunchTicker();
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
