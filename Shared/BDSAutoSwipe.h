@@ -2395,6 +2395,23 @@ static BOOL BDSASFireTapGesturesOnView(UIView *start, UIWindow *host, int maxLev
 static BOOL BDSASDirectTouch(UIView *view, CGPoint windowPoint);
 static UIControl *BDSASSmallControlFromView(UIView *view, UIWindow *host, CGFloat maxW, CGFloat maxH);
 
+// 12.17.16：只给「选择兴趣」的「跳过」用。触发按钮自己的事件，不发模拟触摸。
+static BOOL BDSASDirectDismiss(UIView *target, UIWindow *host) {
+    if (!target || !host || !BDSASOnScreen(target, host)) return NO;
+    for (UIView *v = target; v && v != host; v = v.superview) {
+        if (![v isKindOfClass:UIControl.class]) continue;
+        UIControl *c = (UIControl *)v;
+        if (c.enabled && c.allTargets.count > 0) {
+            BDSASLog([NSString stringWithFormat:@"直接触发：%@", NSStringFromClass(c.class)]);
+            [c sendActionsForControlEvents:UIControlEventTouchUpInside];
+            return YES;
+        }
+    }
+    BDSASLog([NSString stringWithFormat:@"直接触发失败：%@，上层 %@",
+        NSStringFromClass(target.class), NSStringFromClass(target.superview.class)]);
+    return NO;
+}
+
 // 规则 E1（#21 始页弹窗）：图1「选择兴趣」——绝不选任何兴趣，随机 1–3s 后只点右上角「跳过」
 static BOOL BDSASTryCloseSplashInterestPage(BDSASScreenScan *scan, NSTimeInterval now) {
     if (!scan.hasInterestPage || !scan.interestSkipBtn || !scan.interestSkipWin) {
@@ -2412,39 +2429,11 @@ static BOOL BDSASTryCloseSplashInterestPage(BDSASScreenScan *scan, NSTimeInterva
         return NO;
     }
     if (now < g_bdsASSplashSkipDue) return NO;
-    UIView *skip = scan.interestSkipBtn;
-    UIWindow *host = scan.interestSkipWin;
-    UIControl *ctrl = BDSASSmallControlFromView(skip, host, 160, 70);
-    BOOL fired = NO;
-    NSString *how = nil;
-    if (ctrl && ctrl.allTargets.count > 0) {
-        [ctrl sendActionsForControlEvents:UIControlEventTouchUpInside];
-        fired = YES;
-        how = [NSString stringWithFormat:@"按钮 %@", NSStringFromClass(ctrl.class)];
-    }
-    if (!fired && BDSASFireTapGesturesOnView(skip, host, 5)) {
-        fired = YES;
-        how = @"手势";
-    }
-    if (!fired) {
-        CGRect box = [skip convertRect:skip.bounds toView:host];
-        CGPoint pt = CGPointMake(CGRectGetMidX(box), CGRectGetMidY(box));
-        UIView *hit = [host hitTest:pt withEvent:nil] ?: skip;
-        UIControl *hitCtrl = [hit isKindOfClass:UIControl.class] ? (UIControl *)hit : ctrl;
-        if (hitCtrl && hitCtrl.bounds.size.width <= 160 && hitCtrl.bounds.size.height <= 70 && hitCtrl.allTargets.count > 0) {
-            [hitCtrl sendActionsForControlEvents:UIControlEventTouchUpInside];
-            fired = YES;
-            how = [NSString stringWithFormat:@"按钮 %@", NSStringFromClass(hitCtrl.class)];
-        } else if (BDSASDirectTouch(hit, pt)) {
-            fired = YES;
-            how = [NSString stringWithFormat:@"按下 %@", NSStringFromClass(hit.class)];
-        }
-    }
-    if (!fired) return NO;
+    if (!BDSASDirectDismiss(scan.interestSkipBtn, scan.interestSkipWin)) return NO;
     g_bdsASStatPopupSign++;
     g_bdsASSplashSkipDue = 0;
     g_bdsASSplashSkipNoted = NO;
-    BDSASLog([NSString stringWithFormat:@"始页弹窗：已点右上角「跳过」[%@]", how ?: @""]);
+    BDSASLog(@"始页弹窗：已点右上角「跳过」");
     return YES;
 }
 
