@@ -2640,6 +2640,82 @@ static UIView *BDSASEarnCornerPiece(UIView *card, UIWindow *host, CGRect cBox) {
     return bestCtrl ?: bestView;
 }
 
+// 只读：把整张白卡范围内的视图、手势、按钮动作和图层复制到剪贴板。不点击、不删除。
+static void BDSASProbeViews(UIView *v, CGRect corner, int depth, NSMutableString *out) {
+    CGRect r = [v convertRect:v.bounds toView:nil];
+    if (!v.hidden && CGRectIntersectsRect(r, corner)) {
+        [out appendFormat:@"%d %@ {%.0f,%.0f,%.0f,%.0f} 可点=%d 透明=%.2f\n",
+            depth, v.class, r.origin.x, r.origin.y, r.size.width, r.size.height,
+            v.userInteractionEnabled, v.alpha];
+        for (UIGestureRecognizer *g in v.gestureRecognizers)
+            [out appendFormat:@"  手势 %@\n", g];
+        if ([v isKindOfClass:UIControl.class]) {
+            UIControl *c = (UIControl *)v;
+            for (id t in c.allTargets) {
+                id target = (t == (id)NSNull.null) ? nil : t;
+                for (int i = 0; i <= 8; i++) {
+                    NSArray *a = [c actionsForTarget:target forControlEvent:(UIControlEvents)(1UL << i)];
+                    if (a.count) [out appendFormat:@"  动作%d %@ %@\n", i, [target class],
+                                  [a componentsJoinedByString:@","]];
+                }
+            }
+        }
+        for (CALayer *l in v.layer.sublayers) {
+            if ([l.delegate isKindOfClass:UIView.class]) continue;
+            CGRect f = [v convertRect:l.frame toView:nil];
+            if (!l.hidden && CGRectIntersectsRect(f, corner))
+                [out appendFormat:@"  图层 %@ {%.0f,%.0f,%.0f,%.0f}\n", l.class,
+                    f.origin.x, f.origin.y, f.size.width, f.size.height];
+        }
+    }
+    for (UIView *s in v.subviews) BDSASProbeViews(s, corner, depth + 1, out);
+}
+
+static void BDSASProbeMethods(UIResponder *r, NSMutableString *out) {
+    NSArray *keys = @[@"close", @"dismiss", @"cancel", @"remove", @"hide", @"click", @"tap", @"touch", @"action"];
+    for (; r; r = r.nextResponder) {
+        for (Class cls = r.class; cls; cls = class_getSuperclass(cls)) {
+            NSString *cn = NSStringFromClass(cls);
+            if ([cn hasPrefix:@"UI"] || [cn hasPrefix:@"_UI"] || [cn hasPrefix:@"NS"]) break;
+            unsigned int n = 0;
+            Method *list = class_copyMethodList(cls, &n);
+            for (unsigned int i = 0; i < n; i++) {
+                NSString *name = NSStringFromSelector(method_getName(list[i]));
+                for (NSString *k in keys) {
+                    if ([name.lowercaseString containsString:k]) {
+                        [out appendFormat:@"%@ %@\n", cn, name];
+                        break;
+                    }
+                }
+            }
+            free(list);
+        }
+    }
+}
+
+static void BDSASEarnProbe(UIView *card) {
+    CGRect b = card.bounds;
+    CGRect area = [card convertRect:b toView:nil];
+    // 按截图量出的 × 位置：离右边约 28 点，离底边约 263 点
+    CGPoint p = [card convertPoint:CGPointMake(CGRectGetMaxX(b) - 28, CGRectGetMaxY(b) - 263) toView:nil];
+    UIView *hit = [card.window hitTest:p withEvent:nil];
+
+    NSMutableString *out = [NSMutableString string];
+    [out appendFormat:@"白卡 %@\n×点 %@\n碰到 %@ %@\n",
+        NSStringFromCGRect(area), NSStringFromCGPoint(p), hit.class,
+        NSStringFromCGRect([hit convertRect:hit.bounds toView:nil])];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    for (UIWindow *w in UIApplication.sharedApplication.windows) {
+        [out appendFormat:@"== 窗口 %@ level=%.0f\n", w.class, w.windowLevel];
+        BDSASProbeViews(w, area, 0, out);
+    }
+#pragma clang diagnostic pop
+    [out appendString:@"== 方法\n"];
+    BDSASProbeMethods(hit ?: card, out);
+    UIPasteboard.generalPasteboard.string = out;
+}
+
 // 累计获得白卡：只点白卡自己的右上角 ×。整层弹窗的右上角是屏幕角，点那里关不掉。
 static BOOL BDSASDismissEarnCard(UIView *label, UIWindow *host) {
     if (!host || !label) return NO;
@@ -2726,6 +2802,8 @@ static BOOL BDSASDismissEarnCard(UIView *label, UIWindow *host) {
     BDSASLog([NSString stringWithFormat:@"累计获得：没点整张按钮 %@ %.0fx%.0f，白卡 %.0fx%.0f，%@",
               hit ? NSStringFromClass(hit.class) : @"无", hBox.size.width, hBox.size.height,
               cBox.size.width, cBox.size.height, pieceText]);
+    BDSASEarnProbe(card);
+    BDSASLog(@"累计获得：诊断已复制到剪贴板，去输入框粘贴");
     return NO;
 }
 
