@@ -2609,6 +2609,37 @@ static UIView *BDSASFindNamedView(UIView *root, NSString *needle, int depth) {
     return nil;
 }
 
+// 白卡右上角 72 点里的小视图。整张卡那么大的按钮不是 ×。
+static UIView *BDSASEarnCornerPiece(UIView *card, UIWindow *host, CGRect cBox) {
+    if (!card || !host) return nil;
+    CGRect zone = CGRectMake(CGRectGetMaxX(cBox) - 72.0, CGRectGetMinY(cBox) - 12.0, 88.0, 88.0);
+    __block UIControl *bestCtrl = nil;
+    __block CGFloat bestCtrlArea = CGFLOAT_MAX;
+    __block UIView *bestView = nil;
+    __block CGFloat bestArea = CGFLOAT_MAX;
+    void (^__block walk)(UIView *, int) = ^(UIView *v, int depth) {
+        if (!v || depth > 16 || v.hidden || v.alpha < 0.05) return;
+        if (v != card) {
+            CGRect b = [v convertRect:v.bounds toView:host];
+            BOOL inZone = CGRectIntersectsRect(b, zone);
+            BOOL small = b.size.width >= 10.0 && b.size.width <= 88.0 &&
+                         b.size.height >= 10.0 && b.size.height <= 88.0;
+            if (inZone && small) {
+                CGFloat area = b.size.width * b.size.height;
+                if ([v isKindOfClass:UIControl.class] && area < bestCtrlArea) {
+                    bestCtrlArea = area;
+                    bestCtrl = (UIControl *)v;
+                }
+                if (area < bestArea) { bestArea = area; bestView = v; }
+            }
+        }
+        for (UIView *sub in v.subviews) walk(sub, depth + 1);
+    };
+    walk(card, 0);
+    if (card.superview && card.superview != host) walk(card.superview, 0);
+    return bestCtrl ?: bestView;
+}
+
 // 累计获得白卡：只点白卡自己的右上角 ×。整层弹窗的右上角是屏幕角，点那里关不掉。
 static BOOL BDSASDismissEarnCard(UIView *label, UIWindow *host) {
     if (!host || !label) return NO;
@@ -2667,30 +2698,35 @@ static BOOL BDSASDismissEarnCard(UIView *label, UIWindow *host) {
         return YES;
     }
     // 用白卡自己的点坐标。SE2 屏是 375×667 点。投屏截图的像素不算。
+    // 右上角经常碰到整张白卡按钮。那张按钮一点就是别的动作，不能拿来当 ×。
+    UIView *piece = BDSASEarnCornerPiece(card, host, cBox);
+    UIControl *pieceCtrl = [piece isKindOfClass:UIControl.class] ? (UIControl *)piece : BDSASSmallControlFromView(piece, host, 88, 88);
+    BOOL pieceSmall = pieceCtrl && pieceCtrl.bounds.size.width <= 88.0 && pieceCtrl.bounds.size.height <= 88.0;
+    if (pieceSmall && pieceCtrl.enabled && pieceCtrl.allTargets.count > 0) {
+        [pieceCtrl sendActionsForControlEvents:UIControlEventTouchUpInside];
+        CGRect pb = [pieceCtrl convertRect:pieceCtrl.bounds toView:host];
+        BDSASLog([NSString stringWithFormat:@"累计获得：已点右上角 ×，白卡 %.0fx%.0f，小按钮 %@ %.0fx%.0f",
+                  cBox.size.width, cBox.size.height, NSStringFromClass(pieceCtrl.class), pb.size.width, pb.size.height]);
+        return YES;
+    }
+    if (piece && BDSASFireTapGesturesOnView(piece, host, 2)) {
+        CGRect pb = [piece convertRect:piece.bounds toView:host];
+        BDSASLog([NSString stringWithFormat:@"累计获得：已点右上角 ×，白卡 %.0fx%.0f，小视图手势 %@ %.0fx%.0f",
+                  cBox.size.width, cBox.size.height, NSStringFromClass(piece.class), pb.size.width, pb.size.height]);
+        return YES;
+    }
     CGPoint local = CGPointMake(CGRectGetMaxX(card.bounds) - 22.0, CGRectGetMinY(card.bounds) + 22.0);
-    CGPoint corner = [card convertPoint:local toView:host];
-    UIView *hit = [host hitTest:corner withEvent:nil];
-    NSString *how = nil;
-    UIControl *cornerCtrl = [hit isKindOfClass:UIControl.class] ? (UIControl *)hit : BDSASSmallControlFromView(hit, host, 120, 120);
-    if (cornerCtrl && cornerCtrl.allTargets.count > 0) {
-        [cornerCtrl sendActionsForControlEvents:UIControlEventTouchUpInside];
-        how = [NSString stringWithFormat:@"按钮 %@ %.0fx%.0f", NSStringFromClass(cornerCtrl.class), cornerCtrl.bounds.size.width, cornerCtrl.bounds.size.height];
-    } else if (hit && BDSASFireTapGesturesOnView(hit, host, 4)) {
-        how = @"手势";
-    } else if (hit && BDSASDirectTouch(hit, corner)) {
-        CGRect hBox = [hit convertRect:hit.bounds toView:host];
-        how = [NSString stringWithFormat:@"按下 %@ %.0fx%.0f", NSStringFromClass(hit.class), hBox.size.width, hBox.size.height];
+    UIView *hit = [host hitTest:[card convertPoint:local toView:host] withEvent:nil];
+    CGRect hBox = hit ? [hit convertRect:hit.bounds toView:host] : CGRectZero;
+    NSString *pieceText = @"右上角没有小视图";
+    if (piece) {
+        CGRect pb = [piece convertRect:piece.bounds toView:host];
+        pieceText = [NSString stringWithFormat:@"右上角 %@ %.0fx%.0f", NSStringFromClass(piece.class), pb.size.width, pb.size.height];
     }
-    if (!how) {
-        BDSASLog([NSString stringWithFormat:@"累计获得：没点到右上角 ×，白卡 %.0fx%.0f，屏 %.0fx%.0f，碰到 [%@]",
-                  cBox.size.width, cBox.size.height, host.bounds.size.width, host.bounds.size.height,
-                  hit ? NSStringFromClass(hit.class) : @"无"]);
-        return NO;
-    }
-    CGRect scr = host.bounds;
-    BDSASLog([NSString stringWithFormat:@"累计获得：已点右上角 ×，白卡 %.0fx%.0f，屏 %.0fx%.0f，%@",
-              cBox.size.width, cBox.size.height, scr.size.width, scr.size.height, how]);
-    return YES;
+    BDSASLog([NSString stringWithFormat:@"累计获得：没点整张按钮 %@ %.0fx%.0f，白卡 %.0fx%.0f，%@",
+              hit ? NSStringFromClass(hit.class) : @"无", hBox.size.width, hBox.size.height,
+              cBox.size.width, cBox.size.height, pieceText]);
+    return NO;
 }
 
 // 规则 E2（#21 首页弹窗）：图2「累计获得」只点右上角 ×；图3「想发送通知」只点「不允许」
