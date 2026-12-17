@@ -2395,6 +2395,83 @@ static BOOL BDSASFireTapGesturesOnView(UIView *start, UIWindow *host, int maxLev
 static BOOL BDSASDirectTouch(UIView *view, CGPoint windowPoint);
 static UIControl *BDSASSmallControlFromView(UIView *view, UIWindow *host, CGFloat maxW, CGFloat maxH);
 
+// 只认标题正好是 title、而且本身不超过 160×80 的按钮。不上溯到整页那么大的控件。
+static UIControl *BDSASSmallTitledControl(UIWindow *host, NSString *title, BOOL topRight) {
+    if (!host || !title.length) return nil;
+    CGSize scr = host.bounds.size;
+    __block UIControl *found = nil;
+    void (^__block walk)(UIView *, int) = ^(UIView *v, int depth) {
+        if (!v || found || depth > 24 || v.hidden || v.alpha < 0.05) return;
+        NSString *text = BDSASViewText(v);
+        if ([text isEqualToString:title]) {
+            CGRect box = [v convertRect:v.bounds toView:host];
+            BOOL place = topRight
+                ? (CGRectGetMidX(box) >= scr.width * 0.60 && CGRectGetMidY(box) <= scr.height * 0.22)
+                : (CGRectGetMinY(box) >= scr.height * 0.25 && CGRectGetMaxY(box) <= scr.height * 0.85);
+            if (place) {
+                UIControl *ctrl = [v isKindOfClass:UIControl.class] ? (UIControl *)v : nil;
+                if (!ctrl) {
+                    for (UIView *parent = v.superview; parent && parent != host; parent = parent.superview) {
+                        CGRect pb = [parent convertRect:parent.bounds toView:host];
+                        if (pb.size.width > 160.0 || pb.size.height > 80.0) break;
+                        if ([parent isKindOfClass:UIControl.class]) { ctrl = (UIControl *)parent; break; }
+                    }
+                }
+                if (ctrl.enabled && ctrl.bounds.size.width <= 160.0 && ctrl.bounds.size.height <= 80.0 && ctrl.bounds.size.width >= 16.0) {
+                    found = ctrl;
+                    return;
+                }
+            }
+        }
+        for (UIView *sub in v.subviews) walk(sub, depth + 1);
+    };
+    walk(host, 0);
+    return found;
+}
+
+static BOOL BDSASFireSmallTitledControl(UIWindow *host, NSString *title, BOOL topRight, NSString **detail) {
+    UIControl *ctrl = BDSASSmallTitledControl(host, title, topRight);
+    if (!ctrl) return NO;
+    if (ctrl.enabled && ctrl.allTargets.count > 0) {
+        [ctrl sendActionsForControlEvents:UIControlEventTouchUpInside];
+        if (detail) *detail = [NSString stringWithFormat:@"%@ %.0fx%.0f", NSStringFromClass(ctrl.class), ctrl.bounds.size.width, ctrl.bounds.size.height];
+        return YES;
+    }
+    if (BDSASFireTapGesturesOnView(ctrl, host, 1)) {
+        if (detail) *detail = [NSString stringWithFormat:@"手势 %@ %.0fx%.0f", NSStringFromClass(ctrl.class), ctrl.bounds.size.width, ctrl.bounds.size.height];
+        return YES;
+    }
+    return NO;
+}
+
+// 通知框只调「不允许」自己的处理，再收起。不点「允许」。
+static BOOL BDSASInvokeNotifyDeny(UIWindow *host) {
+    if (!host.rootViewController) return NO;
+    NSMutableArray<UIViewController *> *vcs = [NSMutableArray array];
+    BDSASCollectVisibleVCs(host.rootViewController, vcs, 0);
+    for (UIViewController *vc in vcs) {
+        if (![vc isKindOfClass:UIAlertController.class]) continue;
+        UIAlertController *alert = (UIAlertController *)vc;
+        NSString *blob = [NSString stringWithFormat:@"%@ %@", alert.title ?: @"", alert.message ?: @""];
+        if (![blob containsString:@"想发送通知"] && ![blob containsString:@"包含兴趣内容"]) continue;
+        for (UIAlertAction *action in alert.actions) {
+            if (![action.title isEqualToString:@"不允许"]) continue;
+            id handler = nil;
+            @try { handler = [action valueForKey:@"handler"]; } @catch (NSException *e) { (void)e; }
+            if (!handler) {
+                Ivar iv = class_getInstanceVariable([action class], "_handler");
+                if (iv) handler = object_getIvar(action, iv);
+            }
+            if ([handler isKindOfClass:NSClassFromString(@"NSBlock")]) {
+                @try { ((void (^)(UIAlertAction *))handler)(action); } @catch (NSException *e) { (void)e; }
+            }
+            [alert.presentingViewController dismissViewControllerAnimated:YES completion:nil];
+            return YES;
+        }
+    }
+    return NO;
+}
+
 // 12.17.16：只给「选择兴趣」的「跳过」用。触发按钮自己的事件，不发模拟触摸。
 static BOOL BDSASDirectDismiss(UIView *target, UIWindow *host) {
     if (!target || !host || !BDSASOnScreen(target, host)) return NO;
@@ -2429,11 +2506,15 @@ static BOOL BDSASTryCloseSplashInterestPage(BDSASScreenScan *scan, NSTimeInterva
         return NO;
     }
     if (now < g_bdsASSplashSkipDue) return NO;
-    if (!BDSASDirectDismiss(scan.interestSkipBtn, scan.interestSkipWin)) return NO;
+    NSString *how = nil;
+    if (!BDSASFireSmallTitledControl(scan.interestSkipWin, @"跳过", YES, &how)) {
+        BDSASLog(@"始页弹窗：没找到右上角「跳过」按钮");
+        return NO;
+    }
     g_bdsASStatPopupSign++;
     g_bdsASSplashSkipDue = 0;
     g_bdsASSplashSkipNoted = NO;
-    BDSASLog(@"始页弹窗：已点右上角「跳过」");
+    BDSASLog([NSString stringWithFormat:@"始页弹窗：已点右上角「跳过」 %@", how ?: @""]);
     return YES;
 }
 
@@ -2784,13 +2865,17 @@ static BOOL BDSASTryCloseHomePopups(BDSASScreenScan *scan, NSTimeInterval now) {
     if (now < g_bdsASHomePopupDue) return NO;
 
     if (hasNotify) {
-        if (BDSASSafeSingleTap(scan.notifyDenyBtn, scan.notifyDenyWin)) {
+        NSString *how = nil;
+        BOOL denied = BDSASInvokeNotifyDeny(scan.notifyDenyWin);
+        if (!denied) denied = BDSASFireSmallTitledControl(scan.notifyDenyWin, @"不允许", NO, &how);
+        if (denied) {
             g_bdsASStatPopupSign++;
             g_bdsASHomePopupDue = 0;
             g_bdsASHomePopupNoted = NO;
-            BDSASLog(@"首页弹窗：已点「不允许」关闭通知弹框");
+            BDSASLog([NSString stringWithFormat:@"首页弹窗：已点「不允许」 %@", how ?: @"弹框自己的处理"]);
             return YES;
         }
+        BDSASLog(@"首页弹窗：没点到「不允许」");
         return NO;
     }
 
