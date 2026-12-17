@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.17.18：主界面单独一项「填写应用版本」。解开后仍等 2 秒再打开。
 //  12.17.17：版本号跟着插件。解开后仍等 2 秒再打开。
 //  12.17.16：版本号跟着插件。解开后仍等 2 秒再打开。
 //  12.17.15：版本号跟着插件。解开后仍等 2 秒再打开。
@@ -806,7 +807,7 @@ static void BDSStartLaunchTicker(void);
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.17.17";
+    self.title = @"卍解 12.17.18";
     BDSStartLaunchTicker();
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -1462,8 +1463,8 @@ static void BDSStartLaunchTicker(void) {
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    // 0: Crane 容器列表；1: 定时启动；2: 橙色总一键随机；3: 六级配置（基础 → 禁区）
-    return 4;
+    // 0: Crane 容器列表；1: 定时启动；2: 填写应用版本；3: 橙色总一键随机；4: 六级配置
+    return 5;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -1473,7 +1474,8 @@ static void BDSStartLaunchTicker(void) {
                 (unsigned long)self.containers.count];
     }
     if (section == 1) return @"定时启动";
-    if (section == 3) {
+    if (section == 2) return @"应用版本";
+    if (section == 4) {
         return self.selectedContainerIDs.count
             ? @"六级配置（按选中容器状态汇总）"
             : @"六级配置（请先勾选上方容器）";
@@ -1483,7 +1485,7 @@ static void BDSStartLaunchTicker(void) {
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return self.containers.count ? (NSInteger)self.containers.count : 1;
-    if (section == 1 || section == 2) return 1;
+    if (section == 1 || section == 2 || section == 3) return 1;
     return (NSInteger)BDSTierDefinitions().count;
 }
 
@@ -1558,6 +1560,15 @@ static void BDSStartLaunchTicker(void) {
     }
 
     if (indexPath.section == 2) {
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+        cell.textLabel.text = @"填写应用版本";
+        cell.detailTextLabel.text = [self selectedAppVersionText];
+        cell.detailTextLabel.numberOfLines = 2;
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+
+    if (indexPath.section == 3) {
         UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
         BOOL hasSelection = self.selectedContainerIDs.count > 0;
         cell.backgroundColor = hasSelection ? BDSOrangeTotalColor() : [BDSOrangeTotalColor() colorWithAlphaComponent:0.55];
@@ -1600,6 +1611,10 @@ static void BDSStartLaunchTicker(void) {
         return;
     }
     if (indexPath.section == 2) {
+        [self editAppVersionForSelectedContainers];
+        return;
+    }
+    if (indexPath.section == 3) {
         [self randomizeAllForSelectedContainers];
         return;
     }
@@ -1699,6 +1714,53 @@ static void BDSStartLaunchTicker(void) {
     // 容器 plist 没写过这个键就默认开；用户手动关过（显式存 @NO）保持关。
     if (combined && !combined[@"blockLaunchTimeUpload"]) combined[@"blockLaunchTimeUpload"] = @YES;
     return combined ?: @{};
+}
+
+- (NSString *)selectedAppVersionText {
+    if (!self.selectedContainerIDs.count) return @"先勾选上方容器，再点这一项";
+    NSString *found = nil;
+    BOOL mixed = NO;
+    for (NSDictionary *row in self.containers) {
+        if (![self.selectedContainerIDs containsObject:row[@"id"]]) continue;
+        NSDictionary *config = [NSDictionary dictionaryWithContentsOfFile:row[@"path"]];
+        NSString *version = [config[@"appVersion"] isKindOfClass:NSString.class] ? config[@"appVersion"] : @"";
+        if (!found) found = version;
+        else if (![found isEqualToString:version]) mixed = YES;
+    }
+    if (mixed) return @"选中的容器填的号不一样";
+    return found.length ? found : @"还没填，用安装包原来的号";
+}
+
+- (void)editAppVersionForSelectedContainers {
+    if (!self.selectedContainerIDs.count) {
+        [self showMessage:@"尚未选择容器" detail:@"请先勾选上方容器，再填应用版本。"];
+        return;
+    }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"填写应用版本"
+                                                                   message:@"只改这一项。应用来问安装包版本时用你填的号，例如 7.30.0。留空就用安装包原来的号。保存后把应用彻底关掉再打开。"
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    NSString *current = [self selectedAppVersionText];
+    BOOL hasOneValue = self.selectedContainerIDs.count > 0 && [current rangeOfString:@"."].location != NSNotFound;
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = @"例如 7.30.0，留空用原来的号";
+        field.text = hasOneValue ? current : @"";
+        field.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
+        field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak BDSManagerViewController *weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        (void)action;
+        NSString *version = [alert.textFields[0].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        NSRange match = version.length ? [version rangeOfString:@"^[0-9]+(\\.[0-9]+){1,3}$" options:NSRegularExpressionSearch] : NSMakeRange(0, 0);
+        if (version.length && (match.location == NSNotFound || match.length != version.length)) {
+            [weakSelf showMessage:@"格式不对" detail:@"请输入例如 7.30.0，或留空恢复安装包原来的号。"];
+            return;
+        }
+        BOOL saved = [weakSelf saveSwitchChanges:@{@"appVersion": version ?: @""}];
+        [weakSelf showMessage:saved ? @"已写入" : @"没写上" detail:saved ? @"只改了应用版本。把应用彻底关掉再打开，然后再看它读到的号。" : @"请刷新容器列表后再试。"];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (BOOL)saveSwitchChanges:(NSDictionary *)changes {
