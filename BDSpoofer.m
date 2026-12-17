@@ -16,6 +16,7 @@
 //    【九、入口构造】constructor 启动装配（只装已开启模块的钩子，禁区关闭零挂钩）
 //  --------------------------------------------------------------------------
 //
+//  12.17.20：自检左边的安装包号改读 Info.plist 文件。填写 7.31.0 时左边仍是安装包里的 7.22.0。
 //  12.17.19：自检第一行写出应用版本，安装包原来的号和现在读到的号都在。
 //  12.17.18：管理器单独一项填写应用版本。留空仍用安装包原来的号。
 //  12.17.17：累计获得右上角碰到整张白卡按钮时不触发，只点 88 点以内的小按钮。
@@ -2949,7 +2950,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.17.19）=========="];
+    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.17.20）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -7104,7 +7105,7 @@ static NSString *BDSConfigRest(void) {
     NSString *batText = cfgBool(@"spoofBattery", NO)
         ? [NSString stringWithFormat:@"电量 %ld%%", (long)lroundf(bds_battery_level() * 100.0f)]
         : @"电量真机";
-    return [NSString stringWithFormat:@"IP %@ · %@ · 12.17.19", ipText, batText];
+    return [NSString stringWithFormat:@"IP %@ · %@ · 12.17.20", ipText, batText];
 }
 
 static NSString *BDSConfigSummary(void) {
@@ -7580,7 +7581,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.17.19";
+    page.title=@"卐解 12.17.20";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.tierSummary=BDSTierSummaryLine(g_config);
@@ -8774,6 +8775,15 @@ static id g_bdsHostBundle;
 static IMP orig_objectForInfoDictionaryKey;
 static NSString *BDSCustomAppVersion(void);
 
+// 安装包里的号直接读 Info.plist。不能走 NSBundle：原来的取值函数内部还会再问 infoDictionary，而那一层已经被改成填写的号。
+static NSString *BDSDiskAppVersion(void) {
+    NSBundle *bundle = [g_bdsHostBundle isKindOfClass:NSBundle.class] ? g_bdsHostBundle : NSBundle.mainBundle;
+    NSString *path = [bundle.bundlePath stringByAppendingPathComponent:@"Info.plist"];
+    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:path];
+    id value = info[@"CFBundleShortVersionString"];
+    return [value isKindOfClass:NSString.class] ? value : @"";
+}
+
 static NSDictionary *bds_st_row(NSString *name, NSString *detail, NSString *right, NSString *state, BOOL hasHit) {
     return @{
         @"name": name ?: @"",
@@ -8817,12 +8827,7 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
     NSMutableArray<NSDictionary *> *basicRows = [NSMutableArray array];
     {
         NSString *filled = BDSCustomAppVersion() ?: @"";
-        typedef id (*Imp)(id, SEL, NSString *);
-        NSString *realApp = @"";
-        if (orig_objectForInfoDictionaryKey && g_bdsHostBundle) {
-            id value = ((Imp)orig_objectForInfoDictionaryKey)(g_bdsHostBundle, @selector(objectForInfoDictionaryKey:), @"CFBundleShortVersionString");
-            if ([value isKindOfClass:NSString.class]) realApp = value;
-        }
+        NSString *realApp = BDSDiskAppVersion();
         NSString *nowApp = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
         if (![nowApp isKindOfClass:NSString.class]) nowApp = @"";
         BOOL on = filled.length > 0;
@@ -9336,7 +9341,7 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
 
     // 导出纯文本报告（复制 / 分享 TXT 共用，严格按六级顺序排版）
     NSMutableString *plain = [NSMutableString string];
-    [plain appendFormat:@"【卐解 12.17.19 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
+    [plain appendFormat:@"【卐解 12.17.20 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
         verdictTitle, verdictSub, BDSConfigRest()];
     for (NSDictionary *sec in sections) {
         [plain appendFormat:@"\n========== %@（%@）==========\n", sec[@"title"], sec[@"badge"]];
@@ -9500,15 +9505,7 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
          @"蜂窝\n原始 %@\n当前 %@\n\n"
          @"开机时间\n真机 %@\n配置偏移 %@\nApp 实际读到 %@\n两条路一致 %@",
         cfgBool(@"enabled", NO) ? @"基础功能已开启" : @"基础功能已关闭",
-        ({
-            typedef id (*Imp)(id, SEL, NSString *);
-            NSString *realApp = @"";
-            if (orig_objectForInfoDictionaryKey && g_bdsHostBundle) {
-                id value = ((Imp)orig_objectForInfoDictionaryKey)(g_bdsHostBundle, @selector(objectForInfoDictionaryKey:), @"CFBundleShortVersionString");
-                if ([value isKindOfClass:NSString.class]) realApp = value;
-            }
-            realApp.length ? realApp : @"未取到";
-        }),
+        (BDSDiskAppVersion().length ? BDSDiskAppVersion() : @"未取到"),
         (BDSCustomAppVersion() ?: @"留空"),
         ({
             NSString *nowApp = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
