@@ -2716,6 +2716,32 @@ static void BDSASEarnProbe(UIView *card) {
     UIPasteboard.generalPasteboard.string = out;
 }
 
+// 12.17.21 诊断：× 是白卡里 20×20 的 UIButton，动作 closeControlClicked。
+// 它离白卡顶上约 91 点，不在右上角 72 点里。整张卡的动作是 bgControlClicked，不能点。
+static UIControl *BDSASControlWithTouchAction(UIView *root, NSString *actionName, CGFloat maxSide) {
+    if (!root || !actionName.length) return nil;
+    __block UIControl *found = nil;
+    void (^__block walk)(UIView *, int) = ^(UIView *v, int depth) {
+        if (!v || found || depth > 16 || v.hidden || v.alpha < 0.05) return;
+        if ([v isKindOfClass:UIControl.class]) {
+            UIControl *c = (UIControl *)v;
+            if (c.enabled && c.bounds.size.width <= maxSide && c.bounds.size.height <= maxSide) {
+                for (id raw in c.allTargets) {
+                    id target = (raw == (id)NSNull.null) ? nil : raw;
+                    NSArray *actions = [c actionsForTarget:target forControlEvent:UIControlEventTouchUpInside];
+                    if ([actions containsObject:actionName]) {
+                        found = c;
+                        return;
+                    }
+                }
+            }
+        }
+        for (UIView *sub in v.subviews) walk(sub, depth + 1);
+    };
+    walk(root, 0);
+    return found;
+}
+
 // 累计获得白卡：只点白卡自己的右上角 ×。整层弹窗的右上角是屏幕角，点那里关不掉。
 static BOOL BDSASDismissEarnCard(UIView *label, UIWindow *host) {
     if (!host || !label) return NO;
@@ -2730,6 +2756,14 @@ static BOOL BDSASDismissEarnCard(UIView *label, UIWindow *host) {
         if (popupIsCard) card = popup;
     }
     if (!card) return NO;
+    UIControl *namedClose = BDSASControlWithTouchAction(card, @"closeControlClicked", 88);
+    if (!namedClose && card.superview) namedClose = BDSASControlWithTouchAction(card.superview, @"closeControlClicked", 88);
+    if (namedClose) {
+        [namedClose sendActionsForControlEvents:UIControlEventTouchUpInside];
+        CGRect nb = [namedClose convertRect:namedClose.bounds toView:host];
+        BDSASLog([NSString stringWithFormat:@"累计获得：已点关闭按钮 %.0fx%.0f", nb.size.width, nb.size.height]);
+        return YES;
+    }
     CGRect cBox = [card convertRect:card.bounds toView:host];
     UIView *searchRoot = (card.superview && card.superview != host) ? card.superview : card;
     __block UIView *best = nil;
