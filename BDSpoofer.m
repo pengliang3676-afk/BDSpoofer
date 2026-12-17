@@ -16,6 +16,7 @@
 //    【九、入口构造】constructor 启动装配（只装已开启模块的钩子，禁区关闭零挂钩）
 //  --------------------------------------------------------------------------
 //
+//  12.17.19：自检第一行写出应用版本，安装包原来的号和现在读到的号都在。
 //  12.17.18：管理器单独一项填写应用版本。留空仍用安装包原来的号。
 //  12.17.17：累计获得右上角碰到整张白卡按钮时不触发，只点 88 点以内的小按钮。
 //  12.17.16：选择兴趣的「跳过」只触发按钮自己的事件，不再发模拟触摸。
@@ -2948,7 +2949,7 @@ static NSString *new_baidu_string_sync(id self, SEL _cmd) {
 // 自检面板：CUID 容器隔离状态（供 showDeviceIDProbe 调用）。
 static NSString *bds_cuidDiagnosticsString(void) {
     NSMutableString *m = [NSMutableString string];
-    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.17.18）=========="];
+    [m appendString:@"\n========== 五、神级 · CUID 容器隔离（补丁 v12.17.19）=========="];
     bds_cuidEnsureSlots();
     [m appendFormat:@"\nCUID隔离总开关: %@", cfgBool(@"cuidIsolation", NO) ? @"开 ★" : @"关（未隔离，仅透传）"];
     // 5 个子开关状态（设备标识页控制；没写过默认关）
@@ -7103,7 +7104,7 @@ static NSString *BDSConfigRest(void) {
     NSString *batText = cfgBool(@"spoofBattery", NO)
         ? [NSString stringWithFormat:@"电量 %ld%%", (long)lroundf(bds_battery_level() * 100.0f)]
         : @"电量真机";
-    return [NSString stringWithFormat:@"IP %@ · %@ · 12.17.18", ipText, batText];
+    return [NSString stringWithFormat:@"IP %@ · %@ · 12.17.19", ipText, batText];
 }
 
 static NSString *BDSConfigSummary(void) {
@@ -7579,7 +7580,7 @@ static void BDSCaptureScreen(void) {
     UIViewController *presenter=BDSTopController();
     if(!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
     BDSActionPage *page=[[BDSActionPage alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    page.title=@"卐解 12.17.18";
+    page.title=@"卐解 12.17.19";
     page.summaryLead=BDSConfigLead();
     page.summaryRest=BDSConfigRest();
     page.tierSummary=BDSTierSummaryLine(g_config);
@@ -8769,6 +8770,10 @@ static NSString *bds_diag_short_hits(BDSDiagCounter *c) {
     return [NSString stringWithFormat:@"读 %llu 次", (unsigned long long)hits];
 }
 
+static id g_bdsHostBundle;
+static IMP orig_objectForInfoDictionaryKey;
+static NSString *BDSCustomAppVersion(void);
+
 static NSDictionary *bds_st_row(NSString *name, NSString *detail, NSString *right, NSString *state, BOOL hasHit) {
     return @{
         @"name": name ?: @"",
@@ -8810,6 +8815,28 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
 
     // ---- 一、基础 ----
     NSMutableArray<NSDictionary *> *basicRows = [NSMutableArray array];
+    {
+        NSString *filled = BDSCustomAppVersion() ?: @"";
+        typedef id (*Imp)(id, SEL, NSString *);
+        NSString *realApp = @"";
+        if (orig_objectForInfoDictionaryKey && g_bdsHostBundle) {
+            id value = ((Imp)orig_objectForInfoDictionaryKey)(g_bdsHostBundle, @selector(objectForInfoDictionaryKey:), @"CFBundleShortVersionString");
+            if ([value isKindOfClass:NSString.class]) realApp = value;
+        }
+        NSString *nowApp = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+        if (![nowApp isKindOfClass:NSString.class]) nowApp = @"";
+        BOOL on = filled.length > 0;
+        BOOL match = !on || [nowApp isEqualToString:filled];
+        [basicRows addObject:bds_st_row(
+            @"应用版本",
+            [NSString stringWithFormat:@"安装包 %@ → 现在读到 %@（填写 %@）",
+                realApp.length ? realApp : @"未取到",
+                nowApp.length ? nowApp : @"未取到",
+                on ? filled : @"留空"],
+            on ? (match ? @"已改" : @"没对上") : @"留空",
+            !on ? @"off" : (match ? @"ok" : @"warn"),
+            on && match)];
+    }
     {
         uint64_t h = bds_diag_load64(&g_diagUIDevice.hits);
         NSString *cfgVer = cfgStr(@"systemVersion", @"15.4.1");
@@ -9309,7 +9336,7 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
 
     // 导出纯文本报告（复制 / 分享 TXT 共用，严格按六级顺序排版）
     NSMutableString *plain = [NSMutableString string];
-    [plain appendFormat:@"【卐解 12.17.18 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
+    [plain appendFormat:@"【卐解 12.17.19 六级诊断自检报告】\n结论：%@\n摘要：%@\n%@\n",
         verdictTitle, verdictSub, BDSConfigRest()];
     for (NSDictionary *sec in sections) {
         [plain appendFormat:@"\n========== %@（%@）==========\n", sec[@"title"], sec[@"badge"]];
@@ -9458,6 +9485,7 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
 
     NSString *message = [NSString stringWithFormat:
         @"状态：%@\n\n"
+         @"应用版本\n安装包 %@\n填写 %@\n现在读到 %@\n\n"
          @"iOS\n原始 %@\n配置 %@ (%@)\n当前 %@\n\n"
          @"设备名称\n原始 %@\n配置 %@\n当前 %@\n\n"
          @"IDFV\n原始 %@\n配置 %@\n当前 %@\n\n"
@@ -9472,6 +9500,20 @@ static NSDictionary *BDSBuildSixTierSelfTestReport(void) {
          @"蜂窝\n原始 %@\n当前 %@\n\n"
          @"开机时间\n真机 %@\n配置偏移 %@\nApp 实际读到 %@\n两条路一致 %@",
         cfgBool(@"enabled", NO) ? @"基础功能已开启" : @"基础功能已关闭",
+        ({
+            typedef id (*Imp)(id, SEL, NSString *);
+            NSString *realApp = @"";
+            if (orig_objectForInfoDictionaryKey && g_bdsHostBundle) {
+                id value = ((Imp)orig_objectForInfoDictionaryKey)(g_bdsHostBundle, @selector(objectForInfoDictionaryKey:), @"CFBundleShortVersionString");
+                if ([value isKindOfClass:NSString.class]) realApp = value;
+            }
+            realApp.length ? realApp : @"未取到";
+        }),
+        (BDSCustomAppVersion() ?: @"留空"),
+        ({
+            NSString *nowApp = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+            [nowApp isKindOfClass:NSString.class] && nowApp.length ? nowApp : @"未取到";
+        }),
         realVersion, cfgStr(@"systemVersion", @"15.4.1"), cfgStr(@"systemBuild", @"19E258"), currentVersion,
         realName, cfgStr(@"deviceName", @"iPhone"), currentName,
         realIDFV, cfgStr(@"idfv", @"A1B2C3D4-E5F6-7890-ABCD-EF1234567890"), currentIDFV,
@@ -9807,8 +9849,6 @@ static void BDSPushCashSwitchToWebViews(BOOL on) {
 
 #pragma mark - 应用安装包版本（自己填写，留空用原来的号）
 
-static id g_bdsHostBundle = nil;
-
 static NSString *BDSCustomAppVersion(void) {
     NSString *v = cfgStr(@"appVersion", @"");
     if (![v isKindOfClass:NSString.class]) return nil;
@@ -9825,7 +9865,6 @@ static NSDictionary *BDSBundleInfoWithAppVersion(NSDictionary *dict) {
     return copy;
 }
 
-static IMP orig_objectForInfoDictionaryKey = NULL;
 static id new_objectForInfoDictionaryKey(id self, SEL _cmd, NSString *key) {
     typedef id (*Imp)(id, SEL, NSString *);
     id value = orig_objectForInfoDictionaryKey ? ((Imp)orig_objectForInfoDictionaryKey)(self, _cmd, key) : nil;
