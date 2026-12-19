@@ -5,6 +5,7 @@
 #import <objc/runtime.h>
 
 // 只注入 SpringBoard。亮屏后等 2 秒再解锁，确认解开后再等 2 秒才打开一次极速。
+// 12.17.26：亮屏 2 秒后、解锁前，只读列出锁屏界面里带 screenOff / screenOn 的方法。系统版本那一行改写成方法列表。不改亮屏、解锁、打开。
 // 12.17.25：亮屏 2 秒后、解锁前，只读记下屏幕关闭模式和锁屏、系统外观。不改亮屏、解锁、打开。
 
 static NSString *const kStatePath = @"/var/mobile/Library/Preferences/com.codex.bdspoofer.launch.state.plist";
@@ -65,6 +66,29 @@ static NSString *BDSProbeText(id lockMgr) {
     return [NSString stringWithFormat:@" 屏幕关闭模式=%@ 锁屏外观=%@ 系统外观=%@", offText, coverStyle, screenStyle];
 }
 
+static NSString *BDSMethodsText(id lockMgr) {
+    id cs = nil;
+    SEL sel = NSSelectorFromString(@"coverSheetViewController");
+    if (lockMgr && [lockMgr respondsToSelector:sel])
+        cs = ((id (*)(id, SEL))objc_msgSend)(lockMgr, sel);
+    if (!cs) return @"没拿到锁屏界面";
+    NSMutableOrderedSet *names = [NSMutableOrderedSet orderedSet];
+    for (Class cls = object_getClass(cs); cls; cls = class_getSuperclass(cls)) {
+        NSString *cn = NSStringFromClass(cls);
+        if ([cn hasPrefix:@"UI"] || [cn hasPrefix:@"_UI"] || [cn hasPrefix:@"NS"]) break;
+        unsigned int n = 0;
+        Method *list = class_copyMethodList(cls, &n);
+        for (unsigned int i = 0; i < n; i++) {
+            NSString *name = NSStringFromSelector(method_getName(list[i]));
+            NSString *low = name.lowercaseString;
+            if ([low containsString:@"screenoff"] || [low containsString:@"screenon"])
+                [names addObject:[NSString stringWithFormat:@"%@ %@", cn, name]];
+        }
+        free(list);
+    }
+    return names.count ? [names.array componentsJoinedByString:@"；"] : @"没有";
+}
+
 static void BDSWakeOpen(void) {
     NSString *version = UIDevice.currentDevice.systemVersion;
     BDSWriteState(@{
@@ -83,6 +107,7 @@ static void BDSWakeOpen(void) {
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         BDSWriteState(@{@"wakeLockedBeforeText": [BDSLockedText(lockMgr) stringByAppendingString:BDSProbeText(lockMgr)]});
+        BDSWriteState(@{@"wakeSystemText": [@"方法：" stringByAppendingString:BDSMethodsText(lockMgr)]});
         SEL request = NSSelectorFromString(@"lockScreenViewControllerRequestsUnlock");
         SEL fallback = NSSelectorFromString(@"unlockUIFromSource:withOptions:");
         if (lockMgr && [lockMgr respondsToSelector:request]) {
