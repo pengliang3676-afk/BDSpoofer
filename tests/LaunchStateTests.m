@@ -75,7 +75,8 @@ int main(int argc, char **argv) {
         assert([readState()[@"launches"] isEqual:expected]);
 
         // 自动关闭与锁屏倒计时测试：仅在 closeEnabled 开启时从定时启动时刻开始随机计时，关了后清倒计时并记「关了」。
-        assert([@{@"closeEnabled": @YES, @"closeMinMinutes": @120, @"closeMaxMinutes": @180} writeToFile:testConfigPath atomically:YES]);
+        NSDictionary *closeCfg = @{@"closeEnabled": @YES, @"closeMinMinutes": @120, @"closeMaxMinutes": @180};
+        assert([closeCfg writeToFile:testConfigPath atomically:YES]);
         NSDate *opened3 = [next dateByAddingTimeInterval:120];
         assert(BDSUpdateLaunchState(^(NSMutableDictionary *latest) {
             BDSAppendLaunch(latest, @"plan-3", opened3);
