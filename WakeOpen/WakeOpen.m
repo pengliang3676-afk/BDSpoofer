@@ -5,6 +5,7 @@
 #import <objc/runtime.h>
 
 // 只注入 SpringBoard。亮屏后等 2 秒再解锁，确认解开后再等 2 秒才打开一次极速。
+// 12.17.31：拿掉亮屏检查用的调试。不再挂系统亮屏函数，不再写检查文字，不再 0.5 秒关屏幕关闭模式。屏幕关着时仍走 _simulateLockButtonPress。
 // 12.17.30：屏幕关着时改走 _simulateLockButtonPress。查不到或屏幕已亮时仍用 turnOn，来源 2。其余时序不变。
 // 12.17.29：自动亮屏的来源从 0 改成 2。其余时序不变。
 // 12.17.28：加载时挂住 turnOnScreenFullyWithBacklightSource:，亮屏来源写进系统版本那一行。原方法照常调用。
@@ -54,45 +55,6 @@ static void BDSLaunchBaiduOnce(BOOL *launched) {
     BDSWriteState(@{@"wakeOpenText": ok ? @"开了" : @"没开"});
 }
 
-static NSString *BDSProbeText(id lockMgr) {
-    id cs = nil;
-    SEL sel = NSSelectorFromString(@"coverSheetViewController");
-    if (lockMgr && [lockMgr respondsToSelector:sel])
-        cs = ((id (*)(id, SEL))objc_msgSend)(lockMgr, sel);
-    NSNumber *off = BDSBoolCall(cs, @"isInScreenOffMode");
-    NSString *offText = off ? (off.boolValue ? @"YES" : @"NO") : @"没查到";
-    NSString *coverStyle = @"没查到";
-    if ([cs isKindOfClass:UIViewController.class]) {
-        UIView *v = ((UIViewController *)cs).viewIfLoaded;
-        if (v) coverStyle = [NSString stringWithFormat:@"%ld", (long)v.traitCollection.userInterfaceStyle];
-    }
-    NSString *screenStyle = [NSString stringWithFormat:@"%ld", (long)UIScreen.mainScreen.traitCollection.userInterfaceStyle];
-    return [NSString stringWithFormat:@" 屏幕关闭模式=%@ 锁屏外观=%@ 系统外观=%@", offText, coverStyle, screenStyle];
-}
-
-static NSString *BDSMethodsText(id lockMgr) {
-    id cs = nil;
-    SEL sel = NSSelectorFromString(@"coverSheetViewController");
-    if (lockMgr && [lockMgr respondsToSelector:sel])
-        cs = ((id (*)(id, SEL))objc_msgSend)(lockMgr, sel);
-    if (!cs) return @"没拿到锁屏界面";
-    NSMutableOrderedSet *names = [NSMutableOrderedSet orderedSet];
-    for (Class cls = object_getClass(cs); cls; cls = class_getSuperclass(cls)) {
-        NSString *cn = NSStringFromClass(cls);
-        if ([cn hasPrefix:@"UI"] || [cn hasPrefix:@"_UI"] || [cn hasPrefix:@"NS"]) break;
-        unsigned int n = 0;
-        Method *list = class_copyMethodList(cls, &n);
-        for (unsigned int i = 0; i < n; i++) {
-            NSString *name = NSStringFromSelector(method_getName(list[i]));
-            NSString *low = name.lowercaseString;
-            if ([low containsString:@"screenoff"] || [low containsString:@"screenon"])
-                [names addObject:[NSString stringWithFormat:@"%@ %@", cn, name]];
-        }
-        free(list);
-    }
-    return names.count ? [names.array componentsJoinedByString:@"；"] : @"没有";
-}
-
 static void BDSWakeOpen(void) {
     NSString *version = UIDevice.currentDevice.systemVersion;
     BDSWriteState(@{
@@ -114,15 +76,8 @@ static void BDSWakeOpen(void) {
     } else if (backlight && [backlight respondsToSelector:turnOn]) {
         ((void (*)(id, SEL, long long))objc_msgSend)(backlight, turnOn, 2);
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        SEL getter = NSSelectorFromString(@"coverSheetViewController");
-        id vc = (lockMgr && [lockMgr respondsToSelector:getter]) ? ((id (*)(id, SEL))objc_msgSend)(lockMgr, getter) : nil;
-        SEL setter = NSSelectorFromString(@"setInScreenOffMode:");
-        if (vc && [vc respondsToSelector:setter]) ((void (*)(id, SEL, BOOL))objc_msgSend)(vc, setter, NO);
-    });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        BDSWriteState(@{@"wakeLockedBeforeText": [BDSLockedText(lockMgr) stringByAppendingString:BDSProbeText(lockMgr)]});
-        BDSWriteState(@{@"wakeSystemText": [@"方法：" stringByAppendingString:BDSMethodsText(lockMgr)]});
+        BDSWriteState(@{@"wakeLockedBeforeText": BDSLockedText(lockMgr)});
         SEL request = NSSelectorFromString(@"lockScreenViewControllerRequestsUnlock");
         SEL fallback = NSSelectorFromString(@"unlockUIFromSource:withOptions:");
         if (lockMgr && [lockMgr respondsToSelector:request]) {
@@ -162,23 +117,8 @@ static void BDSWakeOpen(void) {
     });
 }
 
-static void BDSHookBacklight(void) {
-    BDSWriteState(@{@"wakeSystemText": @"还没亮屏"});
-    Class cls = objc_getClass("SBBacklightController");
-    SEL sel = NSSelectorFromString(@"turnOnScreenFullyWithBacklightSource:");
-    Method m = cls ? class_getInstanceMethod(cls, sel) : NULL;
-    if (!m) return;
-    IMP orig = method_getImplementation(m);
-    IMP repl = imp_implementationWithBlock(^(id obj, long long source) {
-        BDSWriteState(@{@"wakeSystemText": [NSString stringWithFormat:@"亮屏来源=%lld", source]});
-        ((void (*)(id, SEL, long long))orig)(obj, sel, source);
-    });
-    method_setImplementation(m, repl);
-}
-
 __attribute__((constructor))
 static void BDSWakeOpenLoad(void) {
-    BDSHookBacklight();
     static int token = 0;
     notify_register_dispatch("com.bds.wakeopen", &token, dispatch_get_main_queue(), ^(int t) {
         (void)t;
