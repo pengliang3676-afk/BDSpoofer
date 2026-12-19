@@ -7,6 +7,7 @@
 #import <signal.h>
 
 // 只注入 SpringBoard。亮屏后等 2 秒再解锁，确认解开后再等 2 秒才打开一次极速。
+// 12.20.09：关闭极速与关闭管理器均走 SpringBoard 多任务上滑式彻底清除（结束进程并移除多任务卡片），不再留后台卡片。
 // 12.20.08：新增 com.bds.wakeclose，运行到时先退回桌面并结束极速，2 秒后在亮屏状态下模拟锁屏键息屏并记录「关了」。
 // 12.20.07：版本号跟着管理器。亮屏与历史写入逻辑不变。
 // 12.20.06：修正合入管理器包时的路径为 /var/jb/Library/MobileSubstrate/DynamicLibraries/，不顶掉 ElleKit 软链接。
@@ -24,7 +25,8 @@
 // 12.17.25：亮屏 2 秒后、解锁前，只读记下屏幕关闭模式和锁屏、系统外观。不改亮屏、解锁、打开。
 
 static NSString *const kBundleID = @"com.baidu.BaiduMobileInfo";
-static NSString *const kBDSWakeModuleVersion = @"12.20.08";
+static NSString *const kManagerBundleID = @"com.codex.bdspoofer.cranemanager";
+static NSString *const kBDSWakeModuleVersion = @"12.20.09";
 
 static dispatch_queue_t BDSWakeStateQueue(void) {
     static dispatch_queue_t queue;
@@ -142,13 +144,165 @@ static void BDSWakeOpen(void) {
     });
 }
 
-static void BDSTerminateBaiduApp(void) {
-    Class lockCls = objc_getClass("SBLockScreenManager");
-    id lockMgr = (lockCls && [lockCls respondsToSelector:@selector(sharedInstance)]) ? [lockCls performSelector:@selector(sharedInstance)] : nil;
+static id BDSObjectIvar(id obj, const char *name) {
+    if (!obj || !name) return nil;
+    for (Class c = [obj class]; c; c = class_getSuperclass(c)) {
+        Ivar iv = class_getInstanceVariable(c, name);
+        if (!iv) continue;
+        const char *enc = ivar_getTypeEncoding(iv);
+        if (enc && enc[0] == '@') return object_getIvar(obj, iv);
+        return nil;
+    }
+    return nil;
+}
+
+static id BDSSharedObject(const char *className) {
+    Class cls = objc_getClass(className);
+    if (!cls) return nil;
+    SEL ifExists = NSSelectorFromString(@"sharedInstanceIfExists");
+    if ([cls respondsToSelector:ifExists]) {
+        id obj = ((id (*)(id, SEL))objc_msgSend)(cls, ifExists);
+        if (obj) return obj;
+    }
+    SEL shared = NSSelectorFromString(@"sharedInstance");
+    if ([cls respondsToSelector:shared]) {
+        return ((id (*)(id, SEL))objc_msgSend)(cls, shared);
+    }
+    return nil;
+}
+
+static BOOL BDSAppLayoutMatchesBundleID(id layout, NSString *bundleID) {
+    if (!layout || !bundleID.length) return NO;
+    SEL containsSel = NSSelectorFromString(@"containsItemWithBundleIdentifier:");
+    if ([layout respondsToSelector:containsSel]) {
+        NSMethodSignature *sig = [layout methodSignatureForSelector:containsSel];
+        if (sig && sig.numberOfArguments == 3 && (sig.methodReturnType[0] == 'B' || sig.methodReturnType[0] == 'c')) {
+            if (((BOOL (*)(id, SEL, id))objc_msgSend)(layout, containsSel, bundleID)) return YES;
+        }
+    }
+    SEL allItemsSel = NSSelectorFromString(@"allItems");
+    if ([layout respondsToSelector:allItemsSel]) {
+        id items = ((id (*)(id, SEL))objc_msgSend)(layout, allItemsSel);
+        if ([items isKindOfClass:NSArray.class]) {
+            SEL bidSel = NSSelectorFromString(@"bundleIdentifier");
+            for (id item in (NSArray *)items) {
+                if ([item respondsToSelector:bidSel]) {
+                    id bid = ((id (*)(id, SEL))objc_msgSend)(item, bidSel);
+                    if ([bid isKindOfClass:NSString.class] && [bid isEqualToString:bundleID]) return YES;
+                }
+            }
+        }
+    }
+    return NO;
+}
+
+static void BDSRemoveBundleFromController(id ctrl, NSString *bundleID) {
+    if (!ctrl || !bundleID.length) return;
+    id recentModel = BDSObjectIvar(ctrl, "_recentAppLayouts");
+    SEL recentsGetter = NSSelectorFromString(@"recentAppLayouts");
+    SEL recentsProp = NSSelectorFromString(@"recents");
+
+    NSMutableArray *candidates = [NSMutableArray array];
+    if ([ctrl respondsToSelector:recentsGetter]) {
+        id res = ((id (*)(id, SEL))objc_msgSend)(ctrl, recentsGetter);
+        if ([res isKindOfClass:NSArray.class]) {
+            [candidates addObjectsFromArray:(NSArray *)res];
+        } else if (res && !recentModel) {
+            recentModel = res;
+        }
+    }
+    if (recentModel) {
+        if ([recentModel respondsToSelector:recentsProp]) {
+            id res = ((id (*)(id, SEL))objc_msgSend)(recentModel, recentsProp);
+            if ([res isKindOfClass:NSArray.class]) [candidates addObjectsFromArray:(NSArray *)res];
+        } else if ([recentModel respondsToSelector:recentsGetter]) {
+            id res = ((id (*)(id, SEL))objc_msgSend)(recentModel, recentsGetter);
+            if ([res isKindOfClass:NSArray.class]) [candidates addObjectsFromArray:(NSArray *)res];
+        }
+    }
+
+    NSMutableArray *matches = [NSMutableArray array];
+    for (id layout in candidates) {
+        if (BDSAppLayoutMatchesBundleID(layout, bundleID) && ![matches containsObject:layout]) {
+            [matches addObject:layout];
+        }
+    }
+    if (!matches.count) return;
+
+    SEL delReasonSel = NSSelectorFromString(@"_deleteAppLayout:forReason:");
+    SEL remLayoutSel = NSSelectorFromString(@"_removeAppLayout:");
+    SEL removeSel = NSSelectorFromString(@"remove:");
+    SEL removeManySel = NSSelectorFromString(@"removeAppLayouts:");
+
+    for (id layout in matches) {
+        if ([ctrl respondsToSelector:delReasonSel]) {
+            NSMethodSignature *sig = [ctrl methodSignatureForSelector:delReasonSel];
+            if (sig && sig.numberOfArguments == 4) {
+                ((void (*)(id, SEL, id, long long))objc_msgSend)(ctrl, delReasonSel, layout, 1);
+            }
+        } else if ([ctrl respondsToSelector:remLayoutSel]) {
+            NSMethodSignature *sig = [ctrl methodSignatureForSelector:remLayoutSel];
+            if (sig && sig.numberOfArguments == 3) {
+                ((void (*)(id, SEL, id))objc_msgSend)(ctrl, remLayoutSel, layout);
+            }
+        } else if ([ctrl respondsToSelector:removeSel]) {
+            NSMethodSignature *sig = [ctrl methodSignatureForSelector:removeSel];
+            if (sig && sig.numberOfArguments == 3) {
+                ((void (*)(id, SEL, id))objc_msgSend)(ctrl, removeSel, layout);
+            }
+        }
+        if (recentModel) {
+            if ([recentModel respondsToSelector:removeSel]) {
+                NSMethodSignature *sig = [recentModel methodSignatureForSelector:removeSel];
+                if (sig && sig.numberOfArguments == 3) {
+                    ((void (*)(id, SEL, id))objc_msgSend)(recentModel, removeSel, layout);
+                }
+            } else if ([recentModel respondsToSelector:removeManySel]) {
+                NSMethodSignature *sig = [recentModel methodSignatureForSelector:removeManySel];
+                if (sig && sig.numberOfArguments == 3) {
+                    ((void (*)(id, SEL, id))objc_msgSend)(recentModel, removeManySel, @[layout]);
+                }
+            }
+        }
+    }
+}
+
+static void BDSRemoveAppFromSwitcher(NSString *bundleID) {
+    const char *classes[] = {
+        "SBMainSwitcherControllerCoordinator",
+        "SBMainSwitcherViewController",
+        "SBAppSwitcherModel",
+        NULL
+    };
+    for (int i = 0; classes[i]; i++) {
+        BDSRemoveBundleFromController(BDSSharedObject(classes[i]), bundleID);
+    }
+}
+
+static void BDSKillRemainingProcess(NSString *bundleID) {
+    id fbMgr = BDSSharedObject("FBProcessManager");
+    SEL procsSel = NSSelectorFromString(@"applicationProcessesForBundleIdentifier:");
+    if (fbMgr && [fbMgr respondsToSelector:procsSel]) {
+        NSArray *procs = ((id (*)(id, SEL, id))objc_msgSend)(fbMgr, procsSel, bundleID);
+        if ([procs isKindOfClass:NSArray.class]) {
+            SEL pidSel = NSSelectorFromString(@"pid");
+            for (id proc in procs) {
+                if ([proc respondsToSelector:pidSel]) {
+                    pid_t pid = ((pid_t (*)(id, SEL))objc_msgSend)(proc, pidSel);
+                    if (pid > 0) kill(pid, SIGKILL);
+                }
+            }
+        }
+    }
+}
+
+// 仿手动上滑清后台：回桌面 + 彻底终止进程 + 从 SpringBoard 多任务切换器中移除卡片（二次复扫防过渡帧残留）。
+static void BDSSwipeCloseApp(NSString *bundleID) {
+    if (!bundleID.length) return;
+    id lockMgr = BDSSharedObject("SBLockScreenManager");
     NSNumber *locked = BDSBoolCall(lockMgr, @"isUILocked");
     if (!locked || !locked.boolValue) {
-        Class uiCls = objc_getClass("SBUIController");
-        id uiCtrl = (uiCls && [uiCls respondsToSelector:@selector(sharedInstance)]) ? [uiCls performSelector:@selector(sharedInstance)] : nil;
+        id uiCtrl = BDSSharedObject("SBUIController");
         SEL homeSel = NSSelectorFromString(@"handleHomeButtonSinglePressUp");
         if (uiCtrl && [uiCtrl respondsToSelector:homeSel]) {
             ((void (*)(id, SEL))objc_msgSend)(uiCtrl, homeSel);
@@ -158,34 +312,21 @@ static void BDSTerminateBaiduApp(void) {
     typedef void (*BKSTermFn)(CFStringRef, int, Boolean, CFStringRef);
     BKSTermFn termFn = (BKSTermFn)dlsym(bks ?: RTLD_DEFAULT, "BKSTerminateApplicationForReasonAndReportWithDescription");
     if (termFn) {
-        termFn((__bridge CFStringRef)kBundleID, 1, false, CFSTR("BDSAutoClose"));
+        termFn((__bridge CFStringRef)bundleID, 1, false, CFSTR("BDSSwipeClose"));
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        Class fbCls = objc_getClass("FBProcessManager");
-        id fbMgr = (fbCls && [fbCls respondsToSelector:@selector(sharedInstance)]) ? [fbCls performSelector:@selector(sharedInstance)] : nil;
-        SEL procsSel = NSSelectorFromString(@"applicationProcessesForBundleIdentifier:");
-        if (fbMgr && [fbMgr respondsToSelector:procsSel]) {
-            NSArray *procs = ((id (*)(id, SEL, id))objc_msgSend)(fbMgr, procsSel, kBundleID);
-            if ([procs isKindOfClass:NSArray.class]) {
-                SEL pidSel = NSSelectorFromString(@"pid");
-                for (id proc in procs) {
-                    if ([proc respondsToSelector:pidSel]) {
-                        pid_t pid = ((pid_t (*)(id, SEL))objc_msgSend)(proc, pidSel);
-                        if (pid > 0) kill(pid, SIGKILL);
-                    }
-                }
-            }
-        }
+    BDSRemoveAppFromSwitcher(bundleID);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        BDSKillRemainingProcess(bundleID);
+        BDSRemoveAppFromSwitcher(bundleID);
     });
 }
 
 static void BDSWakeClose(void) {
     NSDate *posted = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath][@"closePosted"];
     if (![posted isKindOfClass:NSDate.class]) return;
-    BDSTerminateBaiduApp();
+    BDSSwipeCloseApp(kBundleID);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        Class backlightCls = objc_getClass("SBBacklightController");
-        id backlight = (backlightCls && [backlightCls respondsToSelector:@selector(sharedInstance)]) ? [backlightCls performSelector:@selector(sharedInstance)] : nil;
+        id backlight = BDSSharedObject("SBBacklightController");
         NSNumber *screenOn = BDSBoolCall(backlight, @"screenIsOn");
         UIApplication *spring = UIApplication.sharedApplication;
         SEL press = NSSelectorFromString(@"_simulateLockButtonPress");
@@ -200,6 +341,7 @@ __attribute__((constructor))
 static void BDSWakeOpenLoad(void) {
     static int token = 0;
     static int closeToken = 0;
+    static int closeMgrToken = 0;
     dispatch_async(BDSWakeStateQueue(), ^{
         BDSWriteLaunchState(@{
             @"wakeModuleReady": @YES,
@@ -214,5 +356,9 @@ static void BDSWakeOpenLoad(void) {
     notify_register_dispatch("com.bds.wakeclose", &closeToken, dispatch_get_main_queue(), ^(int t) {
         (void)t;
         BDSWakeClose();
+    });
+    notify_register_dispatch("com.bds.closemanager", &closeMgrToken, dispatch_get_main_queue(), ^(int t) {
+        (void)t;
+        BDSSwipeCloseApp(kManagerBundleID);
     });
 }

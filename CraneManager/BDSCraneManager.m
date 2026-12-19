@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.20.09：定时启动页左上「返回」放大到与右上「关闭」同尺寸（51×31pt）左右对称；关闭管理器与自动关闭极速均走桌面多任务上滑式彻底清除（多任务列表不留卡片）。
 //  12.20.08：定时启动二级页改自动保存、左上「返回」右上大号「关闭」（彻底退出管理器，后台照常运行）；新增运行后随机时长自动关闭极速并锁屏、重抽按钮与一屏5条开/关记录。
 //  12.20.07：首页定时行精简为2行且随机时刻红字醒目；收紧首页和二级页留白；二级页去掉说明和解锁诊断行，已启动记录后备注「开了」且本次启动红字显示。
 //  12.20.06：修正内置亮屏模块打包路径为 /var/jb/Library/MobileSubstrate/DynamicLibraries/，避免顶掉 ElleKit 软链接。
@@ -89,6 +90,7 @@
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
 #import <limits.h>
+#import <notify.h>
 #import <objc/message.h>
 #import <stdio.h>
 #import <signal.h>
@@ -839,7 +841,7 @@ static void BDSStartLaunchTicker(void);
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.20.08";
+    self.title = @"卍解 12.20.09";
     if (@available(iOS 15.0, *)) {
         self.tableView.sectionHeaderTopPadding = 0;
     }
@@ -2299,7 +2301,26 @@ static BOOL BDSWakeModuleLoaded(NSDictionary *state, NSString **versionOut) {
     self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
 
     self.navigationItem.hidesBackButton = YES;
-    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"返回" style:UIBarButtonItemStylePlain target:self action:@selector(goBackTapped)];
+
+    // 左上角大号「返回」（51x31pt 与右上角「关闭」同尺寸，左右对称齐平卡片内容边线）
+    UIView *backWrap = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 67, 36)];
+    backWrap.translatesAutoresizingMaskIntoConstraints = NO;
+    [backWrap.widthAnchor constraintEqualToConstant:67].active = YES;
+    [backWrap.heightAnchor constraintEqualToConstant:36].active = YES;
+    UIButton *backBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    backBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [backBtn setTitle:@"返回" forState:UIControlStateNormal];
+    backBtn.titleLabel.font = [UIFont systemFontOfSize:22 weight:UIFontWeightSemibold];
+    backBtn.contentHorizontalAlignment = UIControlContentHorizontalAlignmentCenter;
+    [backBtn addTarget:self action:@selector(goBackTapped) forControlEvents:UIControlEventTouchUpInside];
+    [backWrap addSubview:backBtn];
+    [NSLayoutConstraint activateConstraints:@[
+        [backBtn.trailingAnchor constraintEqualToAnchor:backWrap.trailingAnchor],
+        [backBtn.centerYAnchor constraintEqualToAnchor:backWrap.centerYAnchor],
+        [backBtn.widthAnchor constraintEqualToConstant:51],
+        [backBtn.heightAnchor constraintEqualToConstant:31],
+    ]];
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithCustomView:backWrap];
 
     // 右上角大号「关闭」（51x31pt 与下方开关同尺寸、同右轨对齐）
     UIView *closeWrap = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 67, 36)];
@@ -2375,13 +2396,17 @@ static BOOL BDSWakeModuleLoaded(NSDictionary *state, NSString **versionOut) {
 - (void)closeManagerApp {
     [self.view endEditing:YES];
     [self flushPendingAutoSave];
-    UIApplication *app = UIApplication.sharedApplication;
-    SEL suspendSel = NSSelectorFromString(@"suspend");
-    if ([app respondsToSelector:suspendSel]) {
-        ((void (*)(id, SEL))objc_msgSend)(app, suspendSel);
-    }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        exit(0);
+    notify_post("com.bds.closemanager");
+    // 兜底：若亮屏模块尚未加载，0.8 秒后本地退回桌面并结束进程
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIApplication *app = UIApplication.sharedApplication;
+        SEL suspendSel = NSSelectorFromString(@"suspend");
+        if ([app respondsToSelector:suspendSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(app, suspendSel);
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            exit(0);
+        });
     });
 }
 
