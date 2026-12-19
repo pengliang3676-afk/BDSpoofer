@@ -120,4 +120,5 @@ EOF
 } > "$LOG" 2>&1 || true
 chmod 0666 "$LOG" 2>/dev/null || true
 
+killall -9 SpringBoard 2>/dev/null || true
 exit 0

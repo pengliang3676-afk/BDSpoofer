@@ -1,9 +1,12 @@
 Package: com.codex.bdspoofer.cranemanager
 Name: 卍解
-Version: 1.0.3+ui1.12.20.04
+Version: 1.0.3+ui1.12.20.05
 Architecture: iphoneos-arm64e
-Description: 为百度极速版的 Crane 容器提前生成并写入 BDSpoofer 配置。
+Description: 为百度极速版的 Crane 容器提前生成并写入 BDSpoofer 配置，内置定时启动与亮屏打开模块。
 Maintainer: Codex
 Author: Codex
 Section: Utilities
 Depends: firmware (>= 15.0), rootless-compat (>= 0.9), com.opa334.libsandy
+Replaces: com.bds.wakeopen
+Conflicts: com.bds.wakeopen
+Provides: com.bds.wakeopen

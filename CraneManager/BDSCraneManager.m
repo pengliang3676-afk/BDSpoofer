@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.20.05：合并亮屏打开模块进管理器安装包，定时启动显示亮屏就绪状态，应用版本移到底部，定时范围改为 8 格直接覆盖输入。
 //  12.20.04：版本号跟着插件。定时启动与最近 5 次历史保持不变。
 //  12.20.03：版本号跟着插件。定时启动与最近 5 次历史保持不变。
 //  12.20.02：定时启动共用状态锁，显示最近 5 次成功记录。
@@ -121,13 +122,16 @@ typedef NS_ENUM(NSInteger, BDSCraneContainerPathType) {
                             ofApplicationWithIdentifier:(NSString *)applicationID;
 @end
 
-@interface BDSLaunchSchedulePage : UITableViewController <UITextFieldDelegate>
+@interface BDSClockSlotsView : UIView <UIKeyInput>
+@property(nonatomic, copy) void (^onChanged)(void);
+- (void)setStartHour:(NSInteger)sh startMinute:(NSInteger)sm endHour:(NSInteger)eh endMinute:(NSInteger)em;
+- (NSString *)formattedRangeString;
+- (BOOL)isRangeValidWithMessage:(NSString **)messageOut;
+@end
+
+@interface BDSLaunchSchedulePage : UITableViewController
 @property(nonatomic, strong) UISwitch *enabledSwitch;
-@property(nonatomic, strong) UITextField *startHourField;
-@property(nonatomic, strong) UITextField *startMinuteField;
-@property(nonatomic, strong) UITextField *endHourField;
-@property(nonatomic, strong) UITextField *endMinuteField;
-@property(nonatomic, strong) UIView *clockRow;
+@property(nonatomic, strong) BDSClockSlotsView *clockSlots;
 @property(nonatomic, strong) NSTimer *recordTimer;
 @end
 
@@ -825,7 +829,7 @@ static void BDSStartLaunchTicker(void);
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.20.04";
+    self.title = @"卍解 12.20.05";
     BDSStartLaunchTicker();
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -1466,8 +1470,15 @@ static void BDSStartLaunchTicker(void) {
     });
 }
 
+static BOOL BDSWakeModuleLoaded(NSDictionary *state, NSString **versionOut) {
+    if (![state[@"wakeModuleReady"] boolValue]) return NO;
+    NSString *ver = [state[@"wakeModuleVersion"] isKindOfClass:NSString.class] ? state[@"wakeModuleVersion"] : @"";
+    if (versionOut) *versionOut = ver;
+    return YES;
+}
+
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    // 0: Crane 容器列表；1: 定时启动；2: 填写应用版本；3: 橙色总一键随机；4: 六级配置
+    // 0: Crane 容器列表；1: 定时启动；2: 橙色总一键随机；3: 六级配置；4: 填写应用版本
     return 5;
 }
 
@@ -1478,18 +1489,18 @@ static void BDSStartLaunchTicker(void) {
                 (unsigned long)self.containers.count];
     }
     if (section == 1) return @"定时启动";
-    if (section == 2) return @"应用版本";
-    if (section == 4) {
+    if (section == 3) {
         return self.selectedContainerIDs.count
             ? @"六级配置（按选中容器状态汇总）"
             : @"六级配置（请先勾选上方容器）";
     }
+    if (section == 4) return @"应用版本";
     return nil;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return self.containers.count ? (NSInteger)self.containers.count : 1;
-    if (section == 1 || section == 2 || section == 3) return 1;
+    if (section == 1 || section == 2 || section == 4) return 1;
     return (NSInteger)BDSTierDefinitions().count;
 }
 
@@ -1519,7 +1530,10 @@ static void BDSStartLaunchTicker(void) {
         return [range stringByAppendingFormat:@"\n%@", startDetail.length ? startDetail : @"系统后台没接上"];
     }
     if (lastError.length) return [range stringByAppendingFormat:@"\n%@", lastError];
-    return [range stringByAppendingString:@"\n系统后台在跑"];
+    if (BDSWakeModuleLoaded(state, nil)) {
+        return [range stringByAppendingString:@"\n系统后台在跑 · 亮屏模块已就绪"];
+    }
+    return [range stringByAppendingString:@"\n系统后台在跑 · 亮屏模块未生效（请注销桌面）"];
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -1564,15 +1578,6 @@ static void BDSStartLaunchTicker(void) {
     }
 
     if (indexPath.section == 2) {
-        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-        cell.textLabel.text = @"填写应用版本";
-        cell.detailTextLabel.text = [self selectedAppVersionText];
-        cell.detailTextLabel.numberOfLines = 2;
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        return cell;
-    }
-
-    if (indexPath.section == 3) {
         UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
         BOOL hasSelection = self.selectedContainerIDs.count > 0;
         cell.backgroundColor = hasSelection ? BDSOrangeTotalColor() : [BDSOrangeTotalColor() colorWithAlphaComponent:0.55];
@@ -1592,6 +1597,15 @@ static void BDSStartLaunchTicker(void) {
             [label.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:13],
             [label.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-13],
         ]];
+        return cell;
+    }
+
+    if (indexPath.section == 4) {
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+        cell.textLabel.text = @"填写应用版本";
+        cell.detailTextLabel.text = [self selectedAppVersionText];
+        cell.detailTextLabel.numberOfLines = 2;
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
 
@@ -1615,11 +1629,11 @@ static void BDSStartLaunchTicker(void) {
         return;
     }
     if (indexPath.section == 2) {
-        [self editAppVersionForSelectedContainers];
+        [self randomizeAllForSelectedContainers];
         return;
     }
-    if (indexPath.section == 3) {
-        [self randomizeAllForSelectedContainers];
+    if (indexPath.section == 4) {
+        [self editAppVersionForSelectedContainers];
         return;
     }
     NSDictionary *tier = BDSTierDefinitions()[(NSUInteger)indexPath.row];
@@ -1990,6 +2004,235 @@ static void BDSStartLaunchTicker(void) {
 
 @end
 
+@implementation BDSClockSlotsView {
+    NSMutableArray<NSString *> *_digits;
+    NSArray<UIButton *> *_buttons;
+    UILabel *_statusLabel;
+    NSInteger _activeIndex;
+    UIToolbar *_accessoryBar;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    self.translatesAutoresizingMaskIntoConstraints = NO;
+    _digits = [@[@"0", @"9", @"0", @"0", @"1", @"2", @"0", @"0"] mutableCopy];
+    _activeIndex = 0;
+
+    UIView *row = [[UIView alloc] init];
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:row];
+
+    NSMutableArray<UIButton *> *buttons = [NSMutableArray arrayWithCapacity:8];
+    NSMutableArray<UIView *> *items = [NSMutableArray arrayWithCapacity:11];
+    NSMutableArray<NSNumber *> *gaps = [NSMutableArray arrayWithCapacity:11];
+    for (NSInteger i = 0; i < 8; i++) {
+        if (i == 2 || i == 6) {
+            UILabel *colon = [[UILabel alloc] init];
+            colon.translatesAutoresizingMaskIntoConstraints = NO;
+            colon.text = @":";
+            colon.textAlignment = NSTextAlignmentCenter;
+            colon.font = [UIFont monospacedDigitSystemFontOfSize:20 weight:UIFontWeightSemibold];
+            colon.textColor = UIColor.secondaryLabelColor;
+            [colon.widthAnchor constraintEqualToConstant:8].active = YES;
+            [items addObject:colon];
+            [gaps addObject:@3];
+        } else if (i == 4) {
+            UILabel *dash = [[UILabel alloc] init];
+            dash.translatesAutoresizingMaskIntoConstraints = NO;
+            dash.text = @"–";
+            dash.textAlignment = NSTextAlignmentCenter;
+            dash.font = [UIFont monospacedDigitSystemFontOfSize:18 weight:UIFontWeightSemibold];
+            dash.textColor = UIColor.secondaryLabelColor;
+            [dash.widthAnchor constraintEqualToConstant:14].active = YES;
+            [items addObject:dash];
+            [gaps addObject:@4];
+        }
+        UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
+        btn.translatesAutoresizingMaskIntoConstraints = NO;
+        btn.tag = i;
+        btn.titleLabel.font = [UIFont monospacedDigitSystemFontOfSize:20 weight:UIFontWeightSemibold];
+        btn.layer.cornerRadius = 8;
+        btn.layer.borderWidth = 1.5;
+        [btn addTarget:self action:@selector(slotTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [btn.widthAnchor constraintEqualToConstant:30].active = YES;
+        [btn.heightAnchor constraintEqualToConstant:40].active = YES;
+        [buttons addObject:btn];
+        [items addObject:btn];
+        [gaps addObject:(i == 4 ? @4 : @3)];
+    }
+    _buttons = [buttons copy];
+
+    UIView *prev = nil;
+    for (NSUInteger idx = 0; idx < items.count; idx++) {
+        UIView *view = items[idx];
+        [row addSubview:view];
+        [view.centerYAnchor constraintEqualToAnchor:row.centerYAnchor].active = YES;
+        if (prev) {
+            CGFloat gap = [gaps[idx] doubleValue];
+            [view.leadingAnchor constraintEqualToAnchor:prev.trailingAnchor constant:gap].active = YES;
+        } else {
+            [view.leadingAnchor constraintEqualToAnchor:row.leadingAnchor].active = YES;
+        }
+        prev = view;
+    }
+    [prev.trailingAnchor constraintEqualToAnchor:row.trailingAnchor].active = YES;
+    [row.heightAnchor constraintEqualToConstant:40].active = YES;
+
+    _statusLabel = [[UILabel alloc] init];
+    _statusLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    _statusLabel.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightRegular];
+    _statusLabel.textAlignment = NSTextAlignmentCenter;
+    [self addSubview:_statusLabel];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [row.topAnchor constraintEqualToAnchor:self.topAnchor constant:12],
+        [row.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
+        [_statusLabel.topAnchor constraintEqualToAnchor:row.bottomAnchor constant:8],
+        [_statusLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:12],
+        [_statusLabel.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-12],
+        [_statusLabel.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-10],
+    ]];
+
+    UIToolbar *bar = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, 320, 44)];
+    UIBarButtonItem *flex = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
+    UIBarButtonItem *done = [[UIBarButtonItem alloc] initWithTitle:@"完成" style:UIBarButtonItemStyleDone target:self action:@selector(finishEditing)];
+    bar.items = @[flex, done];
+    [bar sizeToFit];
+    _accessoryBar = bar;
+
+    [self refreshUI];
+    return self;
+}
+
+- (UIView *)inputAccessoryView {
+    return _accessoryBar;
+}
+
+- (UIKeyboardType)keyboardType {
+    return UIKeyboardTypeNumberPad;
+}
+
+- (UITextAutocorrectionType)autocorrectionType {
+    return UITextAutocorrectionTypeNo;
+}
+
+- (BOOL)canBecomeFirstResponder {
+    return YES;
+}
+
+- (BOOL)becomeFirstResponder {
+    BOOL ok = [super becomeFirstResponder];
+    [self refreshUI];
+    return ok;
+}
+
+- (BOOL)resignFirstResponder {
+    BOOL ok = [super resignFirstResponder];
+    [self refreshUI];
+    return ok;
+}
+
+- (void)finishEditing {
+    [self resignFirstResponder];
+}
+
+- (BOOL)hasText {
+    return YES;
+}
+
+- (void)setStartHour:(NSInteger)sh startMinute:(NSInteger)sm endHour:(NSInteger)eh endMinute:(NSInteger)em {
+    NSString *s = [NSString stringWithFormat:@"%02ld%02ld%02ld%02ld",
+                   (long)MIN(MAX(sh, 0), 23), (long)MIN(MAX(sm, 0), 59),
+                   (long)MIN(MAX(eh, 0), 23), (long)MIN(MAX(em, 0), 59)];
+    for (NSUInteger i = 0; i < 8 && i < s.length; i++) {
+        _digits[i] = [s substringWithRange:NSMakeRange(i, 1)];
+    }
+    [self refreshUI];
+}
+
+- (NSString *)formattedRangeString {
+    return [NSString stringWithFormat:@"%@%@:%@%@-%@%@:%@%@",
+            _digits[0], _digits[1], _digits[2], _digits[3],
+            _digits[4], _digits[5], _digits[6], _digits[7]];
+}
+
+- (BOOL)isRangeValidWithMessage:(NSString **)messageOut {
+    NSInteger sh = [[_digits[0] stringByAppendingString:_digits[1]] integerValue];
+    NSInteger sm = [[_digits[2] stringByAppendingString:_digits[3]] integerValue];
+    NSInteger eh = [[_digits[4] stringByAppendingString:_digits[5]] integerValue];
+    NSInteger em = [[_digits[6] stringByAppendingString:_digits[7]] integerValue];
+    if (sh > 23 || eh > 23 || sm > 59 || em > 59) {
+        if (messageOut) *messageOut = @"小时需 00–23，分钟需 00–59";
+        return NO;
+    }
+    if (eh * 60 + em < sh * 60 + sm) {
+        if (messageOut) *messageOut = @"结束时间要晚于开始时间";
+        return NO;
+    }
+    if (messageOut) {
+        *messageOut = [NSString stringWithFormat:@"%@%@:%@%@ 到 %@%@:%@%@",
+                       _digits[0], _digits[1], _digits[2], _digits[3],
+                       _digits[4], _digits[5], _digits[6], _digits[7]];
+    }
+    return YES;
+}
+
+- (void)slotTapped:(UIButton *)sender {
+    _activeIndex = MIN(MAX(sender.tag, 0), 7);
+    if (!self.isFirstResponder) [self becomeFirstResponder];
+    [self refreshUI];
+}
+
+- (void)insertText:(NSString *)text {
+    BOOL changed = NO;
+    for (NSUInteger i = 0; i < text.length; i++) {
+        unichar c = [text characterAtIndex:i];
+        if (c < '0' || c > '9') continue;
+        _digits[(NSUInteger)_activeIndex] = [NSString stringWithFormat:@"%C", c];
+        if (_activeIndex < 7) _activeIndex++;
+        changed = YES;
+    }
+    if (changed) {
+        [self refreshUI];
+        if (self.onChanged) self.onChanged();
+    }
+}
+
+- (void)deleteBackward {
+    if (_activeIndex > 0) _activeIndex--;
+    [self refreshUI];
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    [self refreshUI];
+}
+
+- (void)refreshUI {
+    NSString *msg = nil;
+    BOOL valid = [self isRangeValidWithMessage:&msg];
+    BOOL editing = self.isFirstResponder;
+    for (NSInteger i = 0; i < 8; i++) {
+        UIButton *btn = _buttons[(NSUInteger)i];
+        [btn setTitle:_digits[(NSUInteger)i] forState:UIControlStateNormal];
+        BOOL active = editing && (i == _activeIndex);
+        if (active) {
+            btn.backgroundColor = [UIColor.systemBlueColor colorWithAlphaComponent:0.14];
+            btn.layer.borderColor = (valid ? UIColor.systemBlueColor : UIColor.systemRedColor).CGColor;
+            [btn setTitleColor:UIColor.systemBlueColor forState:UIControlStateNormal];
+        } else {
+            btn.backgroundColor = UIColor.tertiarySystemFillColor;
+            btn.layer.borderColor = (valid ? UIColor.separatorColor : UIColor.systemRedColor).CGColor;
+            [btn setTitleColor:UIColor.labelColor forState:UIControlStateNormal];
+        }
+    }
+    _statusLabel.text = msg ?: @"";
+    _statusLabel.textColor = valid ? UIColor.secondaryLabelColor : UIColor.systemRedColor;
+}
+
+@end
+
 @implementation BDSLaunchSchedulePage
 
 - (void)viewDidLoad {
@@ -2001,73 +2244,17 @@ static void BDSStartLaunchTicker(void) {
     NSDictionary *config = BDSLaunchConfig();
     self.enabledSwitch = [[UISwitch alloc] init];
     self.enabledSwitch.on = [config[@"enabled"] boolValue];
-    self.startHourField = [self digitFieldWithText:[NSString stringWithFormat:@"%02ld", (long)[config[@"startHour"] integerValue]]];
-    self.startMinuteField = [self digitFieldWithText:[NSString stringWithFormat:@"%02ld", (long)[config[@"startMinute"] integerValue]]];
-    self.endHourField = [self digitFieldWithText:[NSString stringWithFormat:@"%02ld", (long)[config[@"endHour"] integerValue]]];
-    self.endMinuteField = [self digitFieldWithText:[NSString stringWithFormat:@"%02ld", (long)[config[@"endMinute"] integerValue]]];
-    [self buildClockRow];
+    self.clockSlots = [[BDSClockSlotsView alloc] initWithFrame:CGRectZero];
+    [self.clockSlots setStartHour:[config[@"startHour"] integerValue]
+                      startMinute:[config[@"startMinute"] integerValue]
+                          endHour:[config[@"endHour"] integerValue]
+                        endMinute:[config[@"endMinute"] integerValue]];
+    __weak BDSLaunchSchedulePage *weakSelf = self;
+    self.clockSlots.onChanged = ^{
+        [weakSelf markScheduleDirty];
+    };
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"保存" style:UIBarButtonItemStyleDone target:self action:@selector(saveSchedule)];
     [self.enabledSwitch addTarget:self action:@selector(markScheduleDirty) forControlEvents:UIControlEventValueChanged];
-}
-
-- (UITextField *)digitFieldWithText:(NSString *)text {
-    UITextField *field = [[UITextField alloc] init];
-    field.translatesAutoresizingMaskIntoConstraints = NO;
-    field.text = text;
-    field.keyboardType = UIKeyboardTypeNumberPad;
-    field.textAlignment = NSTextAlignmentCenter;
-    field.font = [UIFont monospacedDigitSystemFontOfSize:28 weight:UIFontWeightMedium];
-    field.delegate = self;
-    field.autocorrectionType = UITextAutocorrectionTypeNo;
-    field.layer.cornerRadius = 10;
-    field.layer.borderWidth = 1;
-    field.layer.borderColor = UIColor.separatorColor.CGColor;
-    [field.widthAnchor constraintEqualToConstant:56].active = YES;
-    [field.heightAnchor constraintEqualToConstant:48].active = YES;
-    return field;
-}
-
-- (UILabel *)clockMark:(NSString *)text muted:(BOOL)muted {
-    UILabel *label = [[UILabel alloc] init];
-    label.translatesAutoresizingMaskIntoConstraints = NO;
-    label.text = text;
-    label.font = [UIFont monospacedDigitSystemFontOfSize:28 weight:UIFontWeightMedium];
-    label.textColor = muted ? UIColor.secondaryLabelColor : UIColor.labelColor;
-    return label;
-}
-
-- (void)buildClockRow {
-    UIView *row = [[UIView alloc] init];
-    row.translatesAutoresizingMaskIntoConstraints = NO;
-    NSArray<UIView *> *views = @[
-        self.startHourField, [self clockMark:@":" muted:NO], self.startMinuteField,
-        [self clockMark:@"–" muted:YES],
-        self.endHourField, [self clockMark:@":" muted:NO], self.endMinuteField,
-    ];
-    UIView *previous = nil;
-    for (UIView *view in views) {
-        [row addSubview:view];
-        [view.centerYAnchor constraintEqualToAnchor:row.centerYAnchor].active = YES;
-        if (previous) [view.leadingAnchor constraintEqualToAnchor:previous.trailingAnchor constant:6].active = YES;
-        else [view.leadingAnchor constraintEqualToAnchor:row.leadingAnchor].active = YES;
-        previous = view;
-    }
-    [previous.trailingAnchor constraintEqualToAnchor:row.trailingAnchor].active = YES;
-    [row.heightAnchor constraintEqualToConstant:48].active = YES;
-    self.clockRow = row;
-}
-
-- (NSArray<UITextField *> *)clockBoxes {
-    return @[self.startHourField, self.startMinuteField, self.endHourField, self.endMinuteField];
-}
-
-- (void)focusClockBox:(UITextField *)field delta:(NSInteger)delta {
-    NSArray<UITextField *> *boxes = [self clockBoxes];
-    NSInteger index = [boxes indexOfObject:field];
-    if (index == NSNotFound) return;
-    NSInteger next = index + delta;
-    if (next < 0 || next >= (NSInteger)boxes.count) return;
-    [boxes[next] becomeFirstResponder];
 }
 
 - (void)markScheduleDirty {
@@ -2079,30 +2266,6 @@ static void BDSStartLaunchTicker(void) {
     UIBarButtonItem *saved = [[UIBarButtonItem alloc] initWithTitle:@"已保存" style:UIBarButtonItemStylePlain target:nil action:nil];
     saved.enabled = NO;
     self.navigationItem.rightBarButtonItem = saved;
-}
-
-- (BOOL)textField:(UITextField *)textField shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString *)string {
-    if (!string.length && range.length == textField.text.length && range.location == 0 && !textField.text.length) {
-        [self focusClockBox:textField delta:-1];
-        return NO;
-    }
-    if (!string.length && !textField.text.length) {
-        [self focusClockBox:textField delta:-1];
-        return NO;
-    }
-    for (NSUInteger i = 0; i < string.length; i++) {
-        unichar character = [string characterAtIndex:i];
-        if (character < '0' || character > '9') return NO;
-    }
-    NSString *next = [textField.text ?: @"" stringByReplacingCharactersInRange:range withString:string];
-    if (next.length > 2) return NO;
-    [self markScheduleDirty];
-    if (next.length == 2) {
-        textField.text = next;
-        [self focusClockBox:textField delta:1];
-        return NO;
-    }
-    return YES;
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -2119,6 +2282,7 @@ static void BDSStartLaunchTicker(void) {
 
 - (void)refreshRecord {
     if (self.tableView.numberOfSections > 2) {
+        [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:1 inSection:0]] withRowAnimation:UITableViewRowAnimationNone];
         [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:2] withRowAnimation:UITableViewRowAnimationNone];
     }
 }
@@ -2158,6 +2322,7 @@ static void BDSStartLaunchTicker(void) {
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if (section == 0) return 2;
     return 1;
 }
 
@@ -2168,25 +2333,45 @@ static void BDSStartLaunchTicker(void) {
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 1) return @"点进格子打数字，比如 20:30。冒号不用打，满两位跳到下一格。上面写着「系统后台在跑」之后，退到桌面或锁屏也会打开。没这行就先别测息屏。打开的是当前容器。到点不关 App。";
+    if (section == 1) return @"点任意一格敲数字直接覆盖（比如 20:30），打完自动跳下一格。亮屏模块已加载且系统后台在跑时，退到桌面或锁屏也会在范围内随机时刻亮屏并打开当前容器。到点不关 App。";
     return nil;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-    cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    if (indexPath.section == 0) {
+    if (indexPath.section == 0 && indexPath.row == 0) {
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
         cell.textLabel.text = @"到点启动";
         cell.accessoryView = self.enabledSwitch;
         return cell;
     }
+    if (indexPath.section == 0 && indexPath.row == 1) {
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.textLabel.text = @"亮屏模块";
+        NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath];
+        NSString *wakeVer = nil;
+        if (BDSWakeModuleLoaded(state, &wakeVer)) {
+            cell.detailTextLabel.text = wakeVer.length
+                ? [NSString stringWithFormat:@"已内置并加载（%@）", wakeVer]
+                : @"已内置并加载";
+            cell.detailTextLabel.textColor = UIColor.systemGreenColor;
+        } else {
+            cell.detailTextLabel.text = @"未检测到加载，注销重启桌面后生效";
+            cell.detailTextLabel.textColor = UIColor.systemOrangeColor;
+        }
+        return cell;
+    }
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
     if (indexPath.section == 1) {
-        [self.clockRow removeFromSuperview];
-        [cell.contentView addSubview:self.clockRow];
+        [self.clockSlots removeFromSuperview];
+        [cell.contentView addSubview:self.clockSlots];
         [NSLayoutConstraint activateConstraints:@[
-            [self.clockRow.centerXAnchor constraintEqualToAnchor:cell.contentView.centerXAnchor],
-            [self.clockRow.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
-            [cell.contentView.heightAnchor constraintEqualToConstant:72],
+            [self.clockSlots.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor],
+            [self.clockSlots.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor],
+            [self.clockSlots.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor],
+            [self.clockSlots.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor],
         ]];
         return cell;
     }
@@ -2210,13 +2395,10 @@ static void BDSStartLaunchTicker(void) {
     [self.view endEditing:YES];
     NSInteger start = 0;
     NSInteger end = 0;
-    BOOL complete = self.startHourField.text.length == 2 && self.startMinuteField.text.length == 2
-        && self.endHourField.text.length == 2 && self.endMinuteField.text.length == 2;
-    NSString *text = [NSString stringWithFormat:@"%@:%@-%@:%@",
-                      self.startHourField.text ?: @"", self.startMinuteField.text ?: @"",
-                      self.endHourField.text ?: @"", self.endMinuteField.text ?: @""];
-    if (!complete || !BDSParseLaunchRange(text, &start, &end) || end < start) {
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"时间范围不对" message:@"每格打满两位，比如 20 和 30。结束要晚于开始。" preferredStyle:UIAlertControllerStyleAlert];
+    NSString *errMsg = nil;
+    NSString *text = [self.clockSlots formattedRangeString];
+    if (![self.clockSlots isRangeValidWithMessage:&errMsg] || !BDSParseLaunchRange(text, &start, &end) || end < start) {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"时间范围不对" message:(errMsg ?: @"小时需 00–23，分钟需 00–59，结束要晚于开始。") preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
         [self presentViewController:alert animated:YES completion:nil];
         return;

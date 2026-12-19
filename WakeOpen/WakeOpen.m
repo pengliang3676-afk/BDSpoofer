@@ -5,6 +5,7 @@
 #import <objc/runtime.h>
 
 // 只注入 SpringBoard。亮屏后等 2 秒再解锁，确认解开后再等 2 秒才打开一次极速。
+// 12.20.05：合并进管理器安装包，SpringBoard 加载时写入亮屏模块就绪版本。亮屏与历史写入逻辑不变。
 // 12.20.04：版本号跟着插件。亮屏与历史写入逻辑不变。
 // 12.20.03：版本号跟着插件。亮屏与历史写入逻辑不变。
 // 12.20.02：启动成功时同步写入历史，和管理器、后台共用状态锁。
@@ -18,15 +19,20 @@
 // 12.17.25：亮屏 2 秒后、解锁前，只读记下屏幕关闭模式和锁屏、系统外观。不改亮屏、解锁、打开。
 
 static NSString *const kBundleID = @"com.baidu.BaiduMobileInfo";
+static NSString *const kBDSWakeModuleVersion = @"12.20.05";
 
-// 按产生顺序保存状态，避免 SpringBoard 主线程等待其他进程释放文件锁。
-static void BDSQueueWakeState(NSDate *posted, NSDictionary *patch, NSDate *openedAt) {
+static dispatch_queue_t BDSWakeStateQueue(void) {
     static dispatch_queue_t queue;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         queue = dispatch_queue_create("com.bds.wakeopen.state", DISPATCH_QUEUE_SERIAL);
     });
-    dispatch_async(queue, ^{
+    return queue;
+}
+
+// 按产生顺序保存状态，避免 SpringBoard 主线程等待其他进程释放文件锁。
+static void BDSQueueWakeState(NSDate *posted, NSDictionary *patch, NSDate *openedAt) {
+    dispatch_async(BDSWakeStateQueue(), ^{
         BDSWriteWakeState(posted, patch, openedAt);
     });
 }
@@ -128,6 +134,13 @@ static void BDSWakeOpen(void) {
 __attribute__((constructor))
 static void BDSWakeOpenLoad(void) {
     static int token = 0;
+    dispatch_async(BDSWakeStateQueue(), ^{
+        BDSWriteLaunchState(@{
+            @"wakeModuleReady": @YES,
+            @"wakeModuleVersion": kBDSWakeModuleVersion,
+            @"wakeModuleLoadedAt": NSDate.date,
+        });
+    });
     notify_register_dispatch("com.bds.wakeopen", &token, dispatch_get_main_queue(), ^(int t) {
         (void)t;
         BDSWakeOpen();
