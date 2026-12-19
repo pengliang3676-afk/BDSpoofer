@@ -5,6 +5,7 @@
 #import <objc/runtime.h>
 
 // 只注入 SpringBoard。亮屏后等 2 秒再解锁，确认解开后再等 2 秒才打开一次极速。
+// 12.17.25：亮屏 2 秒后、解锁前，只读记下屏幕关闭模式和锁屏、系统外观。不改亮屏、解锁、打开。
 
 static NSString *const kStatePath = @"/var/mobile/Library/Preferences/com.codex.bdspoofer.launch.state.plist";
 static NSString *const kBundleID = @"com.baidu.BaiduMobileInfo";
@@ -48,6 +49,22 @@ static void BDSLaunchBaiduOnce(BOOL *launched) {
     BDSWriteState(@{@"wakeOpenText": ok ? @"开了" : @"没开"});
 }
 
+static NSString *BDSProbeText(id lockMgr) {
+    id cs = nil;
+    SEL sel = NSSelectorFromString(@"coverSheetViewController");
+    if (lockMgr && [lockMgr respondsToSelector:sel])
+        cs = ((id (*)(id, SEL))objc_msgSend)(lockMgr, sel);
+    NSNumber *off = BDSBoolCall(cs, @"isInScreenOffMode");
+    NSString *offText = off ? (off.boolValue ? @"YES" : @"NO") : @"没查到";
+    NSString *coverStyle = @"没查到";
+    if ([cs isKindOfClass:UIViewController.class]) {
+        UIView *v = ((UIViewController *)cs).viewIfLoaded;
+        if (v) coverStyle = [NSString stringWithFormat:@"%ld", (long)v.traitCollection.userInterfaceStyle];
+    }
+    NSString *screenStyle = [NSString stringWithFormat:@"%ld", (long)UIScreen.mainScreen.traitCollection.userInterfaceStyle];
+    return [NSString stringWithFormat:@" 屏幕关闭模式=%@ 锁屏外观=%@ 系统外观=%@", offText, coverStyle, screenStyle];
+}
+
 static void BDSWakeOpen(void) {
     NSString *version = UIDevice.currentDevice.systemVersion;
     BDSWriteState(@{
@@ -65,7 +82,7 @@ static void BDSWakeOpen(void) {
         ((void (*)(id, SEL, long long))objc_msgSend)(backlight, turnOn, 0);
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        BDSWriteState(@{@"wakeLockedBeforeText": BDSLockedText(lockMgr)});
+        BDSWriteState(@{@"wakeLockedBeforeText": [BDSLockedText(lockMgr) stringByAppendingString:BDSProbeText(lockMgr)]});
         SEL request = NSSelectorFromString(@"lockScreenViewControllerRequestsUnlock");
         SEL fallback = NSSelectorFromString(@"unlockUIFromSource:withOptions:");
         if (lockMgr && [lockMgr respondsToSelector:request]) {
