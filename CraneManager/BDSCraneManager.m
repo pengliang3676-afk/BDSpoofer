@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.20.01：编号改到 12 月 20 日。功能和 12.17.31 一样。
 //  12.17.31：版本号跟着插件。亮屏检查用的调试已拿掉。
 //  12.17.30：版本号跟着插件。屏幕关着时改走模拟锁屏键。
 //  12.17.29：版本号跟着插件。自动亮屏来源改成 2。
@@ -820,7 +821,7 @@ static void BDSStartLaunchTicker(void);
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.17.31";
+    self.title = @"卍解 12.20.01";
     BDSStartLaunchTicker();
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
