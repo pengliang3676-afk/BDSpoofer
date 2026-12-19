@@ -1,10 +1,11 @@
 #import <UIKit/UIKit.h>
-#import <sys/stat.h>
+#import "../Shared/BDSLaunchState.h"
 #import <notify.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 
 // 只注入 SpringBoard。亮屏后等 2 秒再解锁，确认解开后再等 2 秒才打开一次极速。
+// 12.20.02：启动成功时同步写入历史，和管理器、后台共用状态锁。
 // 12.20.01：编号改到 12 月 20 日。功能和 12.17.31 一样。
 // 12.17.31：拿掉亮屏检查用的调试。不再挂系统亮屏函数，不再写检查文字，不再 0.5 秒关屏幕关闭模式。屏幕关着时仍走 _simulateLockButtonPress。
 // 12.17.30：屏幕关着时改走 _simulateLockButtonPress。查不到或屏幕已亮时仍用 turnOn，来源 2。其余时序不变。
@@ -14,15 +15,18 @@
 // 12.17.26：亮屏 2 秒后、解锁前，只读列出锁屏界面里带 screenOff / screenOn 的方法。系统版本那一行改写成方法列表。不改亮屏、解锁、打开。
 // 12.17.25：亮屏 2 秒后、解锁前，只读记下屏幕关闭模式和锁屏、系统外观。不改亮屏、解锁、打开。
 
-static NSString *const kStatePath = @"/var/mobile/Library/Preferences/com.codex.bdspoofer.launch.state.plist";
 static NSString *const kBundleID = @"com.baidu.BaiduMobileInfo";
 
-static void BDSWriteState(NSDictionary *patch) {
-    NSMutableDictionary *state = [[NSDictionary dictionaryWithContentsOfFile:kStatePath] mutableCopy];
-    if (![state isKindOfClass:NSMutableDictionary.class]) state = [NSMutableDictionary dictionary];
-    [state addEntriesFromDictionary:patch];
-    [state writeToFile:kStatePath atomically:YES];
-    chmod(kStatePath.fileSystemRepresentation, 0666);
+// 按产生顺序保存状态，避免 SpringBoard 主线程等待其他进程释放文件锁。
+static void BDSQueueWakeState(NSDate *posted, NSDictionary *patch, NSDate *openedAt) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("com.bds.wakeopen.state", DISPATCH_QUEUE_SERIAL);
+    });
+    dispatch_async(queue, ^{
+        BDSWriteWakeState(posted, patch, openedAt);
+    });
 }
 
 static NSNumber *BDSBoolCall(id obj, NSString *name) {
@@ -43,27 +47,28 @@ static NSString *BDSLockedText(id lockMgr) {
     return locked.boolValue ? @"YES" : @"NO";
 }
 
-static void BDSLaunchBaiduOnce(BOOL *launched) {
+static void BDSLaunchBaiduOnce(BOOL *launched, NSDate *posted) {
     if (*launched) return;
     *launched = YES;
     SEL launch = NSSelectorFromString(@"launchApplicationWithIdentifier:suspended:");
     UIApplication *app = UIApplication.sharedApplication;
     if (![app respondsToSelector:launch]) {
-        BDSWriteState(@{@"wakeOpenText": @"没开：没有打开方法"});
+        BDSQueueWakeState(posted, @{@"wakeOpenText": @"没开：没有打开方法"}, nil);
         return;
     }
     BOOL ok = ((BOOL (*)(id, SEL, id, BOOL))objc_msgSend)(app, launch, kBundleID, NO);
-    BDSWriteState(@{@"wakeOpenText": ok ? @"开了" : @"没开"});
+    BDSQueueWakeState(posted, @{@"wakeOpenText": ok ? @"开了" : @"没开"}, ok ? NSDate.date : nil);
 }
 
 static void BDSWakeOpen(void) {
+    NSDate *posted = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath][@"wakePosted"];
     NSString *version = UIDevice.currentDevice.systemVersion;
-    BDSWriteState(@{
+    BDSQueueWakeState(posted, @{
         @"wakeSystemText": version.length ? [@"iOS " stringByAppendingString:version] : @"没查到",
         @"wakeLockedBeforeText": @"还不知道",
         @"wakeLockedAfterText": @"还不知道",
         @"wakeOpenText": @"还没有结果",
-    });
+    }, nil);
     Class backlightCls = objc_getClass("SBBacklightController");
     Class lockCls = objc_getClass("SBLockScreenManager");
     id backlight = (backlightCls && [backlightCls respondsToSelector:@selector(sharedInstance)]) ? [backlightCls performSelector:@selector(sharedInstance)] : nil;
@@ -78,7 +83,7 @@ static void BDSWakeOpen(void) {
         ((void (*)(id, SEL, long long))objc_msgSend)(backlight, turnOn, 2);
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        BDSWriteState(@{@"wakeLockedBeforeText": BDSLockedText(lockMgr)});
+        BDSQueueWakeState(posted, @{@"wakeLockedBeforeText": BDSLockedText(lockMgr)}, nil);
         SEL request = NSSelectorFromString(@"lockScreenViewControllerRequestsUnlock");
         SEL fallback = NSSelectorFromString(@"unlockUIFromSource:withOptions:");
         if (lockMgr && [lockMgr respondsToSelector:request]) {
@@ -86,7 +91,7 @@ static void BDSWakeOpen(void) {
         } else if (lockMgr && [lockMgr respondsToSelector:fallback]) {
             ((void (*)(id, SEL, int, id))objc_msgSend)(lockMgr, fallback, 0, nil);
         } else {
-            BDSWriteState(@{@"wakeLockedAfterText": @"没查到", @"wakeOpenText": @"没开"});
+            BDSQueueWakeState(posted, @{@"wakeLockedAfterText": @"没查到", @"wakeOpenText": @"没开"}, nil);
             return;
         }
         NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5.0];
@@ -95,20 +100,20 @@ static void BDSWakeOpen(void) {
         __block void (^poll)(void) = nil;
         poll = ^{
             NSString *after = BDSLockedText(lockMgr);
-            BDSWriteState(@{@"wakeLockedAfterText": after});
+            BDSQueueWakeState(posted, @{@"wakeLockedAfterText": after}, nil);
             if (!armed && !launched && [after isEqualToString:@"NO"]) {
                 armed = YES;
                 poll = nil;
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                     NSString *settled = BDSLockedText(lockMgr);
-                    BDSWriteState(@{@"wakeLockedAfterText": settled});
-                    if ([settled isEqualToString:@"NO"]) BDSLaunchBaiduOnce(&launched);
-                    else if (!launched) BDSWriteState(@{@"wakeOpenText": @"没开"});
+                    BDSQueueWakeState(posted, @{@"wakeLockedAfterText": settled}, nil);
+                    if ([settled isEqualToString:@"NO"]) BDSLaunchBaiduOnce(&launched, posted);
+                    else if (!launched) BDSQueueWakeState(posted, @{@"wakeOpenText": @"没开"}, nil);
                 });
                 return;
             }
             if ([NSDate.date compare:deadline] != NSOrderedAscending) {
-                if (!launched) BDSWriteState(@{@"wakeOpenText": @"没开"});
+                if (!launched) BDSQueueWakeState(posted, @{@"wakeOpenText": @"没开"}, nil);
                 poll = nil;
                 return;
             }

@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.20.02：定时启动共用状态锁，显示最近 5 次成功记录。
 //  12.20.01：编号改到 12 月 20 日。功能和 12.17.31 一样。
 //  12.17.31：版本号跟着插件。亮屏检查用的调试已拿掉。
 //  12.17.30：版本号跟着插件。屏幕关着时改走模拟锁屏键。
@@ -92,6 +93,7 @@
 #import <unistd.h>
 extern char **environ;
 #import "../Shared/BDSSettingsUI.h"
+#import "../Shared/BDSLaunchState.h"
 
 static NSString * const BDSBaiduBundleID = @"com.baidu.BaiduMobileInfo";
 static NSString * const BDSConfigFileName = @"bdspoofer_config.plist";
@@ -821,7 +823,7 @@ static void BDSStartLaunchTicker(void);
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.20.01";
+    self.title = @"卍解 12.20.02";
     BDSStartLaunchTicker();
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -1079,7 +1081,6 @@ static void BDSStartLaunchTicker(void);
 }
 
 static NSString * const BDSLaunchConfigPath = @"/var/mobile/Library/Preferences/com.codex.bdspoofer.launch.plist";
-static NSString * const BDSLaunchStatePath = @"/var/mobile/Library/Preferences/com.codex.bdspoofer.launch.state.plist";
 
 static NSDictionary *BDSLaunchConfig(void) {
     NSDictionary *saved = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchConfigPath];
@@ -1104,12 +1105,6 @@ static NSCalendar *BDSLaunchCalendar(void) {
 static NSString *BDSLaunchDayKey(NSDate *date) {
     NSDateComponents *parts = [BDSLaunchCalendar() components:NSCalendarUnitYear|NSCalendarUnitMonth|NSCalendarUnitDay fromDate:date];
     return [NSString stringWithFormat:@"%04ld-%02ld-%02ld", (long)parts.year, (long)parts.month, (long)parts.day];
-}
-
-static NSString *BDSLaunchClockText(NSDate *date) {
-    NSDateComponents *parts = [BDSLaunchCalendar() components:NSCalendarUnitYear|NSCalendarUnitMonth|NSCalendarUnitDay|NSCalendarUnitHour|NSCalendarUnitMinute fromDate:date];
-    return [NSString stringWithFormat:@"%ld年%02ld月%02ld日 %02ld时%02ld分",
-            (long)parts.year, (long)parts.month, (long)parts.day, (long)parts.hour, (long)parts.minute];
 }
 
 static BOOL BDSParseLaunchRange(NSString *text, NSInteger *startOut, NSInteger *endOut) {
@@ -1237,13 +1232,6 @@ static BOOL BDSOpenByFrontApp(void) {
     });
     if (dispatch_semaphore_wait(gate, dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC)) != 0) return NO;
     return opened;
-}
-
-static void BDSWriteLaunchState(NSDictionary *patch) {
-    NSMutableDictionary *state = [[NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath] mutableCopy];
-    if (![state isKindOfClass:NSMutableDictionary.class]) state = [NSMutableDictionary dictionary];
-    [state addEntriesFromDictionary:patch];
-    [state writeToFile:BDSLaunchStatePath atomically:YES];
 }
 
 static BOOL BDSPlanIsDue(NSDictionary *config, NSString **tokenOut) {
@@ -1453,10 +1441,10 @@ static void BDSLaunchTick(void) {
     }
     NSString *error = nil;
     if (BDSLaunchBaidu(&error)) {
-        NSMutableArray *log = [[state[@"launches"] isKindOfClass:NSArray.class] ? state[@"launches"] : @[] mutableCopy];
-        [log insertObject:BDSLaunchClockText(NSDate.date) atIndex:0];
-        if (log.count > 30) [log removeObjectsInRange:NSMakeRange(30, log.count - 30)];
-        BDSWriteLaunchState(@{@"lastWindow": token, @"lastLaunch": NSDate.date, @"lastError": @"", @"launches": log});
+        NSDate *openedAt = NSDate.date;
+        BDSUpdateLaunchState(^(NSMutableDictionary *latest) {
+            BDSAppendLaunch(latest, token, openedAt);
+        });
     } else if (error.length) {
         BDSWriteLaunchState(@{@"lastError": error, @"lastAttempt": NSDate.date});
     }
@@ -2138,14 +2126,12 @@ static void BDSStartLaunchTicker(void) {
     NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath];
     NSString *planned = [config[@"plannedText"] isKindOfClass:NSString.class] && [config[@"plannedText"] length] ? config[@"plannedText"] : @"保存后在这里显示本次随机到的时刻";
     NSMutableString *text = [NSMutableString stringWithFormat:@"本次启动\n%@", planned];
-    NSArray *log = [state[@"launches"] isKindOfClass:NSArray.class] ? state[@"launches"] : @[];
+    NSArray<NSString *> *log = BDSRecentLaunches(state);
     [text appendString:@"\n\n已启动记录"];
     if (!log.count) {
         [text appendString:@"\n还没有"];
     } else {
-        for (id line in log) {
-            if ([line isKindOfClass:NSString.class]) [text appendFormat:@"\n%@", line];
-        }
+        [text appendFormat:@"\n%@", [log componentsJoinedByString:@"\n"]];
     }
     if (planned.length && [state[@"wakeTried"] isEqualToString:planned]) {
         NSString *system = [state[@"wakeSystemText"] isKindOfClass:NSString.class] ? state[@"wakeSystemText"] : @"还不知道";
@@ -2253,19 +2239,11 @@ static void BDSStartLaunchTicker(void) {
         [self presentViewController:alert animated:YES completion:nil];
         return;
     }
-    NSMutableDictionary *state = [[NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath] mutableCopy] ?: [NSMutableDictionary dictionary];
-    [state removeObjectForKey:@"lastWindow"];
-    [state removeObjectForKey:@"lastError"];
-    [state removeObjectForKey:@"wakeTried"];
-    [state removeObjectForKey:@"wakePosted"];
-    [state removeObjectForKey:@"wakeHeardText"];
-    [state removeObjectForKey:@"wakeScreenText"];
-    [state removeObjectForKey:@"wakeUnlockedText"];
-    [state removeObjectForKey:@"wakeSystemText"];
-    [state removeObjectForKey:@"wakeLockedBeforeText"];
-    [state removeObjectForKey:@"wakeLockedAfterText"];
-    [state removeObjectForKey:@"wakeOpenText"];
-    [state writeToFile:BDSLaunchStatePath atomically:YES];
+    BDSUpdateLaunchState(^(NSMutableDictionary *state) {
+        [state removeObjectsForKeys:@[@"lastWindow", @"lastError", @"wakeTried", @"wakePosted",
+            @"wakeHeardText", @"wakeScreenText", @"wakeUnlockedText", @"wakeSystemText",
+            @"wakeLockedBeforeText", @"wakeLockedAfterText", @"wakeOpenText"]];
+    });
     [self markScheduleSaved];
     [self refreshRecord];
 }

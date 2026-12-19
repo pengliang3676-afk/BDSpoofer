@@ -11,7 +11,9 @@
 #import <limits.h>
 #import <mach-o/dyld.h>
 #import <notify.h>
+#import "../Shared/BDSLaunchState.h"
 
+// 12.20.02：心跳和定时状态同管理器、亮屏包共用一把写入锁。
 // 12.20.01：编号改到 12 月 20 日。到点仍只发一次通知。解开后仍等 2 秒再打开。
 // 12.17.31：到点仍只发一次通知。解开后仍等 2 秒再打开。
 // 12.17.30：到点仍只发一次通知。解开后仍等 2 秒再打开。
@@ -57,22 +59,11 @@ extern char **environ;
 
 static NSString * const BDSLaunchBundleID = @"com.baidu.BaiduMobileInfo";
 static NSString * const BDSLaunchConfigPath = @"/var/mobile/Library/Preferences/com.codex.bdspoofer.launch.plist";
-static NSString * const BDSLaunchStatePath = @"/var/mobile/Library/Preferences/com.codex.bdspoofer.launch.state.plist";
 
 static NSInteger BDSInt(NSDictionary *dict, NSString *key, NSInteger fallback) {
     id value = dict[key];
     if ([value respondsToSelector:@selector(integerValue)]) return [value integerValue];
     return fallback;
-}
-
-static void BDSNoteState(NSDictionary *patch) {
-    NSMutableDictionary *state = [[NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath] mutableCopy];
-    if (![state isKindOfClass:NSMutableDictionary.class]) state = [NSMutableDictionary dictionary];
-    [state addEntriesFromDictionary:patch];
-    [state writeToFile:BDSLaunchStatePath atomically:YES];
-    const char *path = BDSLaunchStatePath.fileSystemRepresentation;
-    chmod(path, 0666);
-    chown(path, 501, 501);
 }
 
 static int BDSSpawn(const char *path, char *const argv[], BOOL asMobile) {
@@ -213,12 +204,12 @@ int main(int argc, char *argv[]) {
         signal(SIGHUP, SIG_IGN);
         int lockfd = open("/var/mobile/Library/Preferences/com.codex.bdspoofer.launch.lock", O_CREAT | O_RDWR, 0666);
         if (lockfd >= 0 && flock(lockfd, LOCK_EX | LOCK_NB) != 0) {
-            BDSNoteState(@{@"startDetail": @"后台锁被占着"});
+            BDSWriteLaunchState(@{@"startDetail": @"后台锁被占着"});
             return 0;
         }
         [NSTimeZone resetSystemTimeZone];
-        while (1) {
-            BDSNoteState(@{@"heartbeat": NSDate.date, @"daemonHeartbeat": NSDate.date});
+        while (1) @autoreleasepool {
+            BDSWriteLaunchState(@{@"heartbeat": NSDate.date, @"daemonHeartbeat": NSDate.date});
             NSMutableDictionary *config = [[NSDictionary dictionaryWithContentsOfFile:BDSLaunchConfigPath] mutableCopy];
             if ([config[@"enabled"] boolValue]) {
                 NSInteger start = BDSInt(config, @"startHour", 9) * 60 + BDSInt(config, @"startMinute", 0);
@@ -238,10 +229,11 @@ int main(int argc, char *argv[]) {
                         int claim = open("/var/mobile/Library/Preferences/com.codex.bdspoofer.launch.claim", O_CREAT | O_RDWR, 0666);
                         if (claim >= 0) flock(claim, LOCK_EX);
                         NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath];
-                        if (![state[@"wakeTried"] isEqualToString:token]) {
-                            BDSNoteState(@{
+                        if (![state[@"wakeTried"] isEqualToString:token] && ![state[@"lastWindow"] isEqualToString:token]) {
+                            NSDate *posted = NSDate.date;
+                            BOOL saved = BDSWriteLaunchState(@{
                                 @"wakeTried": token,
-                                @"wakePosted": NSDate.date,
+                                @"wakePosted": posted,
                                 @"wakeSystemText": @"还不知道",
                                 @"wakeLockedBeforeText": @"还不知道",
                                 @"wakeLockedAfterText": @"还不知道",
@@ -249,12 +241,12 @@ int main(int argc, char *argv[]) {
                                 @"lastError": @"",
                             });
                             NSString *error = nil;
-                            if (!BDSPostWake(&error)) {
-                                BDSNoteState(@{
+                            if (saved && !BDSPostWake(&error)) {
+                                BDSWriteWakeState(posted, @{
                                     @"wakeTried": @"",
                                     @"lastError": error.length ? error : @"通知没发出",
                                     @"lastAttempt": NSDate.date,
-                                });
+                                }, nil);
                             }
                         }
                         if (claim >= 0) close(claim);
