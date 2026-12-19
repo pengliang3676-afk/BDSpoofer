@@ -5,6 +5,7 @@
 #import <objc/runtime.h>
 
 // 只注入 SpringBoard。亮屏后等 2 秒再解锁，确认解开后再等 2 秒才打开一次极速。
+// 12.20.07：版本号跟着管理器。亮屏与历史写入逻辑不变。
 // 12.20.06：修正合入管理器包时的路径为 /var/jb/Library/MobileSubstrate/DynamicLibraries/，不顶掉 ElleKit 软链接。
 // 12.20.05：合并进管理器安装包，SpringBoard 加载时写入亮屏模块就绪版本。亮屏与历史写入逻辑不变。
 // 12.20.04：版本号跟着插件。亮屏与历史写入逻辑不变。
@@ -20,7 +21,7 @@
 // 12.17.25：亮屏 2 秒后、解锁前，只读记下屏幕关闭模式和锁屏、系统外观。不改亮屏、解锁、打开。
 
 static NSString *const kBundleID = @"com.baidu.BaiduMobileInfo";
-static NSString *const kBDSWakeModuleVersion = @"12.20.06";
+static NSString *const kBDSWakeModuleVersion = @"12.20.07";
 
 static dispatch_queue_t BDSWakeStateQueue(void) {
     static dispatch_queue_t queue;

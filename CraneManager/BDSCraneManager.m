@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.20.07：首页定时行精简为2行且随机时刻红字醒目；收紧首页和二级页留白；二级页去掉说明和解锁诊断行，已启动记录后备注「开了」且本次启动红字显示。
 //  12.20.06：修正内置亮屏模块打包路径为 /var/jb/Library/MobileSubstrate/DynamicLibraries/，避免顶掉 ElleKit 软链接。
 //  12.20.05：合并亮屏打开模块进管理器安装包，定时启动显示亮屏就绪状态，应用版本移到底部，定时范围改为 8 格直接覆盖输入。
 //  12.20.04：版本号跟着插件。定时启动与最近 5 次历史保持不变。
@@ -830,7 +831,10 @@ static void BDSStartLaunchTicker(void);
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.20.06";
+    self.title = @"卍解 12.20.07";
+    if (@available(iOS 15.0, *)) {
+        self.tableView.sectionHeaderTopPadding = 0;
+    }
     BDSStartLaunchTicker();
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -884,7 +888,7 @@ static void BDSStartLaunchTicker(void);
 
 - (void)buildHeaderAndFooter {
     CGFloat width = CGRectGetWidth(self.tableView.bounds);
-    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, 8)];
+    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, 1)];
     self.tableView.tableHeaderView = header;
 
     // 底部只保留两个低频工具按钮：左「清除推送编号」、右「恢复安全」
@@ -1505,36 +1509,46 @@ static BOOL BDSWakeModuleLoaded(NSDictionary *state, NSString **versionOut) {
     return (NSInteger)BDSTierDefinitions().count;
 }
 
-- (NSString *)launchScheduleSummary {
+- (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
+    if (section == 0) return 26.0;
+    if (section == 2) return 8.0;
+    return 24.0;
+}
+
+- (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section {
+    return 0.01;
+}
+
+- (UIView *)tableView:(UITableView *)tableView viewForFooterInSection:(NSInteger)section {
+    return [[UIView alloc] initWithFrame:CGRectZero];
+}
+
+- (NSAttributedString *)launchScheduleAttributedSummary {
     NSDictionary *config = BDSLaunchConfig();
-    if (![config[@"enabled"] boolValue]) return @"已关闭";
+    UIFont *subFont = [UIFont systemFontOfSize:13];
+    if (![config[@"enabled"] boolValue]) {
+        return [[NSAttributedString alloc] initWithString:@"已关闭"
+                                               attributes:@{
+            NSFontAttributeName: subFont,
+            NSForegroundColorAttributeName: UIColor.secondaryLabelColor,
+        }];
+    }
     NSString *rangeText = [config[@"rangeText"] isKindOfClass:NSString.class] && [config[@"rangeText"] length] ? config[@"rangeText"] : @"09:00-12:00";
-    NSString *range = [NSString stringWithFormat:@"每天 %@ 之间随机打开", rangeText];
+    NSString *line1 = [NSString stringWithFormat:@"每天 %@ 之间随机打开", rangeText];
+    NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] initWithString:line1 attributes:@{
+        NSFontAttributeName: subFont,
+        NSForegroundColorAttributeName: UIColor.secondaryLabelColor,
+    }];
     NSString *planned = [config[@"plannedText"] isKindOfClass:NSString.class] ? config[@"plannedText"] : @"";
-    if (planned.length) range = [range stringByAppendingFormat:@"\n本次 %@", planned];
-    NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath];
-    NSDate *daemonBeat = [state[@"daemonHeartbeat"] isKindOfClass:NSDate.class] ? state[@"daemonHeartbeat"] : nil;
-    BOOL daemonAlive = daemonBeat && [NSDate.date timeIntervalSinceDate:daemonBeat] < 30;
-    NSString *lastError = [state[@"lastError"] isKindOfClass:NSString.class] ? state[@"lastError"] : @"";
-    NSString *startDetail = [state[@"startDetail"] isKindOfClass:NSString.class] ? state[@"startDetail"] : @"";
-    if (planned.length && [state[@"wakeTried"] isEqualToString:planned]) {
-        NSString *system = [state[@"wakeSystemText"] isKindOfClass:NSString.class] ? state[@"wakeSystemText"] : @"还不知道";
-        NSString *before = [state[@"wakeLockedBeforeText"] isKindOfClass:NSString.class] ? state[@"wakeLockedBeforeText"] : @"还不知道";
-        NSString *after = [state[@"wakeLockedAfterText"] isKindOfClass:NSString.class] ? state[@"wakeLockedAfterText"] : @"还不知道";
-        NSString *open = [state[@"wakeOpenText"] isKindOfClass:NSString.class] ? state[@"wakeOpenText"] : @"还没有结果";
-        return [range stringByAppendingFormat:@"\n系统版本：%@\n解锁前 isUILocked：%@\n解锁后 isUILocked：%@\n打开极速：%@", system, before, after, open];
+    if (planned.length) {
+        NSAttributedString *line2 = [[NSAttributedString alloc] initWithString:[@"\n本次 " stringByAppendingString:planned]
+                                                                    attributes:@{
+            NSFontAttributeName: [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightMedium],
+            NSForegroundColorAttributeName: UIColor.systemRedColor,
+        }];
+        [attr appendAttributedString:line2];
     }
-    if (planned.length && [state[@"lastWindow"] isEqualToString:planned]) {
-        return [range stringByAppendingString:@"\n这次已打开"];
-    }
-    if (!daemonAlive) {
-        return [range stringByAppendingFormat:@"\n%@", startDetail.length ? startDetail : @"系统后台没接上"];
-    }
-    if (lastError.length) return [range stringByAppendingFormat:@"\n%@", lastError];
-    if (BDSWakeModuleLoaded(state, nil)) {
-        return [range stringByAppendingString:@"\n系统后台在跑 · 亮屏模块已就绪"];
-    }
-    return [range stringByAppendingString:@"\n系统后台在跑 · 亮屏模块未生效（请注销桌面）"];
+    return attr;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -1572,8 +1586,8 @@ static BOOL BDSWakeModuleLoaded(NSDictionary *state, NSString **versionOut) {
     if (indexPath.section == 1) {
         UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
         cell.textLabel.text = @"定时启动极速";
-        cell.detailTextLabel.text = [self launchScheduleSummary];
-        cell.detailTextLabel.numberOfLines = 0;
+        cell.detailTextLabel.attributedText = [self launchScheduleAttributedSummary];
+        cell.detailTextLabel.numberOfLines = 2;
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
@@ -2239,6 +2253,10 @@ static BOOL BDSWakeModuleLoaded(NSDictionary *state, NSString **versionOut) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"定时启动";
+    if (@available(iOS 15.0, *)) {
+        self.tableView.sectionHeaderTopPadding = 0;
+    }
+    self.tableView.tableHeaderView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 1, 6)];
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 56;
     self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
@@ -2288,34 +2306,70 @@ static BOOL BDSWakeModuleLoaded(NSDictionary *state, NSString **versionOut) {
     }
 }
 
-- (NSString *)recordText {
+- (NSAttributedString *)recordAttributedText {
     NSDictionary *config = BDSLaunchConfig();
     NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath];
-    NSString *planned = [config[@"plannedText"] isKindOfClass:NSString.class] && [config[@"plannedText"] length] ? config[@"plannedText"] : @"保存后在这里显示本次随机到的时刻";
-    NSMutableString *text = [NSMutableString stringWithFormat:@"本次启动\n%@", planned];
-    NSArray<NSString *> *log = BDSRecentLaunches(state);
-    [text appendString:@"\n\n已启动记录"];
-    if (!log.count) {
-        [text appendString:@"\n还没有"];
+    NSString *planned = [config[@"plannedText"] isKindOfClass:NSString.class] ? config[@"plannedText"] : @"";
+    NSDictionary *headAttr = @{
+        NSFontAttributeName: [UIFont systemFontOfSize:12 weight:UIFontWeightRegular],
+        NSForegroundColorAttributeName: UIColor.secondaryLabelColor,
+    };
+    NSDictionary *bodyAttr = @{
+        NSFontAttributeName: [UIFont monospacedDigitSystemFontOfSize:14.5 weight:UIFontWeightRegular],
+        NSForegroundColorAttributeName: UIColor.labelColor,
+    };
+    NSDictionary *redAttr = @{
+        NSFontAttributeName: [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightSemibold],
+        NSForegroundColorAttributeName: UIColor.systemRedColor,
+    };
+    NSDictionary *okAttr = @{
+        NSFontAttributeName: [UIFont systemFontOfSize:14 weight:UIFontWeightMedium],
+        NSForegroundColorAttributeName: UIColor.systemGreenColor,
+    };
+    NSDictionary *errAttr = @{
+        NSFontAttributeName: [UIFont systemFontOfSize:13 weight:UIFontWeightRegular],
+        NSForegroundColorAttributeName: UIColor.systemRedColor,
+    };
+
+    NSMutableAttributedString *out = [[NSMutableAttributedString alloc] initWithString:@"本次启动\n" attributes:headAttr];
+    if (planned.length) {
+        [out appendAttributedString:[[NSAttributedString alloc] initWithString:planned attributes:redAttr]];
     } else {
-        [text appendFormat:@"\n%@", [log componentsJoinedByString:@"\n"]];
+        [out appendAttributedString:[[NSAttributedString alloc] initWithString:@"保存后在这里显示本次随机到的时刻" attributes:headAttr]];
     }
+
+    NSArray<NSString *> *log = BDSRecentLaunches(state);
+    [out appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n\n已启动记录（最近 5 条）" attributes:headAttr]];
+    if (!log.count) {
+        [out appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n还没有" attributes:headAttr]];
+    } else {
+        for (NSString *line in log) {
+            [out appendAttributedString:[[NSAttributedString alloc] initWithString:[@"\n" stringByAppendingString:line] attributes:bodyAttr]];
+            if (![line containsString:@"开了"]) {
+                [out appendAttributedString:[[NSAttributedString alloc] initWithString:@"  开了" attributes:okAttr]];
+            }
+        }
+    }
+
     if (planned.length && [state[@"wakeTried"] isEqualToString:planned]) {
-        NSString *system = [state[@"wakeSystemText"] isKindOfClass:NSString.class] ? state[@"wakeSystemText"] : @"还不知道";
-        NSString *before = [state[@"wakeLockedBeforeText"] isKindOfClass:NSString.class] ? state[@"wakeLockedBeforeText"] : @"还不知道";
-        NSString *after = [state[@"wakeLockedAfterText"] isKindOfClass:NSString.class] ? state[@"wakeLockedAfterText"] : @"还不知道";
-        NSString *open = [state[@"wakeOpenText"] isKindOfClass:NSString.class] ? state[@"wakeOpenText"] : @"还没有结果";
-        [text appendFormat:@"\n\n系统版本：%@\n解锁前 isUILocked：%@\n解锁后 isUILocked：%@\n打开极速：%@", system, before, after, open];
+        NSString *open = [state[@"wakeOpenText"] isKindOfClass:NSString.class] ? state[@"wakeOpenText"] : @"";
+        if ([open hasPrefix:@"没开"]) {
+            [out appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"\n\n本次打开失败：%@", open] attributes:errAttr]];
+        }
     }
     NSString *lastError = [state[@"lastError"] isKindOfClass:NSString.class] ? state[@"lastError"] : @"";
-    if (lastError.length) [text appendFormat:@"\n\n%@", lastError];
+    if (lastError.length) {
+        [out appendAttributedString:[[NSAttributedString alloc] initWithString:[@"\n\n" stringByAppendingString:lastError] attributes:errAttr]];
+    }
     NSDate *daemonBeat = [state[@"daemonHeartbeat"] isKindOfClass:NSDate.class] ? state[@"daemonHeartbeat"] : nil;
     BOOL daemonAlive = daemonBeat && [NSDate.date timeIntervalSinceDate:daemonBeat] < 30;
     if (!daemonAlive) {
         NSString *boot = [NSString stringWithContentsOfFile:@"/var/mobile/Library/Preferences/com.codex.bdspoofer.launch.boot.txt" encoding:NSUTF8StringEncoding error:nil];
-        if (boot.length) [text appendFormat:@"\n\n%@", boot];
+        if (boot.length) {
+            [out appendAttributedString:[[NSAttributedString alloc] initWithString:[@"\n\n" stringByAppendingString:boot] attributes:headAttr]];
+        }
     }
-    return text;
+    return out;
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
@@ -2333,9 +2387,17 @@ static BOOL BDSWakeModuleLoaded(NSDictionary *state, NSString **versionOut) {
     return nil;
 }
 
-- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 1) return @"点任意一格敲数字直接覆盖（比如 20:30），打完自动跳下一格。亮屏模块已加载且系统后台在跑时，退到桌面或锁屏也会在范围内随机时刻亮屏并打开当前容器。到点不关 App。";
-    return nil;
+- (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
+    if (section == 0) return 2.0;
+    return 24.0;
+}
+
+- (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section {
+    return 0.01;
+}
+
+- (UIView *)tableView:(UITableView *)tableView viewForFooterInSection:(NSInteger)section {
+    return [[UIView alloc] initWithFrame:CGRectZero];
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -2349,16 +2411,24 @@ static BOOL BDSWakeModuleLoaded(NSDictionary *state, NSString **versionOut) {
     if (indexPath.section == 0 && indexPath.row == 1) {
         UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        cell.textLabel.text = @"亮屏模块";
+        cell.textLabel.text = @"后台与亮屏";
         NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath];
+        NSDate *daemonBeat = [state[@"daemonHeartbeat"] isKindOfClass:NSDate.class] ? state[@"daemonHeartbeat"] : nil;
+        BOOL daemonAlive = daemonBeat && [NSDate.date timeIntervalSinceDate:daemonBeat] < 30;
+        NSString *startDetail = [state[@"startDetail"] isKindOfClass:NSString.class] ? state[@"startDetail"] : @"";
         NSString *wakeVer = nil;
-        if (BDSWakeModuleLoaded(state, &wakeVer)) {
-            cell.detailTextLabel.text = wakeVer.length
-                ? [NSString stringWithFormat:@"已内置并加载（%@）", wakeVer]
-                : @"已内置并加载";
+        BOOL wakeReady = BDSWakeModuleLoaded(state, &wakeVer);
+        NSString *daemonText = daemonAlive ? @"系统后台在跑" : (startDetail.length ? startDetail : @"系统后台没接上");
+        NSString *wakeText = wakeReady
+            ? (wakeVer.length ? [NSString stringWithFormat:@"亮屏模块已加载（%@）", wakeVer] : @"亮屏模块已加载")
+            : @"亮屏模块未生效（请注销桌面）";
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@", daemonText, wakeText];
+        cell.detailTextLabel.numberOfLines = 2;
+        if (daemonAlive && wakeReady) {
             cell.detailTextLabel.textColor = UIColor.systemGreenColor;
+        } else if (!daemonAlive) {
+            cell.detailTextLabel.textColor = UIColor.systemRedColor;
         } else {
-            cell.detailTextLabel.text = @"未检测到加载，注销重启桌面后生效";
             cell.detailTextLabel.textColor = UIColor.systemOrangeColor;
         }
         return cell;
@@ -2379,15 +2449,13 @@ static BOOL BDSWakeModuleLoaded(NSDictionary *state, NSString **versionOut) {
     UILabel *record = [[UILabel alloc] init];
     record.translatesAutoresizingMaskIntoConstraints = NO;
     record.numberOfLines = 0;
-    record.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightRegular];
-    record.textColor = UIColor.labelColor;
-    record.text = [self recordText];
+    record.attributedText = [self recordAttributedText];
     [cell.contentView addSubview:record];
     [NSLayoutConstraint activateConstraints:@[
         [record.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
         [record.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
-        [record.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:12],
-        [record.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-12],
+        [record.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:11],
+        [record.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-11],
     ]];
     return cell;
 }
