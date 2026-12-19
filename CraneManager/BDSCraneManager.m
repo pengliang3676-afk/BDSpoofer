@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.20.06：修正内置亮屏模块打包路径为 /var/jb/Library/MobileSubstrate/DynamicLibraries/，避免顶掉 ElleKit 软链接。
 //  12.20.05：合并亮屏打开模块进管理器安装包，定时启动显示亮屏就绪状态，应用版本移到底部，定时范围改为 8 格直接覆盖输入。
 //  12.20.04：版本号跟着插件。定时启动与最近 5 次历史保持不变。
 //  12.20.03：版本号跟着插件。定时启动与最近 5 次历史保持不变。
@@ -829,7 +830,7 @@ static void BDSStartLaunchTicker(void);
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.20.05";
+    self.title = @"卍解 12.20.06";
     BDSStartLaunchTicker();
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
