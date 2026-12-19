@@ -3235,8 +3235,10 @@ static void BDSASTickOnce(uint64_t gen) {
     if (!sensReason && !matchedVideoVC && scan.hasWithdrawWord) sensReason = @"立即提现";
     if (!sensReason && !matchedVideoVC && BDSASHasWithdrawWebView(content, content, 0)) sensReason = @"提现网页";
     if (sensReason) {
-        // 一旦进入登录/验证码/提现等敏感页，本次冷启不再自动跳转「视频」
-        g_bdsASStartupEnteredVideo = YES;
+        // 在登录/验证码/提现等敏感页静默暂停；不永久锁死后续回到百度首页时自动进「视频」
+        g_bdsASStartupEnteredVideo = NO;
+        g_bdsASStartupVideoTries = 0;
+        g_bdsASAutoEnterVideoDue = 0;
         if (!g_bdsASSensitiveNoted) {
             g_bdsASSensitiveNoted = YES;
             BDSASLog([NSString stringWithFormat:@"保护暂停：敏感页 [%@]", sensReason]);
@@ -3257,11 +3259,12 @@ static void BDSASTickOnce(uint64_t gen) {
     BOOL onOtherTab = !onNovel && !onVideo && BDSASIsUserOnOtherTab(vcs);
     BOOL onHomeRoot = !onNovel && !onVideo && !hasSecondary && !onOtherTab;
     if (onVideo || onOtherTab || hasSecondary) {
-        // 用户已在视频页、或已主动点进「我的/任务/二级页」，立刻停止本次冷启自动进视频
-        if (g_bdsASStartupVideoTries > 0 && onVideo && !g_bdsASStartupEnteredVideo) {
+        // 已在视频页或「我的/任务/二级页」时停止当前倒计时；之后若切回「百度」首页仍允许自动进「视频」
+        if (g_bdsASStartupVideoTries > 0 && onVideo) {
             BDSASLog(@"启动完成：已复查确认进入「视频」页");
         }
-        g_bdsASStartupEnteredVideo = YES;
+        g_bdsASStartupEnteredVideo = NO;
+        g_bdsASStartupVideoTries = 0;
         g_bdsASAutoEnterVideoDue = 0;
     }
 
@@ -3375,7 +3378,9 @@ static void BDSASTickOnce(uint64_t gen) {
 
     // 刷视频模式下若用户手动点进小说页，静默等待，不误触发视频上滑与返回
     if (onNovel) {
-        g_bdsASStartupEnteredVideo = YES;
+        g_bdsASStartupEnteredVideo = NO;
+        g_bdsASStartupVideoTries = 0;
+        g_bdsASAutoEnterVideoDue = 0;
         BDSASScheduleTick(gen);
         return;
     }

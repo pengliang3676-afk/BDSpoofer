@@ -1077,7 +1077,7 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
     if (section == 2) return 2; // 定时返回开关 / 间隔
     if (section == 3) return 4; // 关闭弹窗总开关 / 跳过视频流广告 / 广告停留 / 左侧悬浮球
     if (section == 4) return 5; // 始页 / 首页 / 已登录进视频 / 视频页 / 小说页
-    return 3;                   // 试滑试翻试返回 / 实时状态 / 最近日志+清空
+    return 2;                   // 实时状态 / 最近日志+清空
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -1086,7 +1086,7 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
     if (section == 2) return @"三、定时返回（仅二级视频页）";
     if (section == 3) return @"四、关闭弹窗与悬浮球";
     if (section == 4) return @"五、无缝启动与分页面弹窗";
-    return @"六、当场验收与运行日志";
+    return @"六、运行状态与日志";
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
@@ -1186,6 +1186,8 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
         UILabel *lbl = [[UILabel alloc] init];
         lbl.text = [NSString stringWithFormat:@"第几天起停滑（当前第%ld天）", (long)(self.runDay > 0 ? self.runDay : 1)];
         lbl.font = [UIFont systemFontOfSize:15];
+        lbl.adjustsFontSizeToFitWidth = YES;
+        lbl.minimumScaleFactor = 0.78;
         UITextField *fDay = [self bdsSecField:self.stopDay tag:9];
         UILabel *unit = [[UILabel alloc] init];
         unit.text = @"天(0不限)";
@@ -1197,6 +1199,7 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
         }
         [NSLayoutConstraint activateConstraints:@[
             [lbl.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
+            [lbl.trailingAnchor constraintLessThanOrEqualToAnchor:fDay.leadingAnchor constant:-6],
             [lbl.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
             [unit.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
             [unit.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
@@ -1229,64 +1232,8 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
         if (indexPath.row == 3) return [self bdsSwitchCellWithTitle:@"视频页弹窗（签到红卡×/连续奖励）" on:self.popupVideoOn tag:21];
         return [self bdsSwitchCellWithTitle:@"小说页弹窗（充值/买断/已解锁）" on:self.popupNovelOn tag:22];
     }
-    // Section 5：验收与日志
+    // Section 5：运行状态与日志（已删去三个测试按钮，保留状态摘要与最近日志）
     if (indexPath.row == 0) {
-        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        UIButton *b1 = [UIButton buttonWithType:UIButtonTypeSystem];
-        b1.translatesAutoresizingMaskIntoConstraints = NO;
-        b1.backgroundColor = [UIColor colorWithRed:0.08 green:0.46 blue:0.90 alpha:1];
-        b1.layer.cornerRadius = 9;
-        b1.titleLabel.font = [UIFont boldSystemFontOfSize:13];
-        b1.titleLabel.adjustsFontSizeToFitWidth = YES;
-        b1.titleLabel.minimumScaleFactor = 0.78;
-        [b1 setTitle:@"立即试滑 1 次" forState:UIControlStateNormal];
-        [b1 setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-        [b1 addTarget:self action:@selector(testSwipeTapped) forControlEvents:UIControlEventTouchUpInside];
-
-        UIButton *bNovel = [UIButton buttonWithType:UIButtonTypeSystem];
-        bNovel.translatesAutoresizingMaskIntoConstraints = NO;
-        bNovel.backgroundColor = [UIColor colorWithRed:0.46 green:0.24 blue:0.86 alpha:1];
-        bNovel.layer.cornerRadius = 9;
-        bNovel.titleLabel.font = [UIFont boldSystemFontOfSize:13];
-        bNovel.titleLabel.adjustsFontSizeToFitWidth = YES;
-        bNovel.titleLabel.minimumScaleFactor = 0.78;
-        [bNovel setTitle:@"立即试翻 1 页" forState:UIControlStateNormal];
-        [bNovel setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-        [bNovel addTarget:self action:@selector(testNovelTapped) forControlEvents:UIControlEventTouchUpInside];
-
-        UIButton *b2 = [UIButton buttonWithType:UIButtonTypeSystem];
-        b2.translatesAutoresizingMaskIntoConstraints = NO;
-        b2.backgroundColor = [UIColor colorWithRed:0.90 green:0.46 blue:0.06 alpha:1];
-        b2.layer.cornerRadius = 9;
-        b2.titleLabel.font = [UIFont boldSystemFontOfSize:13];
-        b2.titleLabel.adjustsFontSizeToFitWidth = YES;
-        b2.titleLabel.minimumScaleFactor = 0.78;
-        [b2 setTitle:@"立即试返回 1 次" forState:UIControlStateNormal];
-        [b2 setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-        [b2 addTarget:self action:@selector(testBackTapped) forControlEvents:UIControlEventTouchUpInside];
-
-        [cell.contentView addSubview:b1];
-        [cell.contentView addSubview:bNovel];
-        [cell.contentView addSubview:b2];
-        [NSLayoutConstraint activateConstraints:@[
-            [b1.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:12],
-            [b1.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:10],
-            [b1.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-10],
-            [b1.heightAnchor constraintEqualToConstant:38],
-            [bNovel.leadingAnchor constraintEqualToAnchor:b1.trailingAnchor constant:8],
-            [bNovel.topAnchor constraintEqualToAnchor:b1.topAnchor],
-            [bNovel.bottomAnchor constraintEqualToAnchor:b1.bottomAnchor],
-            [bNovel.widthAnchor constraintEqualToAnchor:b1.widthAnchor],
-            [b2.leadingAnchor constraintEqualToAnchor:bNovel.trailingAnchor constant:8],
-            [b2.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-12],
-            [b2.topAnchor constraintEqualToAnchor:b1.topAnchor],
-            [b2.bottomAnchor constraintEqualToAnchor:b1.bottomAnchor],
-            [b2.widthAnchor constraintEqualToAnchor:b1.widthAnchor],
-        ]];
-        return cell;
-    }
-    if (indexPath.row == 1) {
         UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         cell.textLabel.numberOfLines = 0;
@@ -1308,7 +1255,7 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.section == 5 && indexPath.row == 2) {
+    if (indexPath.section == 5 && indexPath.row == 1) {
         UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"运行日志"
                                                                        message:nil
                                                                 preferredStyle:UIAlertControllerStyleActionSheet];

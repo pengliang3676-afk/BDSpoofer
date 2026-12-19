@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.20.04：版本号跟着插件。定时启动与最近 5 次历史保持不变。
 //  12.20.03：版本号跟着插件。定时启动与最近 5 次历史保持不变。
 //  12.20.02：定时启动共用状态锁，显示最近 5 次成功记录。
 //  12.20.01：编号改到 12 月 20 日。功能和 12.17.31 一样。
@@ -824,7 +825,7 @@ static void BDSStartLaunchTicker(void);
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.20.03";
+    self.title = @"卍解 12.20.04";
     BDSStartLaunchTicker();
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
