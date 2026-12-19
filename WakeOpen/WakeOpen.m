@@ -5,6 +5,7 @@
 #import <objc/runtime.h>
 
 // 只注入 SpringBoard。亮屏后等 2 秒再解锁，确认解开后再等 2 秒才打开一次极速。
+// 12.17.29：自动亮屏的来源从 0 改成 2。其余时序不变。
 // 12.17.28：加载时挂住 turnOnScreenFullyWithBacklightSource:，亮屏来源写进系统版本那一行。原方法照常调用。
 // 12.17.27：亮屏后 0.5 秒调用 setInScreenOffMode:NO。等 2 秒再解锁，确认解开后再等 2 秒才打开。
 // 12.17.26：亮屏 2 秒后、解锁前，只读列出锁屏界面里带 screenOff / screenOn 的方法。系统版本那一行改写成方法列表。不改亮屏、解锁、打开。
@@ -105,7 +106,7 @@ static void BDSWakeOpen(void) {
     id lockMgr = (lockCls && [lockCls respondsToSelector:@selector(sharedInstance)]) ? [lockCls performSelector:@selector(sharedInstance)] : nil;
     SEL turnOn = NSSelectorFromString(@"turnOnScreenFullyWithBacklightSource:");
     if (backlight && [backlight respondsToSelector:turnOn]) {
-        ((void (*)(id, SEL, long long))objc_msgSend)(backlight, turnOn, 0);
+        ((void (*)(id, SEL, long long))objc_msgSend)(backlight, turnOn, 2);
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         SEL getter = NSSelectorFromString(@"coverSheetViewController");
