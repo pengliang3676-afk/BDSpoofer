@@ -2,12 +2,17 @@
 #import <Foundation/Foundation.h>
 #import <errno.h>
 #import <fcntl.h>
+#import <stdlib.h>
 #import <sys/file.h>
 #import <sys/stat.h>
 #import <unistd.h>
 
 #ifndef BDSLaunchStatePath
 static NSString * const BDSLaunchStatePath = @"/var/mobile/Library/Preferences/com.codex.bdspoofer.launch.state.plist";
+#endif
+
+#ifndef BDSLaunchConfigFilePath
+static NSString * const BDSLaunchConfigFilePath = @"/var/mobile/Library/Preferences/com.codex.bdspoofer.launch.plist";
 #endif
 
 // 旧版本最多存 30 条。首次读取就按新上限显示，下次写入时同步裁剪。
@@ -72,6 +77,32 @@ static inline NSString *BDSLaunchClockText(NSDate *date) {
             (long)parts.year, (long)parts.month, (long)parts.day, (long)parts.hour, (long)parts.minute];
 }
 
+static inline void BDSClearClosePlan(NSMutableDictionary *state) {
+    [state removeObjectsForKeys:@[@"closePlannedAt", @"closeDurationMinutes", @"closeToken", @"closeTried", @"closePosted"]];
+}
+
+// 仅在定时启动成功打开极速后，按当前「运行时长」配置随机安排一次自动关闭与锁屏。
+static inline void BDSArmCloseIfNeeded(NSMutableDictionary *state, NSString *launchToken, NSDate *openedAt) {
+    NSDictionary *cfg = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchConfigFilePath];
+    if (![cfg isKindOfClass:NSDictionary.class] || ![cfg[@"closeEnabled"] boolValue]) {
+        BDSClearClosePlan(state);
+        return;
+    }
+    NSInteger minM = [cfg[@"closeMinMinutes"] respondsToSelector:@selector(integerValue)] ? [cfg[@"closeMinMinutes"] integerValue] : 120;
+    NSInteger maxM = [cfg[@"closeMaxMinutes"] respondsToSelector:@selector(integerValue)] ? [cfg[@"closeMaxMinutes"] integerValue] : 180;
+    if (minM < 1) minM = 1;
+    if (minM > 1440) minM = 1440;
+    if (maxM < minM) maxM = minM;
+    if (maxM > 1440) maxM = 1440;
+    NSInteger span = maxM - minM + 1;
+    NSInteger mins = minM + (NSInteger)arc4random_uniform((uint32_t)span);
+    NSDate *closeAt = [openedAt dateByAddingTimeInterval:(NSTimeInterval)mins * 60.0];
+    state[@"closePlannedAt"] = closeAt;
+    state[@"closeDurationMinutes"] = @(mins);
+    state[@"closeToken"] = [NSString stringWithFormat:@"%@|%lld", launchToken ?: @"", (long long)[closeAt timeIntervalSince1970]];
+    [state removeObjectsForKeys:@[@"closeTried", @"closePosted", @"lastCloseText"]];
+}
+
 // 仅在启动返回成功时、在 BDSUpdateLaunchState 锁内调用。计划时间用于去重，显示实际时间。
 static inline void BDSAppendLaunch(NSMutableDictionary *state, NSString *token, NSDate *when) {
     if (![token isKindOfClass:NSString.class] || !token.length || [token isEqual:state[@"lastWindow"]]) return;
@@ -82,6 +113,19 @@ static inline void BDSAppendLaunch(NSMutableDictionary *state, NSString *token, 
     state[@"lastWindow"] = token;
     state[@"lastLaunch"] = when;
     state[@"lastError"] = @"";
+    BDSArmCloseIfNeeded(state, token, when);
+}
+
+static inline void BDSAppendClose(NSMutableDictionary *state, NSString *token, NSDate *when) {
+    if (![token isKindOfClass:NSString.class] || !token.length || [token isEqual:state[@"lastCloseWindow"]]) return;
+    NSMutableArray *log = [state[@"launches"] isKindOfClass:NSArray.class]
+        ? [state[@"launches"] mutableCopy] : [NSMutableArray array];
+    [log insertObject:[BDSLaunchClockText(when) stringByAppendingString:@" 关了"] atIndex:0];
+    state[@"launches"] = log;
+    state[@"lastCloseWindow"] = token;
+    state[@"lastClose"] = when;
+    state[@"lastCloseText"] = @"关了";
+    BDSClearClosePlan(state);
 }
 
 static inline BOOL BDSWriteWakeState(NSDate *posted, NSDictionary *patch, NSDate *openedAt) {
@@ -90,5 +134,13 @@ static inline BOOL BDSWriteWakeState(NSDate *posted, NSDictionary *patch, NSDate
         if (!posted || ![posted isEqual:state[@"wakePosted"]]) return;
         [state addEntriesFromDictionary:patch];
         if (openedAt) BDSAppendLaunch(state, state[@"wakeTried"], openedAt);
+    });
+}
+
+static inline BOOL BDSWriteCloseState(NSDate *posted, NSDictionary *patch, NSDate *closedAt) {
+    return BDSUpdateLaunchState(^(NSMutableDictionary *state) {
+        if (!posted || ![posted isEqual:state[@"closePosted"]]) return;
+        [state addEntriesFromDictionary:patch];
+        if (closedAt) BDSAppendClose(state, state[@"closeTried"], closedAt);
     });
 }

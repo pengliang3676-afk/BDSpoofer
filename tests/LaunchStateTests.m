@@ -1,8 +1,11 @@
 #import <Foundation/Foundation.h>
 #include <assert.h>
+#include <math.h>
 
 static NSString *testPath;
+static NSString *testConfigPath;
 #define BDSLaunchStatePath testPath
+#define BDSLaunchConfigFilePath testConfigPath
 #import "../Shared/BDSLaunchState.h"
 
 static NSDictionary *readState(void) {
@@ -25,6 +28,7 @@ int main(int argc, char **argv) {
         NSFileManager *fm = NSFileManager.defaultManager;
         assert([fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil]);
         testPath = [dir stringByAppendingPathComponent:@"state.plist"];
+        testConfigPath = [dir stringByAppendingPathComponent:@"config.plist"];
         NSArray *old = @[@"a", @"b", @"c", @"d", @"e", @"f"];
         assert([@{@"launches": old} writeToFile:testPath atomically:YES]);
         assert(BDSRecentLaunches(readState()).count == 5);
@@ -69,8 +73,37 @@ int main(int argc, char **argv) {
         }));
         expected = @[BDSLaunchClockText(next), BDSLaunchClockText(opened), @"a", @"b", @"c"];
         assert([readState()[@"launches"] isEqual:expected]);
+
+        // 自动关闭与锁屏倒计时测试：仅在 closeEnabled 开启时从定时启动时刻开始随机计时，关了后清倒计时并记「关了」。
+        assert([@{@"closeEnabled": @YES, @"closeMinMinutes": @120, @"closeMaxMinutes": @180} writeToFile:testConfigPath atomically:YES]);
+        NSDate *opened3 = [next dateByAddingTimeInterval:120];
+        assert(BDSUpdateLaunchState(^(NSMutableDictionary *latest) {
+            BDSAppendLaunch(latest, @"plan-3", opened3);
+        }));
+        NSDictionary *armedState = readState();
+        NSDate *closeAt = armedState[@"closePlannedAt"];
+        NSInteger closeMins = [armedState[@"closeDurationMinutes"] integerValue];
+        NSString *closeTok = armedState[@"closeToken"];
+        assert([closeAt isKindOfClass:NSDate.class]);
+        assert(closeMins >= 120 && closeMins <= 180);
+        assert(closeTok.length > 0);
+        assert((NSInteger)llround([closeAt timeIntervalSinceDate:opened3]) == closeMins * 60);
+
+        NSDate *closePosted = [closeAt dateByAddingTimeInterval:2];
+        NSDate *stalePosted = [closeAt dateByAddingTimeInterval:1];
+        NSDate *closedAt = [closePosted dateByAddingTimeInterval:2];
+        assert(BDSWriteLaunchState(@{@"closeTried": closeTok, @"closePosted": closePosted}));
+        assert(BDSWriteCloseState(stalePosted, @{@"lastCloseText": @"错"}, closedAt));
+        assert(readState()[@"closePlannedAt"] != nil);
+        assert(BDSWriteCloseState(closePosted, @{@"lastCloseText": @"关了"}, closedAt));
+        NSDictionary *closedState = readState();
+        assert(closedState[@"closePlannedAt"] == nil);
+        assert([closedState[@"lastCloseWindow"] isEqualToString:closeTok]);
+        assert([closedState[@"launches"][0] isEqualToString:[BDSLaunchClockText(closedAt) stringByAppendingString:@" 关了"]]);
+        assert([closedState[@"launches"] count] == 5);
+
         assert([fm removeItemAtPath:dir error:nil]);
-        puts("PASS launch history: latest 5, success only, deduplication, stale callbacks, concurrent writers");
+        puts("PASS launch history: latest 5, success only, deduplication, stale callbacks, concurrent writers, auto-close");
     }
     return 0;
 }

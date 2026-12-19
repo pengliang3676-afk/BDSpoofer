@@ -13,6 +13,7 @@
 #import <notify.h>
 #import "../Shared/BDSLaunchState.h"
 
+// 12.20.08：新增运行后定时关闭调度，到期发送 com.bds.wakeclose 交由 WakeOpen 关闭极速并锁屏。
 // 12.20.07：版本号跟着管理器。定时状态共用锁逻辑不变。
 // 12.20.06：版本号跟着管理器。定时状态共用锁逻辑不变。
 // 12.20.05：版本号跟着管理器。定时状态共用锁逻辑不变。
@@ -144,6 +145,15 @@ static BOOL BDSPostWake(NSString **errorOut) {
     return YES;
 }
 
+static BOOL BDSPostClose(NSString **errorOut) {
+    uint32_t rc = notify_post("com.bds.wakeclose");
+    if (rc != 0) {
+        if (errorOut) *errorOut = [NSString stringWithFormat:@"关闭通知没发出，码 %u", rc];
+        return NO;
+    }
+    return YES;
+}
+
 static NSCalendar *BDSCalendar(void) {
     NSCalendar *calendar = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
     calendar.timeZone = NSTimeZone.systemTimeZone;
@@ -256,6 +266,41 @@ int main(int argc, char *argv[]) {
                         }
                         if (claim >= 0) close(claim);
                     }
+                }
+            }
+            if (config) {
+                BOOL closeOn = [config[@"closeEnabled"] boolValue];
+                NSDictionary *curState = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath];
+                NSDate *closeAt = [curState[@"closePlannedAt"] isKindOfClass:NSDate.class] ? curState[@"closePlannedAt"] : nil;
+                if (!closeOn && closeAt) {
+                    BDSUpdateLaunchState(^(NSMutableDictionary *s) {
+                        BDSClearClosePlan(s);
+                    });
+                } else if (closeOn && closeAt && [NSDate.date compare:closeAt] != NSOrderedAscending) {
+                    int claim = open("/var/mobile/Library/Preferences/com.codex.bdspoofer.launch.claim", O_CREAT | O_RDWR, 0666);
+                    if (claim >= 0) flock(claim, LOCK_EX);
+                    NSDictionary *latest = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath];
+                    NSDate *latestCloseAt = [latest[@"closePlannedAt"] isKindOfClass:NSDate.class] ? latest[@"closePlannedAt"] : nil;
+                    NSString *closeToken = [latest[@"closeToken"] isKindOfClass:NSString.class] ? latest[@"closeToken"] : @"";
+                    if (latestCloseAt && closeToken.length &&
+                        [NSDate.date compare:latestCloseAt] != NSOrderedAscending &&
+                        ![latest[@"closeTried"] isEqualToString:closeToken] &&
+                        ![latest[@"lastCloseWindow"] isEqualToString:closeToken]) {
+                        NSDate *posted = NSDate.date;
+                        BOOL saved = BDSWriteLaunchState(@{
+                            @"closeTried": closeToken,
+                            @"closePosted": posted,
+                            @"lastCloseText": @"正在关闭",
+                        });
+                        NSString *error = nil;
+                        if (saved && !BDSPostClose(&error)) {
+                            BDSWriteCloseState(posted, @{
+                                @"closeTried": @"",
+                                @"lastError": error.length ? error : @"关闭通知没发出",
+                            }, nil);
+                        }
+                    }
+                    if (claim >= 0) close(claim);
                 }
             }
             sleep(5);

@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.20.08：定时启动二级页改自动保存、左上「返回」右上大号「关闭」（彻底退出管理器，后台照常运行）；新增运行后随机时长自动关闭极速并锁屏、重抽按钮与一屏5条开/关记录。
 //  12.20.07：首页定时行精简为2行且随机时刻红字醒目；收紧首页和二级页留白；二级页去掉说明和解锁诊断行，已启动记录后备注「开了」且本次启动红字显示。
 //  12.20.06：修正内置亮屏模块打包路径为 /var/jb/Library/MobileSubstrate/DynamicLibraries/，避免顶掉 ElleKit 软链接。
 //  12.20.05：合并亮屏打开模块进管理器安装包，定时启动显示亮屏就绪状态，应用版本移到底部，定时范围改为 8 格直接覆盖输入。
@@ -88,6 +89,7 @@
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
 #import <limits.h>
+#import <objc/message.h>
 #import <stdio.h>
 #import <signal.h>
 #import <spawn.h>
@@ -126,6 +128,7 @@ typedef NS_ENUM(NSInteger, BDSCraneContainerPathType) {
 
 @interface BDSClockSlotsView : UIView <UIKeyInput>
 @property(nonatomic, copy) void (^onChanged)(void);
+@property(nonatomic, copy) void (^onFinishEditing)(void);
 - (void)setStartHour:(NSInteger)sh startMinute:(NSInteger)sm endHour:(NSInteger)eh endMinute:(NSInteger)em;
 - (NSString *)formattedRangeString;
 - (BOOL)isRangeValidWithMessage:(NSString **)messageOut;
@@ -133,8 +136,13 @@ typedef NS_ENUM(NSInteger, BDSCraneContainerPathType) {
 
 @interface BDSLaunchSchedulePage : UITableViewController
 @property(nonatomic, strong) UISwitch *enabledSwitch;
+@property(nonatomic, strong) UISwitch *closeEnabledSwitch;
+@property(nonatomic, strong) UILabel *statusLabel;
 @property(nonatomic, strong) BDSClockSlotsView *clockSlots;
+@property(nonatomic, strong) UITextField *minDurationField;
+@property(nonatomic, strong) UITextField *maxDurationField;
 @property(nonatomic, strong) NSTimer *recordTimer;
+@property(nonatomic, strong) NSTimer *autoSaveTimer;
 @end
 
 @interface LSApplicationProxy : NSObject
@@ -831,7 +839,7 @@ static void BDSStartLaunchTicker(void);
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.20.07";
+    self.title = @"卍解 12.20.08";
     if (@available(iOS 15.0, *)) {
         self.tableView.sectionHeaderTopPadding = 0;
     }
@@ -1102,6 +1110,9 @@ static NSDictionary *BDSLaunchConfig(void) {
         @"startMinute": @0,
         @"endHour": @12,
         @"endMinute": @0,
+        @"closeEnabled": @NO,
+        @"closeMinMinutes": @120,
+        @"closeMaxMinutes": @180,
     } mutableCopy];
     if ([saved isKindOfClass:NSDictionary.class]) [config addEntriesFromDictionary:saved];
     return config;
@@ -2071,7 +2082,7 @@ static BOOL BDSWakeModuleLoaded(NSDictionary *state, NSString **versionOut) {
         btn.layer.borderWidth = 1.5;
         [btn addTarget:self action:@selector(slotTapped:) forControlEvents:UIControlEventTouchUpInside];
         [btn.widthAnchor constraintEqualToConstant:30].active = YES;
-        [btn.heightAnchor constraintEqualToConstant:40].active = YES;
+        [btn.heightAnchor constraintEqualToConstant:36].active = YES;
         [buttons addObject:btn];
         [items addObject:btn];
         [gaps addObject:(i == 4 ? @4 : @3)];
@@ -2092,21 +2103,21 @@ static BOOL BDSWakeModuleLoaded(NSDictionary *state, NSString **versionOut) {
         prev = view;
     }
     [prev.trailingAnchor constraintEqualToAnchor:row.trailingAnchor].active = YES;
-    [row.heightAnchor constraintEqualToConstant:40].active = YES;
+    [row.heightAnchor constraintEqualToConstant:36].active = YES;
 
     _statusLabel = [[UILabel alloc] init];
     _statusLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    _statusLabel.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightRegular];
+    _statusLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.5 weight:UIFontWeightRegular];
     _statusLabel.textAlignment = NSTextAlignmentCenter;
     [self addSubview:_statusLabel];
 
     [NSLayoutConstraint activateConstraints:@[
-        [row.topAnchor constraintEqualToAnchor:self.topAnchor constant:12],
+        [row.topAnchor constraintEqualToAnchor:self.topAnchor constant:9],
         [row.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
-        [_statusLabel.topAnchor constraintEqualToAnchor:row.bottomAnchor constant:8],
+        [_statusLabel.topAnchor constraintEqualToAnchor:row.bottomAnchor constant:5],
         [_statusLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:12],
         [_statusLabel.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-12],
-        [_statusLabel.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-10],
+        [_statusLabel.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-7],
     ]];
 
     UIToolbar *bar = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, 320, 44)];
@@ -2150,6 +2161,7 @@ static BOOL BDSWakeModuleLoaded(NSDictionary *state, NSString **versionOut) {
 
 - (void)finishEditing {
     [self resignFirstResponder];
+    if (self.onFinishEditing) self.onFinishEditing();
 }
 
 - (BOOL)hasText {
@@ -2250,6 +2262,31 @@ static BOOL BDSWakeModuleLoaded(NSDictionary *state, NSString **versionOut) {
 
 @implementation BDSLaunchSchedulePage
 
+- (UITextField *)makeDurationFieldWithValue:(NSInteger)value {
+    UITextField *tf = [[UITextField alloc] initWithFrame:CGRectZero];
+    tf.translatesAutoresizingMaskIntoConstraints = NO;
+    tf.text = [NSString stringWithFormat:@"%ld", (long)value];
+    tf.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightSemibold];
+    tf.textColor = UIColor.labelColor;
+    tf.textAlignment = NSTextAlignmentCenter;
+    tf.keyboardType = UIKeyboardTypeNumberPad;
+    tf.backgroundColor = UIColor.tertiarySystemFillColor;
+    tf.layer.cornerRadius = 8;
+    tf.layer.borderWidth = 1.5;
+    tf.layer.borderColor = UIColor.separatorColor.CGColor;
+    UIToolbar *bar = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, 320, 44)];
+    UIBarButtonItem *flex = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
+    UIBarButtonItem *done = [[UIBarButtonItem alloc] initWithTitle:@"完成" style:UIBarButtonItemStyleDone target:self action:@selector(finishDurationEditing)];
+    bar.items = @[flex, done];
+    [bar sizeToFit];
+    tf.inputAccessoryView = bar;
+    [tf addTarget:self action:@selector(scheduleAutoSave) forControlEvents:UIControlEventEditingChanged];
+    [tf addTarget:self action:@selector(durationEditingEnded) forControlEvents:UIControlEventEditingDidEnd];
+    [tf.widthAnchor constraintEqualToConstant:58].active = YES;
+    [tf.heightAnchor constraintEqualToConstant:30].active = YES;
+    return tf;
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"定时启动";
@@ -2258,11 +2295,50 @@ static BOOL BDSWakeModuleLoaded(NSDictionary *state, NSString **versionOut) {
     }
     self.tableView.tableHeaderView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 1, 6)];
     self.tableView.rowHeight = UITableViewAutomaticDimension;
-    self.tableView.estimatedRowHeight = 56;
+    self.tableView.estimatedRowHeight = 46;
     self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+
+    self.navigationItem.hidesBackButton = YES;
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"返回" style:UIBarButtonItemStylePlain target:self action:@selector(goBackTapped)];
+
+    // 右上角大号「关闭」（51x31pt 与下方开关同尺寸、同右轨对齐）
+    UIView *closeWrap = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 67, 36)];
+    closeWrap.translatesAutoresizingMaskIntoConstraints = NO;
+    [closeWrap.widthAnchor constraintEqualToConstant:67].active = YES;
+    [closeWrap.heightAnchor constraintEqualToConstant:36].active = YES;
+    UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    closeBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [closeBtn setTitle:@"关闭" forState:UIControlStateNormal];
+    closeBtn.titleLabel.font = [UIFont systemFontOfSize:22 weight:UIFontWeightSemibold];
+    closeBtn.contentHorizontalAlignment = UIControlContentHorizontalAlignmentCenter;
+    [closeBtn addTarget:self action:@selector(closeManagerApp) forControlEvents:UIControlEventTouchUpInside];
+    [closeWrap addSubview:closeBtn];
+    [NSLayoutConstraint activateConstraints:@[
+        [closeBtn.leadingAnchor constraintEqualToAnchor:closeWrap.leadingAnchor],
+        [closeBtn.centerYAnchor constraintEqualToAnchor:closeWrap.centerYAnchor],
+        [closeBtn.widthAnchor constraintEqualToConstant:51],
+        [closeBtn.heightAnchor constraintEqualToConstant:31],
+    ]];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithCustomView:closeWrap];
+
     NSDictionary *config = BDSLaunchConfig();
     self.enabledSwitch = [[UISwitch alloc] init];
+    self.enabledSwitch.translatesAutoresizingMaskIntoConstraints = NO;
     self.enabledSwitch.on = [config[@"enabled"] boolValue];
+    [self.enabledSwitch addTarget:self action:@selector(switchChanged) forControlEvents:UIControlEventValueChanged];
+
+    self.closeEnabledSwitch = [[UISwitch alloc] init];
+    self.closeEnabledSwitch.translatesAutoresizingMaskIntoConstraints = NO;
+    self.closeEnabledSwitch.on = [config[@"closeEnabled"] boolValue];
+    [self.closeEnabledSwitch addTarget:self action:@selector(switchChanged) forControlEvents:UIControlEventValueChanged];
+
+    NSInteger minM = [config[@"closeMinMinutes"] respondsToSelector:@selector(integerValue)] ? [config[@"closeMinMinutes"] integerValue] : 120;
+    NSInteger maxM = [config[@"closeMaxMinutes"] respondsToSelector:@selector(integerValue)] ? [config[@"closeMaxMinutes"] integerValue] : 180;
+    if (minM < 1) minM = 1;
+    if (maxM < minM) maxM = minM;
+    self.minDurationField = [self makeDurationFieldWithValue:minM];
+    self.maxDurationField = [self makeDurationFieldWithValue:maxM];
+
     self.clockSlots = [[BDSClockSlotsView alloc] initWithFrame:CGRectZero];
     [self.clockSlots setStartHour:[config[@"startHour"] integerValue]
                       startMinute:[config[@"startMinute"] integerValue]
@@ -2270,21 +2346,11 @@ static BOOL BDSWakeModuleLoaded(NSDictionary *state, NSString **versionOut) {
                         endMinute:[config[@"endMinute"] integerValue]];
     __weak BDSLaunchSchedulePage *weakSelf = self;
     self.clockSlots.onChanged = ^{
-        [weakSelf markScheduleDirty];
+        [weakSelf scheduleAutoSave];
     };
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"保存" style:UIBarButtonItemStyleDone target:self action:@selector(saveSchedule)];
-    [self.enabledSwitch addTarget:self action:@selector(markScheduleDirty) forControlEvents:UIControlEventValueChanged];
-}
-
-- (void)markScheduleDirty {
-    if (self.navigationItem.rightBarButtonItem.enabled) return;
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"保存" style:UIBarButtonItemStyleDone target:self action:@selector(saveSchedule)];
-}
-
-- (void)markScheduleSaved {
-    UIBarButtonItem *saved = [[UIBarButtonItem alloc] initWithTitle:@"已保存" style:UIBarButtonItemStylePlain target:nil action:nil];
-    saved.enabled = NO;
-    self.navigationItem.rightBarButtonItem = saved;
+    self.clockSlots.onFinishEditing = ^{
+        [weakSelf flushPendingAutoSave];
+    };
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -2295,101 +2361,235 @@ static BOOL BDSWakeModuleLoaded(NSDictionary *state, NSString **versionOut) {
 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
+    [self flushPendingAutoSave];
     [self.recordTimer invalidate];
     self.recordTimer = nil;
 }
 
-- (void)refreshRecord {
-    if (self.tableView.numberOfSections > 2) {
-        [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:1 inSection:0]] withRowAnimation:UITableViewRowAnimationNone];
-        [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:2] withRowAnimation:UITableViewRowAnimationNone];
+- (void)goBackTapped {
+    [self.view endEditing:YES];
+    [self flushPendingAutoSave];
+    [self.navigationController popViewControllerAnimated:YES];
+}
+
+- (void)closeManagerApp {
+    [self.view endEditing:YES];
+    [self flushPendingAutoSave];
+    UIApplication *app = UIApplication.sharedApplication;
+    SEL suspendSel = NSSelectorFromString(@"suspend");
+    if ([app respondsToSelector:suspendSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(app, suspendSel);
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        exit(0);
+    });
+}
+
+- (void)finishDurationEditing {
+    [self.view endEditing:YES];
+    [self normalizeDurationFields];
+    [self persistScheduleReroll:NO];
+}
+
+- (void)durationEditingEnded {
+    [self normalizeDurationFields];
+    [self persistScheduleReroll:NO];
+}
+
+- (void)normalizeDurationFields {
+    NSDictionary *saved = BDSLaunchConfig();
+    NSInteger savedMin = [saved[@"closeMinMinutes"] respondsToSelector:@selector(integerValue)] ? [saved[@"closeMinMinutes"] integerValue] : 120;
+    NSInteger savedMax = [saved[@"closeMaxMinutes"] respondsToSelector:@selector(integerValue)] ? [saved[@"closeMaxMinutes"] integerValue] : 180;
+    NSString *minStr = [self.minDurationField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString *maxStr = [self.maxDurationField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSInteger minM = minStr.length ? minStr.integerValue : savedMin;
+    NSInteger maxM = maxStr.length ? maxStr.integerValue : savedMax;
+    if (minM < 1) minM = 1;
+    if (minM > 1440) minM = 1440;
+    if (maxM < minM) maxM = minM;
+    if (maxM > 1440) maxM = 1440;
+    self.minDurationField.text = [NSString stringWithFormat:@"%ld", (long)minM];
+    self.maxDurationField.text = [NSString stringWithFormat:@"%ld", (long)maxM];
+}
+
+- (void)scheduleAutoSave {
+    [self.autoSaveTimer invalidate];
+    self.autoSaveTimer = [NSTimer scheduledTimerWithTimeInterval:0.8 target:self selector:@selector(autoSaveFired) userInfo:nil repeats:NO];
+}
+
+- (void)autoSaveFired {
+    self.autoSaveTimer = nil;
+    [self persistScheduleReroll:NO];
+}
+
+- (void)flushPendingAutoSave {
+    [self.autoSaveTimer invalidate];
+    self.autoSaveTimer = nil;
+    [self normalizeDurationFields];
+    [self persistScheduleReroll:NO];
+}
+
+- (void)switchChanged {
+    [self.autoSaveTimer invalidate];
+    self.autoSaveTimer = nil;
+    [self persistScheduleReroll:NO];
+}
+
+- (void)rerollTapped {
+    [self.view endEditing:YES];
+    [self.autoSaveTimer invalidate];
+    self.autoSaveTimer = nil;
+    [self normalizeDurationFields];
+    [self persistScheduleReroll:YES];
+}
+
+- (void)persistScheduleReroll:(BOOL)forceReroll {
+    NSDictionary *saved = BDSLaunchConfig();
+    NSString *savedRange = [saved[@"rangeText"] isKindOfClass:NSString.class] && [saved[@"rangeText"] length] ? saved[@"rangeText"] : @"09:00-12:00";
+    NSInteger start = [saved[@"startHour"] integerValue] * 60 + [saved[@"startMinute"] integerValue];
+    NSInteger end = [saved[@"endHour"] integerValue] * 60 + [saved[@"endMinute"] integerValue];
+    NSString *rangeText = savedRange;
+
+    NSString *slotText = [self.clockSlots formattedRangeString];
+    NSInteger slotStart = 0, slotEnd = 0;
+    if ([self.clockSlots isRangeValidWithMessage:nil] && BDSParseLaunchRange(slotText, &slotStart, &slotEnd) && slotEnd >= slotStart) {
+        rangeText = slotText;
+        start = slotStart;
+        end = slotEnd;
+    }
+
+    NSInteger minM = [saved[@"closeMinMinutes"] respondsToSelector:@selector(integerValue)] ? [saved[@"closeMinMinutes"] integerValue] : 120;
+    NSInteger maxM = [saved[@"closeMaxMinutes"] respondsToSelector:@selector(integerValue)] ? [saved[@"closeMaxMinutes"] integerValue] : 180;
+    NSString *minStr = [self.minDurationField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString *maxStr = [self.maxDurationField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (minStr.length && maxStr.length) {
+        NSInteger parsedMin = minStr.integerValue;
+        NSInteger parsedMax = maxStr.integerValue;
+        if (parsedMin >= 1 && parsedMin <= 1440 && parsedMax >= parsedMin && parsedMax <= 1440) {
+            minM = parsedMin;
+            maxM = parsedMax;
+        }
+    }
+
+    BOOL enabled = self.enabledSwitch.on;
+    BOOL closeEnabled = self.closeEnabledSwitch.on;
+    NSString *savedPlannedDay = [saved[@"plannedDay"] isKindOfClass:NSString.class] ? saved[@"plannedDay"] : @"";
+    NSString *savedPlannedText = [saved[@"plannedText"] isKindOfClass:NSString.class] ? saved[@"plannedText"] : @"";
+    NSInteger savedPlannedHour = [saved[@"plannedHour"] respondsToSelector:@selector(integerValue)] ? [saved[@"plannedHour"] integerValue] : -1;
+    NSInteger savedPlannedMinute = [saved[@"plannedMinute"] respondsToSelector:@selector(integerValue)] ? [saved[@"plannedMinute"] integerValue] : -1;
+
+    BOOL rangeChanged = ![rangeText isEqualToString:savedRange];
+    BOOL needsPlan = forceReroll || rangeChanged || !savedPlannedText.length;
+    if (!needsPlan && enabled && ![saved[@"enabled"] boolValue]) {
+        NSString *today = BDSLaunchDayKey(NSDate.date);
+        NSDateComponents *nowParts = [BDSLaunchCalendar() components:NSCalendarUnitHour|NSCalendarUnitMinute fromDate:NSDate.date];
+        NSInteger nowMin = nowParts.hour * 60 + nowParts.minute;
+        if (!savedPlannedDay.length || [savedPlannedDay compare:today] == NSOrderedAscending ||
+            ([savedPlannedDay isEqualToString:today] && savedPlannedHour >= 0 && savedPlannedMinute >= 0 &&
+             savedPlannedHour * 60 + savedPlannedMinute < nowMin)) {
+            needsPlan = YES;
+        }
+    }
+
+    NSString *plannedDay = savedPlannedDay;
+    NSInteger plannedHour = savedPlannedHour;
+    NSInteger plannedMinute = savedPlannedMinute;
+    NSString *plannedText = savedPlannedText;
+    if (needsPlan) {
+        NSDate *when = BDSPickLaunchDate(start, end, NSDate.date);
+        if (forceReroll && end > start && savedPlannedText.length) {
+            for (int attempt = 0; attempt < 8; attempt++) {
+                if (![BDSLaunchClockText(when) isEqualToString:savedPlannedText]) break;
+                when = BDSPickLaunchDate(start, end, NSDate.date);
+            }
+        }
+        NSDateComponents *parts = [BDSLaunchCalendar() components:NSCalendarUnitYear|NSCalendarUnitMonth|NSCalendarUnitDay|NSCalendarUnitHour|NSCalendarUnitMinute fromDate:when];
+        plannedDay = BDSLaunchDayKey(when);
+        plannedHour = parts.hour;
+        plannedMinute = parts.minute;
+        plannedText = BDSLaunchClockText(when);
+    }
+
+    NSMutableDictionary *config = [NSMutableDictionary dictionaryWithDictionary:@{
+        @"enabled": @(enabled),
+        @"rangeText": rangeText,
+        @"startHour": @(start / 60),
+        @"startMinute": @(start % 60),
+        @"endHour": @(end / 60),
+        @"endMinute": @(end % 60),
+        @"closeEnabled": @(closeEnabled),
+        @"closeMinMinutes": @(minM),
+        @"closeMaxMinutes": @(maxM),
+    }];
+    if (plannedDay.length && plannedHour >= 0 && plannedMinute >= 0 && plannedText.length) {
+        config[@"plannedDay"] = plannedDay;
+        config[@"plannedHour"] = @(plannedHour);
+        config[@"plannedMinute"] = @(plannedMinute);
+        config[@"plannedText"] = plannedText;
+    }
+    if ([config writeToFile:BDSLaunchConfigPath atomically:YES]) {
+        chmod(BDSLaunchConfigPath.fileSystemRepresentation, 0666);
+    }
+
+    if (needsPlan || !closeEnabled) {
+        BDSUpdateLaunchState(^(NSMutableDictionary *state) {
+            if (needsPlan) {
+                [state removeObjectsForKeys:@[@"lastWindow", @"lastError", @"wakeTried", @"wakePosted",
+                    @"wakeHeardText", @"wakeScreenText", @"wakeUnlockedText", @"wakeSystemText",
+                    @"wakeLockedBeforeText", @"wakeLockedAfterText", @"wakeOpenText"]];
+            }
+            if (!closeEnabled) {
+                BDSClearClosePlan(state);
+            }
+        });
+    }
+    [self refreshRecord];
+}
+
+- (void)updateStatusLabel {
+    if (!self.statusLabel) return;
+    NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath];
+    NSDate *daemonBeat = [state[@"daemonHeartbeat"] isKindOfClass:NSDate.class] ? state[@"daemonHeartbeat"] : nil;
+    BOOL daemonAlive = daemonBeat && [NSDate.date timeIntervalSinceDate:daemonBeat] < 30;
+    BOOL wakeReady = BDSWakeModuleLoaded(state, nil);
+    if (daemonAlive && wakeReady) {
+        self.statusLabel.text = @"后台在跑 · 亮屏已加载";
+        self.statusLabel.textColor = UIColor.systemGreenColor;
+    } else if (daemonAlive) {
+        self.statusLabel.text = @"后台在跑 · 亮屏未生效";
+        self.statusLabel.textColor = UIColor.systemOrangeColor;
+    } else {
+        self.statusLabel.text = @"后台未运行";
+        self.statusLabel.textColor = UIColor.systemRedColor;
     }
 }
 
-- (NSAttributedString *)recordAttributedText {
-    NSDictionary *config = BDSLaunchConfig();
-    NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath];
-    NSString *planned = [config[@"plannedText"] isKindOfClass:NSString.class] ? config[@"plannedText"] : @"";
-    NSDictionary *headAttr = @{
-        NSFontAttributeName: [UIFont systemFontOfSize:12 weight:UIFontWeightRegular],
-        NSForegroundColorAttributeName: UIColor.secondaryLabelColor,
-    };
-    NSDictionary *bodyAttr = @{
-        NSFontAttributeName: [UIFont monospacedDigitSystemFontOfSize:14.5 weight:UIFontWeightRegular],
-        NSForegroundColorAttributeName: UIColor.labelColor,
-    };
-    NSDictionary *redAttr = @{
-        NSFontAttributeName: [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightSemibold],
-        NSForegroundColorAttributeName: UIColor.systemRedColor,
-    };
-    NSDictionary *okAttr = @{
-        NSFontAttributeName: [UIFont systemFontOfSize:14 weight:UIFontWeightMedium],
-        NSForegroundColorAttributeName: UIColor.systemGreenColor,
-    };
-    NSDictionary *errAttr = @{
-        NSFontAttributeName: [UIFont systemFontOfSize:13 weight:UIFontWeightRegular],
-        NSForegroundColorAttributeName: UIColor.systemRedColor,
-    };
-
-    NSMutableAttributedString *out = [[NSMutableAttributedString alloc] initWithString:@"本次启动\n" attributes:headAttr];
-    if (planned.length) {
-        [out appendAttributedString:[[NSAttributedString alloc] initWithString:planned attributes:redAttr]];
-    } else {
-        [out appendAttributedString:[[NSAttributedString alloc] initWithString:@"保存后在这里显示本次随机到的时刻" attributes:headAttr]];
+- (void)refreshRecord {
+    [self updateStatusLabel];
+    if (self.tableView.numberOfSections > 3) {
+        [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:3] withRowAnimation:UITableViewRowAnimationNone];
     }
-
-    NSArray<NSString *> *log = BDSRecentLaunches(state);
-    [out appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n\n已启动记录（最近 5 条）" attributes:headAttr]];
-    if (!log.count) {
-        [out appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n还没有" attributes:headAttr]];
-    } else {
-        for (NSString *line in log) {
-            [out appendAttributedString:[[NSAttributedString alloc] initWithString:[@"\n" stringByAppendingString:line] attributes:bodyAttr]];
-            if (![line containsString:@"开了"]) {
-                [out appendAttributedString:[[NSAttributedString alloc] initWithString:@"  开了" attributes:okAttr]];
-            }
-        }
-    }
-
-    if (planned.length && [state[@"wakeTried"] isEqualToString:planned]) {
-        NSString *open = [state[@"wakeOpenText"] isKindOfClass:NSString.class] ? state[@"wakeOpenText"] : @"";
-        if ([open hasPrefix:@"没开"]) {
-            [out appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"\n\n本次打开失败：%@", open] attributes:errAttr]];
-        }
-    }
-    NSString *lastError = [state[@"lastError"] isKindOfClass:NSString.class] ? state[@"lastError"] : @"";
-    if (lastError.length) {
-        [out appendAttributedString:[[NSAttributedString alloc] initWithString:[@"\n\n" stringByAppendingString:lastError] attributes:errAttr]];
-    }
-    NSDate *daemonBeat = [state[@"daemonHeartbeat"] isKindOfClass:NSDate.class] ? state[@"daemonHeartbeat"] : nil;
-    BOOL daemonAlive = daemonBeat && [NSDate.date timeIntervalSinceDate:daemonBeat] < 30;
-    if (!daemonAlive) {
-        NSString *boot = [NSString stringWithContentsOfFile:@"/var/mobile/Library/Preferences/com.codex.bdspoofer.launch.boot.txt" encoding:NSUTF8StringEncoding error:nil];
-        if (boot.length) {
-            [out appendAttributedString:[[NSAttributedString alloc] initWithString:[@"\n\n" stringByAppendingString:boot] attributes:headAttr]];
-        }
-    }
-    return out;
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 3;
+    return 4;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section == 0) return 2;
+    if (section == 2) return 2;
     return 1;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    if (section == 1) return @"随机范围";
-    if (section == 2) return @"启动记录";
+    if (section == 1) return @"随机启动范围";
+    if (section == 2) return @"运行后定时关闭";
+    if (section == 3) return @"启动与关闭记录";
     return nil;
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
     if (section == 0) return 2.0;
-    return 24.0;
+    return 22.0;
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section {
@@ -2401,40 +2601,42 @@ static BOOL BDSWakeModuleLoaded(NSDictionary *state, NSString **versionOut) {
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (indexPath.section == 0 && indexPath.row == 0) {
-        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        cell.textLabel.text = @"到点启动";
-        cell.accessoryView = self.enabledSwitch;
-        return cell;
-    }
-    if (indexPath.section == 0 && indexPath.row == 1) {
-        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        cell.textLabel.text = @"后台与亮屏";
-        NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath];
-        NSDate *daemonBeat = [state[@"daemonHeartbeat"] isKindOfClass:NSDate.class] ? state[@"daemonHeartbeat"] : nil;
-        BOOL daemonAlive = daemonBeat && [NSDate.date timeIntervalSinceDate:daemonBeat] < 30;
-        NSString *startDetail = [state[@"startDetail"] isKindOfClass:NSString.class] ? state[@"startDetail"] : @"";
-        NSString *wakeVer = nil;
-        BOOL wakeReady = BDSWakeModuleLoaded(state, &wakeVer);
-        NSString *daemonText = daemonAlive ? @"系统后台在跑" : (startDetail.length ? startDetail : @"系统后台没接上");
-        NSString *wakeText = wakeReady
-            ? (wakeVer.length ? [NSString stringWithFormat:@"亮屏模块已加载（%@）", wakeVer] : @"亮屏模块已加载")
-            : @"亮屏模块未生效（请注销桌面）";
-        cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@", daemonText, wakeText];
-        cell.detailTextLabel.numberOfLines = 2;
-        if (daemonAlive && wakeReady) {
-            cell.detailTextLabel.textColor = UIColor.systemGreenColor;
-        } else if (!daemonAlive) {
-            cell.detailTextLabel.textColor = UIColor.systemRedColor;
-        } else {
-            cell.detailTextLabel.textColor = UIColor.systemOrangeColor;
-        }
-        return cell;
-    }
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
+
+    if (indexPath.section == 0) {
+        UILabel *statusLabel = [[UILabel alloc] init];
+        statusLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        statusLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+        statusLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        self.statusLabel = statusLabel;
+        [self updateStatusLabel];
+
+        UILabel *startLabel = [[UILabel alloc] init];
+        startLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        startLabel.text = @"到点启动";
+        startLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+        startLabel.textColor = UIColor.labelColor;
+        [startLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+        [statusLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+
+        [self.enabledSwitch removeFromSuperview];
+        [cell.contentView addSubview:statusLabel];
+        [cell.contentView addSubview:startLabel];
+        [cell.contentView addSubview:self.enabledSwitch];
+        [NSLayoutConstraint activateConstraints:@[
+            [statusLabel.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
+            [statusLabel.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+            [statusLabel.trailingAnchor constraintLessThanOrEqualToAnchor:startLabel.leadingAnchor constant:-8],
+            [self.enabledSwitch.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
+            [self.enabledSwitch.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+            [startLabel.trailingAnchor constraintEqualToAnchor:self.enabledSwitch.leadingAnchor constant:-8],
+            [startLabel.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+            [cell.contentView.heightAnchor constraintGreaterThanOrEqualToConstant:44],
+        ]];
+        return cell;
+    }
+
     if (indexPath.section == 1) {
         [self.clockSlots removeFromSuperview];
         [cell.contentView addSubview:self.clockSlots];
@@ -2446,59 +2648,207 @@ static BOOL BDSWakeModuleLoaded(NSDictionary *state, NSString **versionOut) {
         ]];
         return cell;
     }
-    UILabel *record = [[UILabel alloc] init];
-    record.translatesAutoresizingMaskIntoConstraints = NO;
-    record.numberOfLines = 0;
-    record.attributedText = [self recordAttributedText];
-    [cell.contentView addSubview:record];
+
+    if (indexPath.section == 2 && indexPath.row == 0) {
+        UILabel *titleLabel = [[UILabel alloc] init];
+        titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        titleLabel.text = @"到时关极速并锁屏";
+        titleLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightRegular];
+        titleLabel.textColor = UIColor.labelColor;
+        [self.closeEnabledSwitch removeFromSuperview];
+        [cell.contentView addSubview:titleLabel];
+        [cell.contentView addSubview:self.closeEnabledSwitch];
+        [NSLayoutConstraint activateConstraints:@[
+            [titleLabel.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
+            [titleLabel.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+            [self.closeEnabledSwitch.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
+            [self.closeEnabledSwitch.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+            [cell.contentView.heightAnchor constraintGreaterThanOrEqualToConstant:44],
+        ]];
+        return cell;
+    }
+
+    if (indexPath.section == 2 && indexPath.row == 1) {
+        UILabel *titleLabel = [[UILabel alloc] init];
+        titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        titleLabel.text = @"运行时长";
+        titleLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightRegular];
+        titleLabel.textColor = UIColor.labelColor;
+
+        UILabel *dash = [[UILabel alloc] init];
+        dash.translatesAutoresizingMaskIntoConstraints = NO;
+        dash.text = @"–";
+        dash.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+        dash.textColor = UIColor.secondaryLabelColor;
+
+        UILabel *unit = [[UILabel alloc] init];
+        unit.translatesAutoresizingMaskIntoConstraints = NO;
+        unit.text = @"分钟";
+        unit.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
+        unit.textColor = UIColor.secondaryLabelColor;
+
+        [self.minDurationField removeFromSuperview];
+        [self.maxDurationField removeFromSuperview];
+        [cell.contentView addSubview:titleLabel];
+        [cell.contentView addSubview:self.minDurationField];
+        [cell.contentView addSubview:dash];
+        [cell.contentView addSubview:self.maxDurationField];
+        [cell.contentView addSubview:unit];
+        [NSLayoutConstraint activateConstraints:@[
+            [titleLabel.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
+            [titleLabel.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+            [unit.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
+            [unit.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+            [self.maxDurationField.trailingAnchor constraintEqualToAnchor:unit.leadingAnchor constant:-6],
+            [self.maxDurationField.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+            [dash.trailingAnchor constraintEqualToAnchor:self.maxDurationField.leadingAnchor constant:-6],
+            [dash.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+            [self.minDurationField.trailingAnchor constraintEqualToAnchor:dash.leadingAnchor constant:-6],
+            [self.minDurationField.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+            [cell.contentView.heightAnchor constraintGreaterThanOrEqualToConstant:44],
+        ]];
+        return cell;
+    }
+
+    // Section 3: 启动与关闭记录（本次启动 + 重抽 + 仅倒计时中显示的预计关闭 + 最近 5 条开/关记录）
+    NSDictionary *config = BDSLaunchConfig();
+    NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath];
+    NSString *planned = [config[@"plannedText"] isKindOfClass:NSString.class] ? config[@"plannedText"] : @"";
+    BOOL closeOn = [config[@"closeEnabled"] boolValue];
+    NSDate *closeAt = (closeOn && [state[@"closePlannedAt"] isKindOfClass:NSDate.class]) ? state[@"closePlannedAt"] : nil;
+    NSInteger closeMins = [state[@"closeDurationMinutes"] respondsToSelector:@selector(integerValue)] ? [state[@"closeDurationMinutes"] integerValue] : 0;
+
+    UIStackView *stack = [[UIStackView alloc] init];
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 3;
+
+    UIView *topRow = [[UIView alloc] init];
+    topRow.translatesAutoresizingMaskIntoConstraints = NO;
+    UILabel *planHead = [[UILabel alloc] init];
+    planHead.translatesAutoresizingMaskIntoConstraints = NO;
+    planHead.text = @"本次启动";
+    planHead.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
+    planHead.textColor = UIColor.secondaryLabelColor;
+
+    UILabel *planValue = [[UILabel alloc] init];
+    planValue.translatesAutoresizingMaskIntoConstraints = NO;
+    if (planned.length) {
+        planValue.text = planned;
+        planValue.font = [UIFont monospacedDigitSystemFontOfSize:14 weight:UIFontWeightSemibold];
+        planValue.textColor = UIColor.systemRedColor;
+    } else {
+        planValue.text = @"开启后自动抽取";
+        planValue.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
+        planValue.textColor = UIColor.secondaryLabelColor;
+    }
+
+    UIButton *rerollBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    rerollBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [rerollBtn setTitle:@"重抽" forState:UIControlStateNormal];
+    rerollBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    rerollBtn.backgroundColor = [UIColor.systemBlueColor colorWithAlphaComponent:0.12];
+    rerollBtn.layer.cornerRadius = 8;
+    rerollBtn.layer.borderWidth = 1;
+    rerollBtn.layer.borderColor = UIColor.systemBlueColor.CGColor;
+    [rerollBtn addTarget:self action:@selector(rerollTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    [topRow addSubview:planHead];
+    [topRow addSubview:planValue];
+    [topRow addSubview:rerollBtn];
     [NSLayoutConstraint activateConstraints:@[
-        [record.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
-        [record.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
-        [record.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:11],
-        [record.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-11],
+        [planHead.leadingAnchor constraintEqualToAnchor:topRow.leadingAnchor],
+        [planHead.topAnchor constraintEqualToAnchor:topRow.topAnchor],
+        [planValue.leadingAnchor constraintEqualToAnchor:topRow.leadingAnchor],
+        [planValue.topAnchor constraintEqualToAnchor:planHead.bottomAnchor constant:2],
+        [planValue.bottomAnchor constraintEqualToAnchor:topRow.bottomAnchor],
+        [rerollBtn.trailingAnchor constraintEqualToAnchor:topRow.trailingAnchor],
+        [rerollBtn.centerYAnchor constraintEqualToAnchor:topRow.centerYAnchor],
+        [rerollBtn.widthAnchor constraintEqualToConstant:51],
+        [rerollBtn.heightAnchor constraintEqualToConstant:29],
+        [planValue.trailingAnchor constraintLessThanOrEqualToAnchor:rerollBtn.leadingAnchor constant:-8],
+    ]];
+    [stack addArrangedSubview:topRow];
+
+    if (closeAt) {
+        UILabel *closeLabel = [[UILabel alloc] init];
+        closeLabel.font = [UIFont monospacedDigitSystemFontOfSize:12.5 weight:UIFontWeightSemibold];
+        closeLabel.textColor = UIColor.systemRedColor;
+        closeLabel.text = closeMins > 0
+            ? [NSString stringWithFormat:@"预计关闭 %@（%ld分）", BDSLaunchClockText(closeAt), (long)closeMins]
+            : [NSString stringWithFormat:@"预计关闭 %@", BDSLaunchClockText(closeAt)];
+        [stack addArrangedSubview:closeLabel];
+    }
+
+    UILabel *logHead = [[UILabel alloc] init];
+    logHead.text = @"最近记录（最近 5 条）";
+    logHead.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
+    logHead.textColor = UIColor.secondaryLabelColor;
+    [stack addArrangedSubview:logHead];
+    [stack setCustomSpacing:7 afterView:closeAt ? stack.arrangedSubviews[1] : topRow];
+
+    NSArray<NSString *> *log = BDSRecentLaunches(state);
+    if (!log.count) {
+        UILabel *empty = [[UILabel alloc] init];
+        empty.text = @"还没有";
+        empty.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular];
+        empty.textColor = UIColor.secondaryLabelColor;
+        [stack addArrangedSubview:empty];
+    } else {
+        for (NSString *line in log) {
+            BOOL isClose = [line hasSuffix:@" 关了"];
+            NSString *ts = line;
+            if (isClose && line.length > 3) ts = [line substringToIndex:line.length - 3];
+            else if ([line hasSuffix:@" 开了"] && line.length > 3) ts = [line substringToIndex:line.length - 3];
+
+            UIStackView *rowStack = [[UIStackView alloc] init];
+            rowStack.axis = UILayoutConstraintAxisHorizontal;
+            rowStack.alignment = UIStackViewAlignmentFirstBaseline;
+            UILabel *tsLabel = [[UILabel alloc] init];
+            tsLabel.text = ts;
+            tsLabel.font = [UIFont monospacedDigitSystemFontOfSize:13.5 weight:UIFontWeightRegular];
+            tsLabel.textColor = UIColor.labelColor;
+            UILabel *tagLabel = [[UILabel alloc] init];
+            tagLabel.text = isClose ? @"关了" : @"开了";
+            tagLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightMedium];
+            tagLabel.textColor = isClose ? UIColor.systemBlueColor : UIColor.systemGreenColor;
+            tagLabel.textAlignment = NSTextAlignmentRight;
+            [tagLabel setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+            [rowStack addArrangedSubview:tsLabel];
+            [rowStack addArrangedSubview:tagLabel];
+            [stack addArrangedSubview:rowStack];
+        }
+    }
+
+    if (planned.length && [state[@"wakeTried"] isEqualToString:planned]) {
+        NSString *open = [state[@"wakeOpenText"] isKindOfClass:NSString.class] ? state[@"wakeOpenText"] : @"";
+        if ([open hasPrefix:@"没开"]) {
+            UILabel *err = [[UILabel alloc] init];
+            err.numberOfLines = 0;
+            err.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular];
+            err.textColor = UIColor.systemRedColor;
+            err.text = [NSString stringWithFormat:@"本次打开失败：%@", open];
+            [stack addArrangedSubview:err];
+        }
+    }
+    NSString *lastError = [state[@"lastError"] isKindOfClass:NSString.class] ? state[@"lastError"] : @"";
+    if (lastError.length) {
+        UILabel *err = [[UILabel alloc] init];
+        err.numberOfLines = 0;
+        err.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular];
+        err.textColor = UIColor.systemRedColor;
+        err.text = lastError;
+        [stack addArrangedSubview:err];
+    }
+
+    [cell.contentView addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
+        [stack.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
+        [stack.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:9],
+        [stack.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-9],
     ]];
     return cell;
-}
-
-- (void)saveSchedule {
-    [self.view endEditing:YES];
-    NSInteger start = 0;
-    NSInteger end = 0;
-    NSString *errMsg = nil;
-    NSString *text = [self.clockSlots formattedRangeString];
-    if (![self.clockSlots isRangeValidWithMessage:&errMsg] || !BDSParseLaunchRange(text, &start, &end) || end < start) {
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"时间范围不对" message:(errMsg ?: @"小时需 00–23，分钟需 00–59，结束要晚于开始。") preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
-        [self presentViewController:alert animated:YES completion:nil];
-        return;
-    }
-    NSDate *when = BDSPickLaunchDate(start, end, NSDate.date);
-    NSDateComponents *parts = [BDSLaunchCalendar() components:NSCalendarUnitYear|NSCalendarUnitMonth|NSCalendarUnitDay|NSCalendarUnitHour|NSCalendarUnitMinute fromDate:when];
-    NSDictionary *config = @{
-        @"enabled": @(self.enabledSwitch.on),
-        @"rangeText": text,
-        @"startHour": @(start / 60),
-        @"startMinute": @(start % 60),
-        @"endHour": @(end / 60),
-        @"endMinute": @(end % 60),
-        @"plannedDay": BDSLaunchDayKey(when),
-        @"plannedHour": @(parts.hour),
-        @"plannedMinute": @(parts.minute),
-        @"plannedText": BDSLaunchClockText(when),
-    };
-    if (![config writeToFile:BDSLaunchConfigPath atomically:YES]) {
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"没有保存" message:@"定时设置没有写进手机。" preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
-        [self presentViewController:alert animated:YES completion:nil];
-        return;
-    }
-    BDSUpdateLaunchState(^(NSMutableDictionary *state) {
-        [state removeObjectsForKeys:@[@"lastWindow", @"lastError", @"wakeTried", @"wakePosted",
-            @"wakeHeardText", @"wakeScreenText", @"wakeUnlockedText", @"wakeSystemText",
-            @"wakeLockedBeforeText", @"wakeLockedAfterText", @"wakeOpenText"]];
-    });
-    [self markScheduleSaved];
-    [self refreshRecord];
 }
 
 @end

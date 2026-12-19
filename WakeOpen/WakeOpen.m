@@ -1,10 +1,13 @@
 #import <UIKit/UIKit.h>
 #import "../Shared/BDSLaunchState.h"
+#import <dlfcn.h>
 #import <notify.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import <signal.h>
 
 // 只注入 SpringBoard。亮屏后等 2 秒再解锁，确认解开后再等 2 秒才打开一次极速。
+// 12.20.08：新增 com.bds.wakeclose，运行到时先退回桌面并结束极速，2 秒后在亮屏状态下模拟锁屏键息屏并记录「关了」。
 // 12.20.07：版本号跟着管理器。亮屏与历史写入逻辑不变。
 // 12.20.06：修正合入管理器包时的路径为 /var/jb/Library/MobileSubstrate/DynamicLibraries/，不顶掉 ElleKit 软链接。
 // 12.20.05：合并进管理器安装包，SpringBoard 加载时写入亮屏模块就绪版本。亮屏与历史写入逻辑不变。
@@ -21,7 +24,7 @@
 // 12.17.25：亮屏 2 秒后、解锁前，只读记下屏幕关闭模式和锁屏、系统外观。不改亮屏、解锁、打开。
 
 static NSString *const kBundleID = @"com.baidu.BaiduMobileInfo";
-static NSString *const kBDSWakeModuleVersion = @"12.20.07";
+static NSString *const kBDSWakeModuleVersion = @"12.20.08";
 
 static dispatch_queue_t BDSWakeStateQueue(void) {
     static dispatch_queue_t queue;
@@ -36,6 +39,12 @@ static dispatch_queue_t BDSWakeStateQueue(void) {
 static void BDSQueueWakeState(NSDate *posted, NSDictionary *patch, NSDate *openedAt) {
     dispatch_async(BDSWakeStateQueue(), ^{
         BDSWriteWakeState(posted, patch, openedAt);
+    });
+}
+
+static void BDSQueueCloseState(NSDate *posted, NSDictionary *patch, NSDate *closedAt) {
+    dispatch_async(BDSWakeStateQueue(), ^{
+        BDSWriteCloseState(posted, patch, closedAt);
     });
 }
 
@@ -133,9 +142,64 @@ static void BDSWakeOpen(void) {
     });
 }
 
+static void BDSTerminateBaiduApp(void) {
+    Class lockCls = objc_getClass("SBLockScreenManager");
+    id lockMgr = (lockCls && [lockCls respondsToSelector:@selector(sharedInstance)]) ? [lockCls performSelector:@selector(sharedInstance)] : nil;
+    NSNumber *locked = BDSBoolCall(lockMgr, @"isUILocked");
+    if (!locked || !locked.boolValue) {
+        Class uiCls = objc_getClass("SBUIController");
+        id uiCtrl = (uiCls && [uiCls respondsToSelector:@selector(sharedInstance)]) ? [uiCls performSelector:@selector(sharedInstance)] : nil;
+        SEL homeSel = NSSelectorFromString(@"handleHomeButtonSinglePressUp");
+        if (uiCtrl && [uiCtrl respondsToSelector:homeSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(uiCtrl, homeSel);
+        }
+    }
+    void *bks = dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", RTLD_NOW);
+    typedef void (*BKSTermFn)(CFStringRef, int, Boolean, CFStringRef);
+    BKSTermFn termFn = (BKSTermFn)dlsym(bks ?: RTLD_DEFAULT, "BKSTerminateApplicationForReasonAndReportWithDescription");
+    if (termFn) {
+        termFn((__bridge CFStringRef)kBundleID, 1, false, CFSTR("BDSAutoClose"));
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        Class fbCls = objc_getClass("FBProcessManager");
+        id fbMgr = (fbCls && [fbCls respondsToSelector:@selector(sharedInstance)]) ? [fbCls performSelector:@selector(sharedInstance)] : nil;
+        SEL procsSel = NSSelectorFromString(@"applicationProcessesForBundleIdentifier:");
+        if (fbMgr && [fbMgr respondsToSelector:procsSel]) {
+            NSArray *procs = ((id (*)(id, SEL, id))objc_msgSend)(fbMgr, procsSel, kBundleID);
+            if ([procs isKindOfClass:NSArray.class]) {
+                SEL pidSel = NSSelectorFromString(@"pid");
+                for (id proc in procs) {
+                    if ([proc respondsToSelector:pidSel]) {
+                        pid_t pid = ((pid_t (*)(id, SEL))objc_msgSend)(proc, pidSel);
+                        if (pid > 0) kill(pid, SIGKILL);
+                    }
+                }
+            }
+        }
+    });
+}
+
+static void BDSWakeClose(void) {
+    NSDate *posted = [NSDictionary dictionaryWithContentsOfFile:BDSLaunchStatePath][@"closePosted"];
+    if (![posted isKindOfClass:NSDate.class]) return;
+    BDSTerminateBaiduApp();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        Class backlightCls = objc_getClass("SBBacklightController");
+        id backlight = (backlightCls && [backlightCls respondsToSelector:@selector(sharedInstance)]) ? [backlightCls performSelector:@selector(sharedInstance)] : nil;
+        NSNumber *screenOn = BDSBoolCall(backlight, @"screenIsOn");
+        UIApplication *spring = UIApplication.sharedApplication;
+        SEL press = NSSelectorFromString(@"_simulateLockButtonPress");
+        if ((!screenOn || screenOn.boolValue) && [spring respondsToSelector:press]) {
+            ((void (*)(id, SEL))objc_msgSend)(spring, press);
+        }
+        BDSQueueCloseState(posted, @{@"lastCloseText": @"关了"}, NSDate.date);
+    });
+}
+
 __attribute__((constructor))
 static void BDSWakeOpenLoad(void) {
     static int token = 0;
+    static int closeToken = 0;
     dispatch_async(BDSWakeStateQueue(), ^{
         BDSWriteLaunchState(@{
             @"wakeModuleReady": @YES,
@@ -146,5 +210,9 @@ static void BDSWakeOpenLoad(void) {
     notify_register_dispatch("com.bds.wakeopen", &token, dispatch_get_main_queue(), ^(int t) {
         (void)t;
         BDSWakeOpen();
+    });
+    notify_register_dispatch("com.bds.wakeclose", &closeToken, dispatch_get_main_queue(), ^(int t) {
+        (void)t;
+        BDSWakeClose();
     });
 }
