@@ -1004,6 +1004,8 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
 @property(nonatomic,assign) BOOL startupAutoVideoOn;
 @property(nonatomic,assign) BOOL popupVideoOn;
 @property(nonatomic,assign) BOOL popupNovelOn;
+@property(nonatomic,assign) NSInteger stopDay;    // 第几天起启动停滑（默认 5，0 = 不限）
+@property(nonatomic,assign) NSInteger runDay;     // 当前容器已运行天数（日历跨度，首启为第 1 天）
 @property(nonatomic,copy) void (^saveConfig)(NSDictionary *changes);
 @property(nonatomic,copy) void (^testSwipeOnce)(void);
 @property(nonatomic,copy) void (^testNovelOnce)(void);
@@ -1070,7 +1072,7 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 6; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section == 0) return 5; // 运行模式 / 上下滑开关 / 间隔 / 偶发回滑 / 回滑概率
+    if (section == 0) return 6; // 运行模式 / 上下滑开关 / 间隔 / 偶发回滑 / 回滑概率 / 第几天起停滑
     if (section == 1) return 1; // 小说翻页间隔（切到看小说生效）
     if (section == 2) return 2; // 定时返回开关 / 间隔
     if (section == 3) return 4; // 关闭弹窗总开关 / 跳过视频流广告 / 广告停留 / 左侧悬浮球
@@ -1168,14 +1170,43 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
         if (indexPath.row == 1) return [self bdsSwitchCellWithTitle:@"视频自动上下滑" on:self.moveOn tag:10];
         if (indexPath.row == 2) return [self bdsRangeCellWithTitle:@"上滑间隔" lo:self.swipeMin hi:self.swipeMax loTag:1 hiTag:2];
         if (indexPath.row == 3) return [self bdsSwitchCellWithTitle:@"偶发回滑（看上一条）" on:self.downOn tag:11];
+        if (indexPath.row == 4) {
+            UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            cell.textLabel.text = @"回滑概率";
+            cell.textLabel.font = [UIFont systemFontOfSize:15];
+            UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[@"2%", @"5%", @"10%"]];
+            seg.selectedSegmentIndex = (self.downPct == 10) ? 2 : ((self.downPct == 5) ? 1 : 0);
+            [seg addTarget:self action:@selector(downPctChanged:) forControlEvents:UIControlEventValueChanged];
+            cell.accessoryView = seg;
+            return cell;
+        }
         UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        cell.textLabel.text = @"回滑概率";
-        cell.textLabel.font = [UIFont systemFontOfSize:15];
-        UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[@"2%", @"5%", @"10%"]];
-        seg.selectedSegmentIndex = (self.downPct == 10) ? 2 : ((self.downPct == 5) ? 1 : 0);
-        [seg addTarget:self action:@selector(downPctChanged:) forControlEvents:UIControlEventValueChanged];
-        cell.accessoryView = seg;
+        UILabel *lbl = [[UILabel alloc] init];
+        lbl.text = [NSString stringWithFormat:@"第几天起停滑（当前第%ld天）", (long)(self.runDay > 0 ? self.runDay : 1)];
+        lbl.font = [UIFont systemFontOfSize:15];
+        UITextField *fDay = [self bdsSecField:self.stopDay tag:9];
+        UILabel *unit = [[UILabel alloc] init];
+        unit.text = @"天(0不限)";
+        unit.font = [UIFont systemFontOfSize:13];
+        unit.textColor = UIColor.secondaryLabelColor;
+        for (UIView *v in @[lbl, fDay, unit]) {
+            v.translatesAutoresizingMaskIntoConstraints = NO;
+            [cell.contentView addSubview:v];
+        }
+        [NSLayoutConstraint activateConstraints:@[
+            [lbl.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
+            [lbl.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+            [unit.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
+            [unit.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+            [fDay.trailingAnchor constraintEqualToAnchor:unit.leadingAnchor constant:-6],
+            [fDay.centerYAnchor constraintEqualToAnchor:cell.contentView.centerYAnchor],
+            [fDay.widthAnchor constraintEqualToConstant:52],
+            [fDay.heightAnchor constraintEqualToConstant:30],
+            [fDay.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:9],
+            [fDay.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-9],
+        ]];
         return cell;
     }
     if (indexPath.section == 1) {
@@ -1352,6 +1383,15 @@ static UITableViewCell *BDSBuildTierEntryCell(NSDictionary *tier, NSDictionary *
 
 - (void)textFieldDidEndEditing:(UITextField *)field {
     NSInteger n = field.text.integerValue;
+    if (field.tag == 9) {
+        if (n < 0 || n > 365) {
+            field.text = [NSString stringWithFormat:@"%ld", (long)self.stopDay];
+            return;
+        }
+        self.stopDay = n;
+        if (self.saveConfig) self.saveConfig(@{@"autoSwipeStopDay": @(n)});
+        return;
+    }
     NSString *key = nil;
     NSInteger *slot = NULL;
     NSInteger other = 0, minBound = 3, maxBound = 3600;
