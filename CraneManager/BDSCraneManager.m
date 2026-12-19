@@ -8,6 +8,7 @@
 //    四、管理器主界面（容器列表 + 总一键 + 六级功能分区）
 //    五、配置落盘校验与推送编号清理
 //
+//  12.17.28：版本号跟着插件。亮屏包记下亮屏来源。
 //  12.17.27：版本号跟着插件。亮屏后 0.5 秒关掉屏幕关闭模式。
 //  12.17.26：版本号跟着插件。系统版本那一行改成锁屏方法列表。
 //  12.17.25：版本号跟着插件。解锁前那一行多写屏幕关闭模式和外观。
@@ -816,7 +817,7 @@ static void BDSStartLaunchTicker(void);
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"卍解 12.17.27";
+    self.title = @"卍解 12.17.28";
     BDSStartLaunchTicker();
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{

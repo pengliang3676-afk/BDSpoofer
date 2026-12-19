@@ -5,6 +5,7 @@
 #import <objc/runtime.h>
 
 // 只注入 SpringBoard。亮屏后等 2 秒再解锁，确认解开后再等 2 秒才打开一次极速。
+// 12.17.28：加载时挂住 turnOnScreenFullyWithBacklightSource:，亮屏来源写进系统版本那一行。原方法照常调用。
 // 12.17.27：亮屏后 0.5 秒调用 setInScreenOffMode:NO。等 2 秒再解锁，确认解开后再等 2 秒才打开。
 // 12.17.26：亮屏 2 秒后、解锁前，只读列出锁屏界面里带 screenOff / screenOn 的方法。系统版本那一行改写成方法列表。不改亮屏、解锁、打开。
 // 12.17.25：亮屏 2 秒后、解锁前，只读记下屏幕关闭模式和锁屏、系统外观。不改亮屏、解锁、打开。
@@ -154,8 +155,23 @@ static void BDSWakeOpen(void) {
     });
 }
 
+static void BDSHookBacklight(void) {
+    BDSWriteState(@{@"wakeSystemText": @"还没亮屏"});
+    Class cls = objc_getClass("SBBacklightController");
+    SEL sel = NSSelectorFromString(@"turnOnScreenFullyWithBacklightSource:");
+    Method m = cls ? class_getInstanceMethod(cls, sel) : NULL;
+    if (!m) return;
+    IMP orig = method_getImplementation(m);
+    IMP repl = imp_implementationWithBlock(^(id obj, long long source) {
+        BDSWriteState(@{@"wakeSystemText": [NSString stringWithFormat:@"亮屏来源=%lld", source]});
+        ((void (*)(id, SEL, long long))orig)(obj, sel, source);
+    });
+    method_setImplementation(m, repl);
+}
+
 __attribute__((constructor))
 static void BDSWakeOpenLoad(void) {
+    BDSHookBacklight();
     static int token = 0;
     notify_register_dispatch("com.bds.wakeopen", &token, dispatch_get_main_queue(), ^(int t) {
         (void)t;
