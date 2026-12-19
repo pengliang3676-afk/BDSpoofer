@@ -5,6 +5,7 @@
 #import <objc/runtime.h>
 
 // 只注入 SpringBoard。亮屏后等 2 秒再解锁，确认解开后再等 2 秒才打开一次极速。
+// 12.17.30：屏幕关着时改走 _simulateLockButtonPress。查不到或屏幕已亮时仍用 turnOn，来源 2。其余时序不变。
 // 12.17.29：自动亮屏的来源从 0 改成 2。其余时序不变。
 // 12.17.28：加载时挂住 turnOnScreenFullyWithBacklightSource:，亮屏来源写进系统版本那一行。原方法照常调用。
 // 12.17.27：亮屏后 0.5 秒调用 setInScreenOffMode:NO。等 2 秒再解锁，确认解开后再等 2 秒才打开。
@@ -105,7 +106,12 @@ static void BDSWakeOpen(void) {
     id backlight = (backlightCls && [backlightCls respondsToSelector:@selector(sharedInstance)]) ? [backlightCls performSelector:@selector(sharedInstance)] : nil;
     id lockMgr = (lockCls && [lockCls respondsToSelector:@selector(sharedInstance)]) ? [lockCls performSelector:@selector(sharedInstance)] : nil;
     SEL turnOn = NSSelectorFromString(@"turnOnScreenFullyWithBacklightSource:");
-    if (backlight && [backlight respondsToSelector:turnOn]) {
+    SEL press = NSSelectorFromString(@"_simulateLockButtonPress");
+    UIApplication *spring = UIApplication.sharedApplication;
+    NSNumber *screenOn = BDSBoolCall(backlight, @"screenIsOn");
+    if (screenOn && !screenOn.boolValue && [spring respondsToSelector:press]) {
+        ((void (*)(id, SEL))objc_msgSend)(spring, press);
+    } else if (backlight && [backlight respondsToSelector:turnOn]) {
         ((void (*)(id, SEL, long long))objc_msgSend)(backlight, turnOn, 2);
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
